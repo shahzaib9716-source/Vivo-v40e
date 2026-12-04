@@ -1,5 +1,6 @@
 import { doc, getDocFromServer, onSnapshot, serverTimestamp, setDoc, type Firestore } from 'firebase/firestore';
 import { db } from './remote';
+import { getFunctions, httpsCallable } from 'firebase/functions';
 
 /**
  * P2 live-session signalling (docs/PINARDIN_GRADE_PLAN.md §5 "P2: LiveKit module").
@@ -88,7 +89,14 @@ export async function mintLiveToken(
 ): Promise<string> {
   if (!familyId || !childId) return '';
   if (intent !== 'publisher' && intent !== 'viewer') return '';
-  return '';
+  try {
+    const mint = httpsCallable(getFunctions(), 'mintLiveToken');
+    const res = await mint({ familyId, childId, intent });
+    const token = (res.data as { token?: unknown }).token;
+    return typeof token === 'string' ? token : '';
+  } catch {
+    return '';
+  }
 }
 
 /** Parent: "show me the child" → `requested`, no token yet (token arrives via `startLiveSession`). */

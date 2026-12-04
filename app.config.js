@@ -55,6 +55,12 @@ function withBackend(config) {
   const authEmulator =
     process.env.HAVEN_AUTH_EMULATOR || null;
 
+  const livekitUrl =
+    process.env.EXPO_PUBLIC_LIVEKIT_URL ||
+    (fs.existsSync(path.join(__dirname, 'livekit.config.json'))
+      ? JSON.parse(fs.readFileSync(path.join(__dirname, 'livekit.config.json'), 'utf8')).url
+      : null);
+
   if (!firebase && !firestoreEmulator && !authEmulator) {
     return config;
   }
@@ -71,6 +77,10 @@ function withBackend(config) {
 
   if (authEmulator) {
     extra.authEmulator = authEmulator;
+  }
+
+  if (livekitUrl) {
+    extra.livekitUrl = livekitUrl;
   }
 
   const next = {

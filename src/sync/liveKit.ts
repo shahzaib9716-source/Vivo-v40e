@@ -1,3 +1,4 @@
+import Constants from 'expo-constants';
 import { requireOptionalNativeModule } from 'expo';
 import { registerGlobals } from '@livekit/react-native';
 
@@ -14,8 +15,12 @@ import { registerGlobals } from '@livekit/react-native';
  * Nothing here talks to the network on import; the screens drive it.
  */
 
-/** SFU endpoint, e.g. `wss://haven.livekit.cloud`. Empty until a real server is provisioned. */
-export const LIVEKIT_URL = (process.env.EXPO_PUBLIC_LIVEKIT_URL ?? '').trim();
+/** SFU endpoint, e.g. `wss://haven.livekit.cloud`. Baked from extra.livekitUrl (app.config.js
+ *  reads EXPO_PUBLIC_LIVEKIT_URL or livekit.config.json) or the EXPO_PUBLIC_ override. */
+export const LIVEKIT_URL = (
+  (Constants.expoConfig?.extra?.livekitUrl as string | undefined) ??
+  (process.env.EXPO_PUBLIC_LIVEKIT_URL ?? '')
+).trim();
 
 export type NativeLiveState = 'connecting' | 'connected' | 'disconnected';
 

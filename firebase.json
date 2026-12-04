@@ -15,5 +15,14 @@
       "enabled": false
     },
     "singleProjectMode": false
+  },
+  "functions": {
+    "source": "functions",
+    "runtime": "nodejs20",
+    "ignore": [
+      "node_modules",
+      ".git",
+      "firebase-debug.log"
+    ]
   }
 }
