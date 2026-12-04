@@ -462,7 +462,7 @@ service cloud.firestore {
           allow get: if isParent(fid) || isChildOf(fid, cid);
           function liveSessionOk() {
             return request.resource.data.keys().hasOnly(['state', 'token', 'by', 'at'])
-              && request.resource.data.state in ['requested', 'active', 'ended']
+              && request.resource.data.state in ['requested', 'live', 'ended']
               && request.resource.data.by == request.auth.uid
               && request.resource.data.token is string
               && request.resource.data.token.size() <= 2048
@@ -470,7 +470,7 @@ service cloud.firestore {
           }
           allow create, update: if liveSessionOk()
             && ((isParent(fid) && request.resource.data.state == 'requested')
-              || (isChildOf(fid, cid) && request.resource.data.state == 'active')
+              || (isChildOf(fid, cid) && request.resource.data.state == 'live')
               || (isParent(fid) && request.resource.data.state == 'ended'));
           allow delete: if isParent(fid);
         }
