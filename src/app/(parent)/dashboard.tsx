@@ -3,11 +3,10 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { router, useFocusEffect } from 'expo-router';
 import { Pressable, ScrollView, View, StyleSheet } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import Animated, { FadeInDown } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { Avatar, Button, Card, IconBadge, ProgressRing, Text } from '@/components/ui';
-import { useStore, alertText, fmtDuration, agoOf, requestTitle, timeOf, updatedAgoOf, useNow } from '@/state/store';
+import { useStore, useNow, fmtDuration, agoOf, requestTitle, timeOf, updatedAgoOf } from '@/state/store';
 import { decideExtraTime } from '@/sync/extraTime';
 import { db } from '@/sync/remote';
 import { useLink } from '@/sync/link';
@@ -16,10 +15,6 @@ import { OfflineBanner } from '@/components/OfflineBanner';
 
 /** How many requests show before "Show all". */
 const REQUEST_PREVIEW = 2;
-
-/** Deeper reds than the theme's danger colour, so white text on the banner stays readable. */
-const SOS_GRADIENT = ['#E5383B', '#B91C1C'] as const;
-const SOS_INK = '#B91C1C';
 
 function greeting() {
   const h = new Date().getHours();
@@ -33,7 +28,6 @@ export default function Dashboard() {
     activeChild,
     activeChildId,
     setActiveChildId,
-    sosChild,
     live,
     requests,
     alerts,
@@ -42,10 +36,9 @@ export default function Dashboard() {
     resumeDevice,
     grantBonus,
     resolveRequest,
-    sosActive,
-    clearSOS,
   } = useStore();
   const link = useLink();
+  const now = useNow();
   const [showAllRequests, setShowAllRequests] = useState(false);
   // A build with a server, on a device that is not in a family yet: everything below is sample data.
   const needsSetup = link.configured && link.role === null && link.status !== 'connecting';
@@ -60,21 +53,6 @@ export default function Dashboard() {
 
   const thread = messages.filter((m) => m.childId === activeChildId);
   const lastMessage = thread.length > 0 ? thread[thread.length - 1] : null;
-
-  // The store knows which child raised the SOS. Alerts are newest first.
-  const now = useNow();
-  const sosName = sosChild.name.split(' ')[0];
-  const sosAlert = alerts.find((a) => (a.kind === 'sos' || /^sos\b/i.test(a.title)) && (a.childId == null || a.childId === sosChild.id));
-  // A real family's phone has not said where it is, so no place is named for it.
-  const sosDetail = (sosAlert ? alertText(sosAlert, children, live).body : null) ?? (live ? 'Raised just now' : `Live location shared · near ${sosChild.place}`);
-
-  // In a real family there is no location to show (this version does not read it): the useful
-  // next step is to reach the child.
-  const viewSosLocation = () => {
-    setActiveChildId(sosChild.id);
-    if (live) (router.push as any)(`/messages?childId=${sosChild.id}`);
-    else (router.push as any)('/(parent)/location');
-  };
 
   // After a request is resolved its card leaves and the next one slides into the same spot, so a
   // quick second tap would land on a different request. Ignore presses for half a second.
@@ -131,47 +109,6 @@ export default function Dashboard() {
               {unread > 0 && <View style={[styles.dot, { backgroundColor: colors.danger }]} />}
             </Pressable>
           </View>
-
-          {/* SOS */}
-          {sosActive && (
-            <Animated.View entering={FadeInDown.duration(220)} accessibilityRole="alert" style={styles.sosWrap}>
-              <LinearGradient colors={SOS_GRADIENT} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.sos}>
-                <View style={styles.sosHead}>
-                  <View style={styles.sosIcon}>
-                    <Feather name="alert-circle" size={24} color="#FFFFFF" />
-                  </View>
-                  <View style={styles.flex}>
-                    <Text variant="h3" color="#FFFFFF">
-                      SOS from {sosName}
-                    </Text>
-                    <Text variant="small" color="rgba(255,255,255,0.92)">
-                      {sosDetail}
-                    </Text>
-                  </View>
-                </View>
-                <View style={styles.sosActions}>
-                  <Pressable
-                    onPress={viewSosLocation}
-                    accessibilityRole="button"
-                    style={({ pressed }) => [styles.sosBtn, styles.sosBtnSolid, pressed && styles.pressed]}>
-                    <Feather name={live ? 'message-circle' : 'map-pin'} size={16} color={SOS_INK} />
-                    <Text variant="smallStrong" color={SOS_INK}>
-                      {live ? `Message ${sosName}` : 'View location'}
-                    </Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={clearSOS}
-                    accessibilityRole="button"
-                    style={({ pressed }) => [styles.sosBtn, styles.sosBtnGhost, pressed && styles.pressed]}>
-                    <Feather name="check" size={16} color="#FFFFFF" />
-                    <Text variant="smallStrong" color="#FFFFFF">
-                      Mark as safe
-                    </Text>
-                  </Pressable>
-                </View>
-              </LinearGradient>
-            </Animated.View>
-          )}
 
           <OfflineBanner style={{ marginHorizontal: spacing.xl, marginBottom: spacing.lg }} />
 
@@ -452,14 +389,7 @@ const styles = StyleSheet.create({
   topbar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.xl, paddingTop: spacing.sm, paddingBottom: spacing.md },
   bell: { width: 44, height: 44, borderRadius: 999, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth },
   dot: { position: 'absolute', top: 11, right: 12, width: 9, height: 9, borderRadius: 999 },
-  sosWrap: { paddingHorizontal: spacing.xl, paddingBottom: spacing.lg },
-  sos: { borderRadius: radius.card, padding: spacing.lg, gap: spacing.md, ...shadow(2) },
-  sosHead: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
-  sosIcon: { width: 44, height: 44, borderRadius: 999, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.2)' },
-  sosActions: { flexDirection: 'row', gap: spacing.sm },
-  sosBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, height: 44, borderRadius: radius.md },
-  sosBtnSolid: { backgroundColor: '#FFFFFF' },
-  sosBtnGhost: { backgroundColor: 'rgba(255,255,255,0.2)' },
+
   setupWrap: { paddingHorizontal: spacing.xl, paddingBottom: spacing.lg },
   setup: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
   kids: { paddingHorizontal: spacing.xl, gap: spacing.lg, paddingBottom: spacing.lg },

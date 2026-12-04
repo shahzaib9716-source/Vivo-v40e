@@ -63,10 +63,10 @@ const SLIDES: SlideDef[] = [
   },
   {
     key: 'safety',
-    eyebrow: 'Check-ins & SOS',
+    eyebrow: 'Check-ins',
     icon: 'map-pin',
     title: "Know they're safe",
-    body: 'Your child can check in with one tap, message you, and reach you with SOS the moment they need help.',
+    body: 'Your child can check in with one tap and message you anytime.',
   },
   {
     key: 'transparency',

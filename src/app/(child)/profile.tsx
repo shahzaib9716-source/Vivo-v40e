@@ -29,7 +29,7 @@ const HELP = [
 
 export default function ChildProfileTab() {
   const { colors } = useTheme();
-  const { childSelf, setRole, sosMine: sosActive, live } = useStore();
+  const { childSelf, setRole, live } = useStore();
   const link = useLink();
   const [helpOpen, setHelpOpen] = useState(false);
 
@@ -109,15 +109,6 @@ export default function ChildProfileTab() {
           icon="message-circle"
           iconColor={colors.primary}
           onPress={() => (router.push as any)('/messages')}
-        />
-        <Row
-          title="Emergency SOS"
-          subtitle={sosActive ? 'SOS is on. Open it to say you are safe.' : 'Reach your family fast'}
-          icon="alert-circle"
-          iconColor={colors.danger}
-          badge={sosActive ? 'ON' : undefined}
-          badgeColor={colors.danger}
-          onPress={() => (router.push as any)('/sos')}
         />
       </Card>
 

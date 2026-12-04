@@ -214,7 +214,7 @@ export default function Pairing() {
               <Card padded={false} style={styles.group}>
                 <Row
                   title="A child’s phone"
-                  subtitle="Requests, check-ins, chat and SOS. Cannot change rules."
+                  subtitle="Requests, check-ins and chat. Cannot change rules."
                   icon="smartphone"
                   iconColor={colors.accent}
                   onPress={online ? () => makeCode('child') : undefined}

@@ -26,13 +26,10 @@ const CHECKED_IN_MS = 4000;
 // Gradients that carry white text. The coral is a step deeper than the raw accent so labels stay readable.
 const HERO_ACTIVE = ['#F2603D', '#E8457A'] as const;
 const HERO_PAUSED = ['#3B3663', '#2A2748'] as const;
-const SOS_BANNER = ['#E3263A', '#B91C1C'] as const;
-const SOS_INK = '#B91C1C';
 
 export default function ChildHome() {
   const { colors } = useTheme();
-  // Only this child's own SOS shows here: in a family with two children the other one's is not theirs to clear.
-  const { childSelf, tasks, messages, checkIn, sosMine: sosActive, clearSOS, live } = useStore();
+    const { childSelf, messages, checkIn, live } = useStore();
   const link = useLink();
   const linkStatus = link.status;
   const toast = useToast();
@@ -45,7 +42,6 @@ export default function ChildHome() {
   const outOfTime = !live && !paused && left === 0;
   const apps = childSelf.apps.filter((a) => !a.blocked).slice(0, 8);
   const blockedCount = childSelf.apps.length - childSelf.apps.filter((a) => !a.blocked).length;
-  const openTasks = tasks.filter((t) => !t.done).length;
   const thread = messages.filter((m) => m.childId === childSelf.id);
   const lastMessage = thread.length > 0 ? thread[thread.length - 1] : null;
 
@@ -70,11 +66,6 @@ export default function ChildHome() {
       checkTimer.current = null;
       setCheckedIn(false);
     }, CHECKED_IN_MS);
-  };
-
-  const onSafe = () => {
-    clearSOS();
-    toast.show({ title: 'SOS turned off', detail: "Glad you're safe." });
   };
 
   const askForTime = () => (router.push as any)('/(child)/requests');
@@ -109,37 +100,6 @@ export default function ChildHome() {
           {/* Survival: one calm card per disabled pillar — Vivo's killer meets its match */}
           <SurvivalCard />
 
-          {/* SOS in progress */}
-          {sosActive && (
-            <LinearGradient colors={SOS_BANNER} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.sos}>
-              <View style={styles.sosRow} accessible accessibilityRole="alert">
-                <View style={styles.sosIcon}>
-                  <Feather name="alert-circle" size={20} color="#FFFFFF" />
-                </View>
-                <View style={styles.flex}>
-                  <Text variant="title" color="#FFFFFF">
-                    {live ? 'SOS sent to your family' : 'SOS (sample): not sent to anyone'}
-                  </Text>
-                  <Text variant="small" color="rgba(255,255,255,0.92)" style={styles.sosDetail}>
-                    {live
-                      ? 'They see it when Haven is open on their phone. If you are in danger, call them or the emergency number.'
-                      : 'This phone is not linked to a family, so nobody was told. If you are in danger, call the emergency number.'}
-                  </Text>
-                </View>
-              </View>
-              <Pressable
-                onPress={onSafe}
-                accessibilityRole="button"
-                accessibilityLabel="I'm safe now"
-                style={({ pressed }) => [styles.sosBtn, pressed && styles.pressed]}>
-                <Feather name="check" size={18} color={SOS_INK} />
-                <Text variant="bodyStrong" color={SOS_INK}>
-                  I’m safe now
-                </Text>
-              </Pressable>
-            </LinearGradient>
-          )}
-
           {/* Time today, or the paused state */}
           {paused ? (
             <LinearGradient colors={HERO_PAUSED} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.hero}>
@@ -151,8 +111,8 @@ export default function ChildHome() {
               </Text>
               <Text variant="small" color="rgba(255,255,255,0.85)" center style={styles.heroBody}>
                 {live
-                  ? 'Your family asked for a break from screens for now. You can still check in, message your family or send an SOS.'
-                  : 'Apps are resting for now. You can still check in, message your family or send an SOS.'}
+                  ? 'Your family asked for a break from screens for now. You can still check in and message your family.'
+                  : 'Apps are resting for now. You can still check in and message your family.'}
               </Text>
               <View style={styles.heroChip}>
                 <Feather name="clock" size={13} color="#FFFFFF" />
@@ -203,7 +163,6 @@ export default function ChildHome() {
               confirmed={checkedIn}
               onPress={onCheckIn}
             />
-            <QuickAction icon="alert-circle" label="SOS" color={colors.danger} onPress={() => (router.push as any)('/sos')} />
           </View>
 
           {/* Not linked yet: this device is still showing sample data */}
@@ -247,26 +206,6 @@ export default function ChildHome() {
               </Text>
             </View>
           </LinkCard>
-
-          {/* Tasks nudge */}
-          {openTasks > 0 && (
-            <LinkCard
-              onPress={() => (router.push as any)('/(child)/rewards')}
-              label={`${openTasks} ${openTasks === 1 ? 'task' : 'tasks'} to earn points`}
-              style={styles.gapMd}>
-              <View style={[styles.tile, { backgroundColor: colors.warningSoft }]}>
-                <Feather name="check-square" size={20} color={colors.warning} />
-              </View>
-              <View style={styles.flex}>
-                <Text variant="title">
-                  {openTasks} {openTasks === 1 ? 'task' : 'tasks'} to earn points
-                </Text>
-                <Text variant="small" tone="muted">
-                  Finish them to unlock rewards
-                </Text>
-              </View>
-            </LinkCard>
-          )}
 
           {live && paused && link.role === 'child' && link.familyId && link.childId && link.account && <ParentUnlock key={link.childId} parent={false} family={link.familyId} child={link.childId} uid={link.account.uid} />}
           {live && device && <TopApps key={childSelf.id} />}
@@ -447,27 +386,6 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
 
-  sos: { borderRadius: radius.card, padding: spacing.lg, gap: spacing.md, marginBottom: spacing.lg, ...shadow(2) },
-  sosRow: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.md },
-  sosIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: radius.pill,
-    backgroundColor: 'rgba(255,255,255,0.2)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  sosDetail: { marginTop: 2 },
-  sosBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: spacing.sm,
-    height: 46,
-    borderRadius: radius.md,
-    backgroundColor: '#FFFFFF',
-  },
-
   hero: { alignItems: 'center', padding: spacing.xl, borderRadius: radius.card, ...shadow(2) },
   ring: { width: 150, height: 150, alignItems: 'center', justifyContent: 'center' },
   ringCenter: { position: 'absolute', alignItems: 'center' },
@@ -548,7 +466,6 @@ const styles = StyleSheet.create({
 
   blocked: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingVertical: spacing.md, paddingHorizontal: spacing.xs },
 });
-
 
 function TopApps() {
   const [rows, setRows] = useState<AppUsage[]>([]);

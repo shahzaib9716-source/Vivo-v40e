@@ -86,7 +86,7 @@ export default function LinkDevice() {
                 title="You're linked"
                 detail={
                   joinAs === 'child'
-                    ? 'This phone now shows your family’s rules. Requests, check-ins, messages and SOS reach your parent’s phone.'
+                    ? 'This phone now shows your family’s rules. Requests, check-ins and messages reach your parent’s phone.'
                     : 'This phone now shows your family’s data and stays in step with the others.'
                 }
                 style={styles.gapBottom}

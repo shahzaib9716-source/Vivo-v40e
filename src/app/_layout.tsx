@@ -119,8 +119,7 @@ function Screens({ scheme }: { scheme: 'light' | 'dark' }) {
         <Stack.Screen name="location-history" />
         <Stack.Screen name="notifications" />
         <Stack.Screen name="reports" />
-        <Stack.Screen name="rewards-parent" />
-        <Stack.Screen name="subscription" />
+            <Stack.Screen name="subscription" />
         <Stack.Screen name="feature/[key]" />
       </Stack.Protected>
 
@@ -128,8 +127,7 @@ function Screens({ scheme }: { scheme: 'light' | 'dark' }) {
       <Stack.Protected guard={childAllowed && readyForData}>
         <Stack.Screen name="(child)" />
         <Stack.Screen name="typing-practice" />
-        <Stack.Screen name="sos" options={{ animation: 'fade_from_bottom', presentation: 'modal' }} />
-        <Stack.Screen name="unlock-request" />
+            <Stack.Screen name="unlock-request" />
       </Stack.Protected>
     </Stack>
   );

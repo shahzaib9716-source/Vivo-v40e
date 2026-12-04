@@ -1,11 +1,10 @@
 import { useEffect, useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import { router } from 'expo-router';
 
-import { Button, Card, Header, IconBadge, Screen, Text } from '@/components/ui';
+import { Card, Header, IconBadge, Screen, Text } from '@/components/ui';
 import { alertText, useStore, agoOf, useNow, type Alert } from '@/state/store';
-import { radius, shadow, spacing, useTheme } from '@/theme';
+import { radius, spacing, useTheme } from '@/theme';
 
 type Kind = 'location' | 'screen' | 'safety';
 type Filter = 'all' | Kind;
@@ -34,12 +33,9 @@ const KIND_BY_ICON = new Map<string, Kind>([
   ['lock', 'safety'],
 ]);
 
-const isSOS = (a: Alert) => a.kind === 'sos' || /^sos\b/i.test(a.title);
-
 /** Sorts an alert into a filter by its icon first, then by the wording of its title. */
 function kindOf(a: Alert): Kind | null {
-  if (isSOS(a)) return 'safety';
-  const byIcon = KIND_BY_ICON.get(a.icon);
+    const byIcon = KIND_BY_ICON.get(a.icon);
   if (byIcon) return byIcon;
   const title = a.title.toLowerCase();
   if (/\b(arrived|left|checked in|location|geofence)\b/.test(title)) return 'location';
@@ -53,39 +49,16 @@ function kindOf(a: Alert): Kind | null {
  * (router.dismissTo('/(parent)/location') also lands there, but on the web it writes Location over
  * the tabs' own history entry, so Back skips Home.) The same helper is in child-profile.tsx.
  */
-function openLocationTab() {
-  if (router.canDismiss()) {
-    // Back to the tabs this screen was opened from, then across to Location.
-    router.dismissAll();
-    (router.navigate as any)('/(parent)/location');
-    return;
-  }
-  // Opened directly from a link: there are no tabs underneath, so put them in this screen's place.
-  (router.replace as any)('/(parent)/location');
-  if (Platform.OS !== 'web') return;
-  // The browser still has a single entry. Once the tabs are showing, step to Home and straight back
-  // in one update: nothing visible changes, and the browser gains a Home entry under Location.
-  let frames = 0;
-  const whenTabsShow = () => {
-    if (window.location.pathname.endsWith('/location')) {
-      (router.navigate as any)('/(parent)/dashboard');
-      (router.navigate as any)('/(parent)/location');
-    } else if (++frames < 180) {
-      requestAnimationFrame(whenTabsShow);
-    }
-  };
-  requestAnimationFrame(whenTabsShow);
-}
 
 export default function Notifications() {
   const { colors } = useTheme();
-  const { alerts, markAlertsRead, sosActive, clearSOS, sosChild, setActiveChildId, children, live: inFamily } = useStore();
+  const { alerts, markAlertsRead, children, live: inFamily } = useStore();
   const now = useNow();
   const [filter, setFilter] = useState<Filter>('all');
 
   // Opening the screen marks everything as read, which clears the bell on the dashboard. The dots
   // stay for this visit, so it is still clear which alerts are new. Alerts that arrive while the
-  // screen is open (a check-in, an SOS) go through the same steps.
+  // screen is open (a check-in) go through the same steps.
   const [fresh, setFresh] = useState<ReadonlySet<string>>(() => new Set(alerts.filter((a) => a.unread).map((a) => a.id)));
   const unreadKey = alerts
     .filter((a) => a.unread)
@@ -98,21 +71,9 @@ export default function Notifications() {
     if (unreadKey) markAlertsRead();
   }, [unreadKey, markAlertsRead]);
 
-  // Alerts are stored newest first. While an SOS is open, the latest one is the live emergency: it
-  // is pinned to the top, above anything that arrived after it.
-  const liveSosId = sosActive ? alerts.find(isSOS)?.id : undefined;
-  const matching = alerts.filter((a) => filter === 'all' || kindOf(a) === filter);
-  const shown = [...matching.filter((a) => a.id === liveSosId), ...matching.filter((a) => a.id !== liveSosId)];
   const newCount = alerts.filter((a) => a.unread || fresh.has(a.id)).length;
+  const shown = alerts.filter((a) => filter === 'all' || kindOf(a) === filter);
   const current = FILTERS.find((f) => f.key === filter) ?? FILTERS[0];
-
-  const viewLocation = () => {
-    // The child the SOS came from.
-    setActiveChildId(sosChild.id);
-    // A real family has no location to show (this version does not read it): reach the child instead.
-    if (inFamily) (router.push as any)(`/messages?childId=${sosChild.id}`);
-    else openLocationTab();
-  };
 
   return (
     <Screen>
@@ -152,64 +113,6 @@ export default function Notifications() {
           const isNew = a.unread || fresh.has(a.id);
           // In a family, what a child's phone reported is worded here, not taken from its text.
           const text = alertText(a, children, inFamily);
-
-          if (isSOS(a)) {
-            const live = a.id === liveSosId;
-            return (
-              <View
-                key={a.id}
-                accessibilityRole={live ? 'alert' : undefined}
-                style={[
-                  styles.sos,
-                  { backgroundColor: colors.dangerSoft, borderColor: colors.danger },
-                  live && styles.sosLive,
-                  live && shadow(2),
-                ]}>
-                <View style={styles.row}>
-                  <IconBadge name="alert-circle" color={colors.danger} size={44} soft={false} />
-                  <View style={styles.flex}>
-                    <Text variant="title">{text.title}</Text>
-                    <Text variant="small" tone="muted">
-                      {text.body}
-                    </Text>
-                  </View>
-                  <View style={styles.meta}>
-                    <Text variant="tiny" tone="muted">
-                      {agoOf(a, now, true)}
-                    </Text>
-                    {isNew && <View style={[styles.dot, { backgroundColor: colors.danger }]} />}
-                  </View>
-                </View>
-
-                {live ? (
-                  <View style={[styles.tag, { backgroundColor: colors.danger }]}>
-                    <Text variant="tiny" color="#FFFFFF">
-                      ACTIVE NOW
-                    </Text>
-                  </View>
-                ) : sosActive ? null : (
-                  <View style={[styles.tag, { backgroundColor: colors.surface }]}>
-                    <Feather name="check" size={12} color={colors.success} />
-                    <Text variant="tiny" color={colors.success}>
-                      MARKED SAFE
-                    </Text>
-                  </View>
-                )}
-
-                <View style={styles.sosActions}>
-                  <Button
-                    label={inFamily ? 'Message' : 'View location'}
-                    icon={inFamily ? 'message-circle' : 'map-pin'}
-                    size="sm"
-                    variant={live ? 'danger' : 'secondary'}
-                    onPress={viewLocation}
-                    style={styles.flex}
-                  />
-                  {live && <Button label="Mark as safe" icon="check" size="sm" variant="secondary" onPress={clearSOS} style={styles.flex} />}
-                </View>
-              </View>
-            );
-          }
 
           return (
             <Card key={a.id} style={isNew ? { borderColor: colors.primary + '55' } : undefined}>
@@ -284,8 +187,6 @@ const styles = StyleSheet.create({
   meta: { alignItems: 'flex-end', gap: 4 },
   dot: { width: 8, height: 8, borderRadius: 999 },
 
-  sos: { padding: spacing.lg, borderRadius: radius.card, borderWidth: StyleSheet.hairlineWidth, gap: spacing.md },
-  sosLive: { borderWidth: 1.5 },
   tag: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -295,7 +196,6 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     borderRadius: radius.pill,
   },
-  sosActions: { flexDirection: 'row', gap: spacing.sm },
 
   empty: { alignItems: 'center', gap: spacing.sm, paddingVertical: spacing.xxxl },
 });

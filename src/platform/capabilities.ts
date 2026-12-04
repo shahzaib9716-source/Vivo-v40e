@@ -5,7 +5,7 @@ import { Platform } from 'react-native';
  * What Haven can do on this phone, by platform.
  *
  * Haven is one codebase for Android and iOS. Everything that travels between the phones (rules,
- * requests, check-ins, chat, tasks, SOS) is the same on both. What differs is what each operating
+ * requests, check-ins and chat) is the same on both. What differs is what each operating
  * system lets an app do to the phone itself, and that is described here in one place, so screens ask
  * this module instead of testing `Platform.OS` themselves.
  *
@@ -73,7 +73,5 @@ export const SYNCED_FEATURES: readonly { icon: string; title: string; detail: st
   { icon: 'send', title: 'Requests', detail: 'More time, unlocking an app; answered by a parent' },
   { icon: 'check-circle', title: 'Check-ins', detail: 'One tap from the child, with the time' },
   { icon: 'message-circle', title: 'Messages', detail: 'Chat between parent and child inside Haven' },
-  { icon: 'award', title: 'Tasks and rewards', detail: 'Ticked by the child, seen by the parent' },
-  { icon: 'alert-circle', title: 'SOS', detail: 'Raised by the child, shown on the parent’s phone while Haven is open' },
 ];
 

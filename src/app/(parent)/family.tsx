@@ -84,7 +84,6 @@ export default function Family() {
       <SectionLabel>Engagement</SectionLabel>
       <Card padded={false} style={{ paddingHorizontal: spacing.lg, marginBottom: spacing.xl }}>
         <Row title="Messages" subtitle={`Chat with ${chatName}`} icon="message-circle" iconColor={colors.primary} onPress={() => (router.push as any)('/messages')} />
-        <Row title="Rewards & Tasks" subtitle="Set chores and bonus time" icon="gift" iconColor={categoryColors.rewards} onPress={() => (router.push as any)('/rewards-parent')} />
         <Row title="Notifications" subtitle="Alerts and activity feed" icon="bell" iconColor={colors.accent} onPress={() => (router.push as any)('/notifications')} />
       </Card>
 

@@ -23,8 +23,6 @@ const LIVE_SHARED = [
   { icon: 'send', label: 'Requests', detail: 'When you ask for more time or to unlock an app', parentDetail: 'When your child asks for more time or to unlock an app' },
   { icon: 'check-circle', label: 'Check-ins', detail: 'The time you tap “Check in”. Not where you are', parentDetail: 'The time your child taps “Check in”. Not where they are' },
   { icon: 'message-circle', label: 'Messages in Haven', detail: 'The chat between you and your parent in this app', parentDetail: 'The chat between you and your child in this app' },
-  { icon: 'alert-circle', label: 'SOS', detail: 'When you send an SOS and when you say you are safe', parentDetail: 'When your child sends an SOS and when it is cleared' },
-  { icon: 'award', label: 'Tasks', detail: 'The tasks you tick off', parentDetail: 'The tasks your child ticks off' },
   { icon: 'smartphone', label: 'This phone', detail: 'Its name, and when Haven was last open on it', parentDetail: 'Each phone’s name, and when Haven was last open on it' },
 ] as const;
 

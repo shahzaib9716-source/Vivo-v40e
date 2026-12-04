@@ -101,7 +101,7 @@ export default function Welcome() {
           <Entrance delay={200}>
             <RoleCard
               title="I'm a parent"
-              subtitle="Agree limits, answer requests and get check-ins and SOS from your child."
+              subtitle="Agree limits, answer requests and get check-ins from your child."
               icon="users"
               color={colors.primary}
               onPress={() => go('parent')}

@@ -176,7 +176,7 @@ export default function Settings() {
           <View style={{ paddingBottom: spacing.lg }}>
             <InlineConfirm
               title="Reset demo data?"
-              detail="Limits, requests, alerts, places, schedules, rewards and messages go back to how they started. The saved copy on this device is cleared too."
+              detail="Limits, requests, alerts, places, schedules and messages go back to how they started. The saved copy on this device is cleared too."
               confirmLabel="Reset"
               onCancel={() => setReset('idle')}
               onConfirm={confirmReset}
@@ -189,7 +189,7 @@ export default function Settings() {
         <InlineNote
           tone="success"
           title="Demo data reset"
-          detail="Limits, requests, alerts, places, schedules, rewards and messages are back to how they started."
+          detail="Limits, requests, alerts, places, schedules and messages are back to how they started."
           style={{ marginTop: -spacing.sm, marginBottom: spacing.xl }}
         />
       )}

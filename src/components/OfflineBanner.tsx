@@ -17,8 +17,8 @@ export function OfflineBanner({ style }: { style?: StyleProp<ViewStyle> }) {
   if (link.status !== 'offline' || link.role === null) return null;
   const detail =
     link.role === 'child'
-      ? 'Requests, messages and SOS are kept on this phone and sent when the connection is back. In an emergency, call.'
-      : 'What you see may be out of date, and new requests or an SOS from your child arrive when the connection is back.';
+      ? 'Requests and messages are kept on this phone and sent when the connection is back. In an emergency, call.'
+      : 'What you see may be out of date, and new requests from your child arrive when the connection is back.';
   return (
     <View
       accessible
