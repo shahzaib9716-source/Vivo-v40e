@@ -27,6 +27,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 class HavenDeviceModule : Module() {
   private var mediaRequest: Promise? = null
   private val context get() = requireNotNull(appContext.reactContext)
+
+  companion object {
+    /** Bridge used by SurvivalKeeper workers; set in OnCreate, like TripService.receive. */
+    @Volatile var emitter: ((name: String, payload: Any?) -> Unit)? = null
+  }
+
   private fun usageAllowed(): Boolean {
     val ops = requireNotNull(context.getSystemService(AppOpsManager::class.java))
     return ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName) == AppOpsManager.MODE_ALLOWED
@@ -50,8 +56,15 @@ class HavenDeviceModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("HavenDevice")
-    Events("onTrip")
-    OnCreate { TripService.receive = { event -> sendEvent("onTrip", event) } }
+    Events("onTrip", "onSurvivalLost", "onSurvivalOk")
+    OnCreate {
+      TripService.receive = { event -> sendEvent("onTrip", event) }
+      HavenDeviceModule.emitter = { name, payload ->
+        if (payload == null) sendEvent(name, mapOf<String, Any?>())
+        else sendEvent(name, payload as Map<String, Any?>)
+      }
+      HavenA11yService  // touch class: fail-fast if refactor renames it; also documents intent
+    }
     AsyncFunction("startTrip") { scope: String, session: String, threshold: Int ->
       val activity = requireNotNull(appContext.currentActivity)
       check(activity.hasWindowFocus()) { "Open the trip screen to start sharing." }
@@ -110,6 +123,7 @@ class HavenDeviceModule : Module() {
     }
     OnDestroy {
       TripService.receive = null
+      HavenDeviceModule.emitter = null
       appContext.reactContext?.let { it.stopService(Intent(it, TripService::class.java)) }
       mediaRequest?.reject("E_MEDIA", "Media session ended.", null); mediaRequest = null }
     AsyncFunction("permissionStatus") {
@@ -156,6 +170,47 @@ class HavenDeviceModule : Module() {
     }
     AsyncFunction("openBatterySettings") {
       context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+    // ---- Survival Kit (docs/PINARDIN_GRADE_PLAN.md §3) ----
+    AsyncFunction("survivalStatus") {
+      val snap = HavenA11yService.snapshot(context).toMap()
+      snap + mapOf("admin" to requireNotNull(context.getSystemService(DevicePolicyManager::class.java))
+        .isAdminActive(ComponentName(context, HavenAdmin::class.java)))
+    }
+    AsyncFunction("survivalEnsure") {
+      SurvivalKeeper.ensureScheduled(context)
+      SurvivalKeeper.enqueueNow(context, reason = "ensure")
+      Unit
+    }
+    AsyncFunction("requestBatteryExemption") {
+      @Suppress("BatteryLife")
+      val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+        .setData(android.net.Uri.parse("package:${context.packageName}"))
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      context.startActivity(i)
+      Unit
+    }
+    AsyncFunction("openOemAutostart") {
+      // Vivo/OriginOS first, Transsion (XOS/Infinix HiOS) second, MIUI third, generic fallback.
+      val candidates = listOf(
+        ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerAct"),
+        ComponentName("com.transsion.autostart", "com.transsion.autostart.smartstart.SmartStartUpActivity"),
+        ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"),
+      )
+      for (cn in candidates) {
+        try {
+          context.startActivity(Intent().setComponent(cn).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+          return@AsyncFunction cn.flattenToString()
+        } catch (_: Exception) { /* try next OEM page */ }
+      }
+      context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+        .setData(android.net.Uri.parse("package:${context.packageName}"))
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+      "app_details"
+    }
+    AsyncFunction("openA11ySettings") {
+      context.startActivity(HavenA11yService.systemPage(context))
+      Unit
     }
     AsyncFunction("openUsageSettings") {
       context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

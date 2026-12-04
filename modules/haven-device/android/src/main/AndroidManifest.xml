@@ -25,5 +25,21 @@
       <intent-filter><action android:name="android.app.action.DEVICE_ADMIN_ENABLED"/></intent-filter>
     </receiver>
     <service android:name="expo.modules.havendevice.PolicyJob" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE"/>
+    <!-- Survival Kit: accessibility + boot/upgrade self-check + 15-min keeper -->
+    <service android:name="expo.modules.havendevice.HavenA11yService"
+        android:exported="true"
+        android:label="Haven Guardian"
+        android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+      <intent-filter>
+        <action android:name="android.accessibilityservice.AccessibilityService"/>
+      </intent-filter>
+      <meta-data android:name="android.accessibilityservice" android:resource="@xml/haven_a11y_service_config"/>
+    </service>
+    <receiver android:name="expo.modules.havendevice.HavenSelfCheckReceiver" android:exported="false">
+      <intent-filter>
+        <action android:name="android.intent.action.BOOT_COMPLETED"/>
+        <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+      </intent-filter>
+    </receiver>
   </application>
 </manifest>

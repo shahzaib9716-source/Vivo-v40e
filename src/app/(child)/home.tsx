@@ -15,6 +15,7 @@ import { useStore, fmtDuration, nowLabel, timeOf, type ManagedApp } from '@/stat
 import { radius, shadow, spacing, useTheme } from '@/theme';
 import { device, type AppUsage } from '@/sync/androidDevice';
 import { OfflineBanner } from '@/components/OfflineBanner';
+import { SurvivalCard } from '@/components/child/SurvivalCard';
 
 type FeatherName = keyof typeof Feather.glyphMap;
 
@@ -104,6 +105,9 @@ export default function ChildHome() {
             )}
           </View>
           <OfflineBanner style={{ marginBottom: spacing.lg }} />
+
+          {/* Survival: one calm card per disabled pillar — Vivo's killer meets its match */}
+          <SurvivalCard />
 
           {/* SOS in progress */}
           {sosActive && (

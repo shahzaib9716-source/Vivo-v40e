@@ -28,6 +28,7 @@ export interface TripEvent {
 }
 interface DeviceModule {
   addListener?(name: 'onTrip', listener: (event: TripEvent) => void): { remove(): void };
+  addListener?(name: 'onSurvivalLost' | 'onSurvivalOk', listener: (event: { reason?: string }) => void): { remove(): void };
   startTrip?(scope: string, session: string, threshold: number): Promise<void>;
   endTrip?(): Promise<void>;
   appCache?(clear: boolean): Promise<{ bytes: number; failures: number }>;
@@ -51,7 +52,24 @@ interface DeviceModule {
   currentFix(): Promise<{ latitude: number; longitude: number; accuracyM: number; measuredAt: number }>;
   readUsage(): Promise<{ apps: AppUsage[]; screenMs: number; measuredAt: number; days?: UsageDay[] }>;
   openUsageSettings(): Promise<void>;
+  // Survival Kit (branch pinardin-grade)
+  survivalStatus?(): Promise<SurvivalStatus>;
+  survivalEnsure?(): Promise<void>;
+  requestBatteryExemption?(): Promise<void>;
+  openOemAutostart?(): Promise<string>;
+  openA11ySettings?(): Promise<void>;
 }
+
+/** Pillars that keep Haven working when the child device (Vivo/XOS…) fights back. */
+export interface SurvivalStatus {
+  /** Accessibility service bound and enabled. */
+  accessibility: boolean;
+  /** Ignoring battery optimizations. */
+  battery_exempt: boolean;
+  /** Device admin (optional pillar; enables uninstall protection). */
+  admin: boolean;
+}
+
 export const device = requireOptionalNativeModule<DeviceModule>('HavenDevice');
 
 export async function requestFix() {
