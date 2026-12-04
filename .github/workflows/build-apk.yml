@@ -39,3 +39,58 @@ jobs:
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: npx --yes eas-cli@19.1.0 build --platform android --profile preview --non-interactive --wait
+
+  installer:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: gradle/actions/setup-gradle@v5
+
+      - name: Install the installer's Android platform
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          # Platform package naming differs across runner images (android-37.0 vs android-37).
+          for pkg in "platforms;android-37.0" "platforms;android-37"; do
+            if "$SDKMANAGER" --install "$pkg" >/dev/null 2>&1; then
+              echo "Installed $pkg"
+              break
+            fi
+            echo "SDK package $pkg unavailable on this runner, continuing"
+          done
+          "$SDKMANAGER" --install "build-tools;37.0.0" >/dev/null 2>&1 || \
+            echo "build-tools;37.0.0 already present or unavailable"
+          ls "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools"
+
+      - name: Build the Haven Setup installer APK
+        working-directory: installer
+        run: ./gradlew assembleRelease --console=plain
+
+      - name: Verify the installer APK
+        run: |
+          apk="Haven-Setup-Installer.apk"
+          cp installer/app/build/outputs/apk/release/app-release.apk "$apk"
+          "$ANDROID_HOME/build-tools/37.0.0/aapt2" dump badging "$apk" > "$RUNNER_TEMP/installer-badging.txt"
+          grep -F "package: name='com.haven.installer'" "$RUNNER_TEMP/installer-badging.txt"
+          grep -F "application: label='Haven Setup'" "$RUNNER_TEMP/installer-badging.txt"
+          grep -F "launchable-activity: name='com.haven.installer.MainInstallerActivity'" "$RUNNER_TEMP/installer-badging.txt"
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify "$apk"
+          sha256sum "$apk"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: haven-installer-apk
+          path: Haven-Setup-Installer.apk
+          retention-days: 7
+          if-no-files-found: error

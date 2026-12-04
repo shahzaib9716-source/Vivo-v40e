@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Simple shield glyph for the Haven Setup launcher icon. -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54,24 L80,34 V55 C80,73 68,85 54,90 C40,85 28,73 28,55 V34 Z" />
+    <path
+        android:fillColor="#2C2CFF"
+        android:pathData="M44,54 L51,61 L64,47 L61,44 L51,54 L47,50 Z" />
+</vector>

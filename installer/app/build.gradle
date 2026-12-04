@@ -1,0 +1,49 @@
+plugins {
+  id 'com.android.application'
+  id 'org.jetbrains.kotlin.android'
+}
+
+android {
+  namespace 'com.haven.installer'
+  compileSdk 37
+  buildToolsVersion '37.0.0'
+
+  defaultConfig {
+    applicationId 'com.haven.installer'
+    minSdk 26
+    targetSdk 37
+    versionCode 1
+    versionName '1.0.0'
+  }
+
+  // The release build signs with the same debug keystore the Haven app uses,
+  // so the installer APK is installable straight out of CI (sideload only).
+  signingConfigs {
+    installer {
+      storeFile file('debug.keystore')
+      storePassword 'android'
+      keyAlias 'androiddebugkey'
+      keyPassword 'android'
+    }
+  }
+
+  buildTypes {
+    debug {
+      signingConfig signingConfigs.installer
+    }
+    release {
+      signingConfig signingConfigs.installer
+      minifyEnabled false
+      proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+    }
+  }
+
+  compileOptions {
+    sourceCompatibility JavaVersion.VERSION_17
+    targetCompatibility JavaVersion.VERSION_17
+  }
+}
+
+tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
+  compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+}
