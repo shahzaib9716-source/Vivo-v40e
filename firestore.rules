@@ -20,12 +20,14 @@ rules_version = '2';
 //   families/{fid}/members/{uid}                 one record per enrolled account (role lives here)
 //   families/{fid}/devices/{deviceId}            "last seen" per installed app
 //   families/{fid}/children/{cid}                a child's profile, limits and app rules (parent-owned)
+//   families/{fid}/settings/secureKey            P3: the family's 32-byte envelope secret
 //   families/{fid}/children/{cid}/live/status    what the child's device reports (check-in time)
 //   families/{fid}/children/{cid}/requests/{id}  requests from that child
 //   families/{fid}/children/{cid}/messages/{id}  chat between the parents and that child
 //   families/{fid}/alerts/{id}                   the parents' activity feed
 //   families/{fid}/places|schedules|sites|tasks/{id}   family rules (parent-owned)
 //   families/{fid}/signals/sos                   the SOS flag
+//   families/{fid}/children/{cid}/secure/{id}    P3: receipt of one encrypted upload (meta only)
 //
 // See docs/SECURITY.md for the reasoning and how to publish this file. Every rule below is
 // covered by the tests in tests/rules (npm run test:rules): change a rule and its tests together.
@@ -562,6 +564,25 @@ service cloud.firestore {
             && request.resource.data.by == request.auth.uid && request.resource.data.at == request.time;
           allow delete: if isChildOf(fid, cid);
         }
+        // P3 encrypted uploads: the receipt of one sealed blob. The bytes live in Cloud
+        // Storage under {id}.bin; what Firestore holds is keyVersion, size and hash and
+        // nothing else — no 'bytes' field can ever appear here. The child device writes new
+        // receipts, the parent and the child read them.
+        match /secure/{docId} {
+          function secureMeta() {
+            return request.resource.data.keys().hasOnly(['keyVersion', 'size', 'hash'])
+              && request.resource.data.keys().hasAll(['keyVersion', 'size', 'hash'])
+              && request.resource.data.keyVersion is int && request.resource.data.keyVersion >= 1
+              && request.resource.data.size is int && request.resource.data.size >= 0
+              && request.resource.data.size <= 268435456
+              && request.resource.data.hash is string && request.resource.data.hash.matches('^[0-9a-f]{64}$');
+          }
+          allow get, list: if isParent(fid) || isChildOf(fid, cid);
+          allow create: if isChildOf(fid, cid) && secureMeta();
+          // Receipts are never edited or deleted from here: parent-side pruning of a retired
+          // child goes through the {group}/{entry} wildcard above, and bytes are elsewhere.
+        }
+
         // P1 monitoring: mirrored notifications and captured typed texts the child device
         // ships. A child writes new entries (never edits), the parent reads and prunes.
         match /monitoring/{docId} {
@@ -780,6 +801,29 @@ service cloud.firestore {
         allow get: if isMember(fid);
         allow create, update: if isParent(fid) && request.resource.data.keys().hasOnly(['wifiOnly'])
           && request.resource.data.wifiOnly is bool;
+      }
+
+      // P3: the envelope secret every PN key is HKDF-derived from (src/sync/secureEnvelope.ts).
+      // Written once with the family, readable by the family's own devices (each derives the
+      // same keys from it), swapped only by a parent together with a bumped keyVersion so old
+      // envelopes stay decryptable.
+      match /settings/secureKey {
+        function secureKeyShape(data) {
+          return data.keys().hasOnly(['secret', 'keyVersion', 'createdAt'])
+            && data.keys().hasAll(['secret', 'keyVersion', 'createdAt'])
+            && data.secret is bytes && data.secret.size() == 32
+            && data.keyVersion is int && data.keyVersion >= 1 && data.keyVersion <= 1000
+            && data.createdAt == request.time;
+        }
+        allow get: if isMember(fid);
+        // In the batch that creates the family, before the founder's member record exists.
+        allow create: if signedIn() && secureKeyShape(request.resource.data)
+          && getAfter(familyPath(fid)).data.owner == request.auth.uid
+          && getAfter(memberPath(fid, request.auth.uid)).data.role == 'parent';
+        // A parent writes it again only as a rotation: the secret and the version move together.
+        allow create, update: if isParent(fid) && secureKeyShape(request.resource.data)
+          && (resource == null || onlyChanged(['secret', 'keyVersion', 'createdAt']));
+        allow delete: if false;
       }
 
       match /webPolicy/adultSites {

@@ -13,6 +13,7 @@
  * No React here. Who is signed in comes from ./auth through the shared Firebase app.
  */
 import {
+  Bytes,
   collection,
   connectFirestoreEmulator,
   deleteDoc,
@@ -41,6 +42,7 @@ import { firebaseApp } from './firebase';
 import { newId } from './ids';
 import type { Write } from './reconcile';
 import { millisOf, normaliseTimes, SCHEMA, type DocData, type ListenerPlan, type SyncCtx } from './schema';
+import { newFamilySecret } from './secureEnvelope';
 import { LinkError, OFFLINE_MESSAGE, PAIRING_TTL_MS, randomPairingCode, type LinkRole } from './types';
 
 // ---------------------------------------------------------------------------------------------
@@ -205,9 +207,13 @@ async function commitAll(writes: BatchWrite[]): Promise<void> {
 }
 
 /**
- * Batch 1 of creating a family (SPEC 3.1 step 2): the family, the founder's member record and the
- * account's pointer, together or not at all. Refused unless the account's email address is
- * confirmed and listed in `ownerEmails()` in firestore.rules, and the account has no family yet.
+ * Batch 1 of creating a family (SPEC 3.1 step 2): the family, the founder's member record, the
+ * account's pointer, and the family's envelope secret (P3: the 32 bytes every PN envelope key is
+ * HKDF-derived from, see src/sync/secureEnvelope.ts) — together or not at all. Refused unless the
+ * account's email address is confirmed and listed in `ownerEmails()` in firestore.rules, and the
+ * account has no family yet.
+ * The secret is generated here, on the phone, and never leaves it in plaintext again: the rules
+ * let members read `settings/secureKey` only to derive keys from it.
  */
 export async function createFamilyBatch(input: { familyId: string; uid: string; familyName: string; memberName: string; platform: string }): Promise<void> {
   const { familyId, uid } = input;
@@ -219,6 +225,11 @@ export async function createFamilyBatch(input: { familyId: string; uid: string; 
       data: { role: 'parent', childId: null, name: input.memberName, platform: input.platform, joinedAt: SERVER_TIME, addedBy: uid, code: null },
     },
     { op: 'set', path: userPath(uid), data: { familyId, role: 'parent', updatedAt: SERVER_TIME } },
+    {
+      op: 'set',
+      path: `${familyPath(familyId)}/settings/secureKey`,
+      data: { secret: Bytes.fromUint8Array(newFamilySecret()), keyVersion: 1, createdAt: SERVER_TIME },
+    },
   ]);
 }
 
