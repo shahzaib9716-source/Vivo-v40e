@@ -5,6 +5,9 @@
   "dependencies": {
     "@expo/ui": "~58.0.28",
     "@expo/vector-icons": "^15.1.1",
+    "@livekit/components-react": "2.9.26",
+    "@livekit/react-native": "3.2.0",
+    "@livekit/react-native-webrtc": "150.2.0",
     "@react-native-async-storage/async-storage": "2.2.0",
     "eslint": "^9.39.5",
     "eslint-config-expo": "~58.0.4",
@@ -25,6 +28,7 @@
     "expo-updates": "~58.0.22",
     "expo-web-browser": "~58.0.8",
     "firebase": "13.3.0",
+    "livekit-client": "2.26.2",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "react-native": "0.88.1",
@@ -43,8 +47,8 @@
   },
   "scripts": {
     "start": "expo start",
-    "android": "expo start --android",
-    "ios": "expo start --ios",
+    "android": "expo run:android",
+    "ios": "expo run:ios",
     "web": "expo start --web",
     "lint": "expo lint",
     "test:rules": "node --test --test-concurrency=1 --test-timeout=60000 tests/rules/*.test.mjs",

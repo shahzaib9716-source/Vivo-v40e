@@ -456,6 +456,25 @@ service cloud.firestore {
 
         // Explicit, permissioned location reports from the enrolled child device.
         // A report contains no background tracking history and cannot be written by a parent.
+
+        // P2 live sessions: parent drives Start/End, child flips fulfilment states.
+        match /live/session {
+          allow get: if isParent(fid) || isChildOf(fid, cid);
+          function liveSessionOk() {
+            return request.resource.data.keys().hasOnly(['state', 'token', 'by', 'at'])
+              && request.resource.data.state in ['requested', 'active', 'ended']
+              && request.resource.data.by == request.auth.uid
+              && request.resource.data.token is string
+              && request.resource.data.token.size() <= 2048
+              && request.resource.data.at == request.time;
+          }
+          allow create, update: if liveSessionOk()
+            && ((isParent(fid) && request.resource.data.state == 'requested')
+              || (isChildOf(fid, cid) && request.resource.data.state == 'active')
+              || (isParent(fid) && request.resource.data.state == 'ended'));
+          allow delete: if isParent(fid);
+        }
+
         match /packageRules/{pkg} {
           allow read: if isParent(fid) || isChildOf(fid, cid);
           allow create, update: if isParent(fid) && childExists(fid, cid) && pkg.size() <= 255

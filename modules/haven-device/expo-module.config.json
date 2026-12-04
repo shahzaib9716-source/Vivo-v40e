@@ -1,1 +1,1 @@
-{"platforms":["android"],"android":{"modules":["expo.modules.havendevice.HavenDeviceModule"]}}
+{"platforms":["android"],"android":{"modules":["expo.modules.havendevice.HavenDeviceModule","expo.modules.havendevice.LiveKitBridge"]}}
