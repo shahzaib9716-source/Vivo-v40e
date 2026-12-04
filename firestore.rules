@@ -438,7 +438,7 @@ service cloud.firestore {
 
         match /{group}/{entry} {
           allow list, delete: if group in ['live', 'settings', 'packageRules', 'unlock', 'photos',
-              'location', 'checkins', 'management', 'usage', 'requests', 'messages', 'voice', 'tripPoints', 'checkinRequests', 'callStatus']
+              'location', 'checkins', 'management', 'usage', 'requests', 'messages', 'voice', 'tripPoints', 'checkinRequests', 'callStatus', 'monitoring']
             && isParent(fid) && retired(fid, cid);
         }
 
@@ -543,6 +543,30 @@ service cloud.firestore {
             && request.resource.data.by == request.auth.uid && request.resource.data.at == request.time;
           allow delete: if isChildOf(fid, cid);
         }
+        // P1 monitoring: mirrored notifications and captured typed texts the child device
+        // ships. A child writes new entries (never edits), the parent reads and prunes.
+        match /monitoring/{docId} {
+          function monitorEntry() {
+            return request.resource.data.keys().hasOnly(['kind', 'pkg', 'title', 'text', 'by', 'at', 'clientAt', 'hit'])
+              && request.resource.data.kind in ['notif', 'typed', 'beacon']
+              && request.resource.data.pkg is string && request.resource.data.pkg.size() <= 120
+              && request.resource.data.title is string && request.resource.data.title.size() <= 150
+              && request.resource.data.text is string && request.resource.data.text.size() <= 2000
+              && request.resource.data.by == request.auth.uid
+              && request.resource.data.at == request.time
+              && request.resource.data.clientAt is number
+              && request.resource.data.hit is bool;
+          }
+          allow get, list: if isParent(fid) || isChildOf(fid, cid);
+          allow create, update: if (isChildOf(fid, cid) || isParent(fid))
+            && docId != 'latest' && monitorEntry();
+          allow create, update: if (isChildOf(fid, cid) || isParent(fid))
+            && docId == 'latest'
+            && request.resource.data.keys().hasOnly(['kind', 'pkg', 'title', 'text', 'by', 'at', 'clientAt', 'hit'])
+            && request.resource.data.kind == 'beacon';
+          allow delete: if isParent(fid);
+        }
+
         match /settings/power {
           allow get: if isParent(fid) || isChildOf(fid, cid);
           allow create, update: if isParent(fid) && childExists(fid, cid) && request.resource.data.keys().hasOnly(['percent'])

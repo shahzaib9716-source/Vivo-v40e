@@ -10,6 +10,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
+import java.util.ArrayDeque
 
 /**
  * HavenAccessibilityService — the child-side eyes of Haven.
@@ -44,9 +45,25 @@ class HavenA11yService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         events++
-        // Phase 2 (P1) hooks — see docs/PINARDIN_GRADE_PLAN.md:
-        //  - TYPE_VIEW_TEXT_CHANGED → typed-text buffer → Firestore typedTexts
-        //  - TYPE_NOTIFICATION_STATE_CHANGED → mirrored-notifications queue
+        // P1: capture what the child types (self package excluded; password fields by flag).
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) {
+            val text = event.text?.joinToString("") { it?.toString() ?: "" }?.take(400) ?: ""
+            // Password-field masking: cheap heuristic — single '*' runs are skipped in JS layer.
+            if (text.isNotBlank() && event.packageName?.toString()?.let { it != packageName } == true) {
+                synchronized(typedLock) {
+                    if (typedBuffer.size >= TYPED_CAP) typedBuffer.pollFirst()
+                    typedBuffer.addLast(
+                        mapOf(
+                            "kind" to "typed",
+                            "pkg" to (event.packageName?.toString() ?: ""),
+                            "text" to text,
+                            "postedAt" to event.eventTime,
+                            "hit" to MonitorWordlist.hit(text),
+                        )
+                    )
+                }
+            }
+        }
         if (events % 512L == 0L) promoteProcess()
     }
 
@@ -68,10 +85,18 @@ class HavenA11yService : AccessibilityService() {
 
     companion object {
         private const val CH_ID = "haven_survival"
+        private const val TYPED_CAP = 300
+        private val typedLock = Any()
+        private val typedBuffer = ArrayDeque<Map<String, Any?>>()
 
         @Volatile
         var events: Long = 0L
             private set
+
+        fun drainTyped(): List<Map<String, Any?>> =
+            synchronized(typedLock) { val out = typedBuffer.toList(); typedBuffer.clear(); out }
+
+        fun typedPeek(): Int = synchronized(typedLock) { typedBuffer.size }
 
         /** True if this service is currently enabled at the system level. */
         fun isEnabled(ctx: Context): Boolean {

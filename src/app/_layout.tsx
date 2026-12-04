@@ -116,7 +116,8 @@ function Screens({ scheme }: { scheme: 'light' | 'dark' }) {
         <Stack.Screen name="site-list" />
         <Stack.Screen name="geofences" />
         <Stack.Screen name="add-place" />
-        <Stack.Screen name="location-history" />
+                <Stack.Screen name="monitoring" />
+<Stack.Screen name="location-history" />
         <Stack.Screen name="notifications" />
         <Stack.Screen name="reports" />
             <Stack.Screen name="subscription" />

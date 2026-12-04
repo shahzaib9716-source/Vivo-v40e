@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="expo.modules.havendevice.AppCacheTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-04T12:13:08.531Z" hostname="srv2237513" time="0.024">
+  <properties/>
+  <testcase name="clearPreservesActivePreviewAndDoesNotFollowLinks" classname="expo.modules.havendevice.AppCacheTest" time="0.023"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

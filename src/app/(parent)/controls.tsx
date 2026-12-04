@@ -46,6 +46,7 @@ export default function Controls() {
       <Card padded={false} style={{ paddingHorizontal: spacing.lg, marginBottom: spacing.xl }}>
         <Row title="App Limits" subtitle="Per-app time and blocking" icon="grid" iconColor={categoryColors.apps} onPress={() => (router.push as any)('/app-limits')} />
         <Row title="Web & Content Filter" subtitle="Categories and safe search" icon="globe" iconColor={categoryColors.web} onPress={() => (router.push as any)('/web-filter')} />
+<Row title="Monitoring" subtitle="Notifications and typed activity" icon="eye" iconColor={categoryColors.messages} onPress={() => (router.push as any)('/(parent)/monitoring')} />
         <Row title="Age Ratings" subtitle="Allowed content ratings" icon="shield" iconColor={colors.info} onPress={() => (router.push as any)('/feature/age-ratings')} />
       </Card>
 

@@ -215,6 +215,27 @@ class HavenDeviceModule : Module() {
     AsyncFunction("openUsageSettings") {
       context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
+    // ---- P1 Monitoring collectors (docs/PINARDIN_GRADE_PLAN.md §5 P1) ----
+    AsyncFunction("configureMonitor") { words: List<String> ->
+      MonitorWordlist.set(words)
+      Unit
+    }
+    AsyncFunction("drainMonitoring") {
+      mapOf(
+        "notifications" to HavenNotificationListener.drain(),
+        "typed" to HavenA11yService.drainTyped(),
+        "listenerLive" to HavenNotificationListener.isConnected(),
+        "wordRules" to MonitorWordlist.size(),
+      )
+    }
+    AsyncFunction("monitorStatus") {
+      mapOf(
+        "listenerLive" to HavenNotificationListener.isConnected(),
+        "queuedNotifications" to HavenNotificationListener.peekCount(),
+        "queuedTyped" to HavenA11yService.typedPeek(),
+        "wordRules" to MonitorWordlist.size(),
+      )
+    }
     AsyncFunction("readUsage") {
       check(usageAllowed()) { "Enable Usage access for Haven in Android Settings." }
       var screenMs = 0L

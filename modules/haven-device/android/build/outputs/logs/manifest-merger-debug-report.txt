@@ -1,0 +1,198 @@
+-- Merging decision tree log ---
+manifest
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:1:1-45:12
+INJECTED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:1:1-45:12
+	package
+		INJECTED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml
+	xmlns:android
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:1:11-69
+uses-permission#android.permission.ACCESS_COARSE_LOCATION
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:2:3-78
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:2:20-76
+uses-permission#android.permission.ACCESS_FINE_LOCATION
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:3:3-76
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:3:20-74
+uses-permission#android.permission.PACKAGE_USAGE_STATS
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:4:3-75
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:4:20-73
+uses-permission#android.permission.ACCESS_NETWORK_STATE
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:5:3-76
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:5:20-74
+queries
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:6:3-272
+intent#action:name:android.intent.action.MAIN+category:name:android.intent.category.LAUNCHER
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:6:12-139
+action#android.intent.action.MAIN
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:6:20-71
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:6:28-69
+category#android.intent.category.LAUNCHER
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:6:71-130
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:6:81-128
+intent#action:name:android.intent.action.MAIN+category:name:android.intent.category.HOME
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:6:139-262
+category#android.intent.category.HOME
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:6:198-253
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:6:208-251
+uses-permission#android.permission.RECEIVE_BOOT_COMPLETED
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:7:3-78
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:7:20-76
+uses-permission#android.permission.RECORD_AUDIO
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:8:3-68
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:8:20-66
+uses-feature#android.hardware.microphone
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:9:3-86
+	android:required
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:9:60-84
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:9:17-59
+uses-permission#android.permission.FOREGROUND_SERVICE
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:10:3-74
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:10:20-72
+uses-permission#android.permission.FOREGROUND_SERVICE_LOCATION
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:11:3-83
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:11:20-81
+uses-permission#android.permission.POST_NOTIFICATIONS
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:12:3-74
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:12:20-72
+uses-permission#android.permission.CAMERA
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:13:3-62
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:13:20-60
+uses-feature#android.hardware.camera
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:14:3-82
+	android:required
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:14:56-80
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:14:17-55
+uses-feature#android.hardware.camera.autofocus
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:15:3-92
+	android:required
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:15:66-90
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:15:17-65
+application
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:16:3-44:17
+activity#expo.modules.havendevice.CheckinCameraActivity
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:17:5-103
+	android:exported
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:17:77-101
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:17:15-76
+service#expo.modules.havendevice.TripService
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:18:5-161
+	android:exported
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:18:66-90
+	android:stopWithTask
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:18:91-118
+	android:foregroundServiceType
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:18:119-159
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:18:14-65
+activity#expo.modules.havendevice.VoiceNoteActivity
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:19:5-161
+	android:exported
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:19:73-97
+	android:configChanges
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:19:98-159
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:19:15-72
+service#expo.modules.havendevice.HavenCallScreening
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:20:5-22:15
+	android:exported
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:20:73-96
+	android:permission
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:20:97-159
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:20:14-72
+intent-filter#action:name:android.telecom.CallScreeningService
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:21:7-99
+action#android.telecom.CallScreeningService
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:21:22-83
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:21:30-81
+receiver#expo.modules.havendevice.HavenAdmin
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:23:5-26:16
+	android:exported
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:23:66-89
+	android:permission
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:23:90-147
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:23:15-65
+meta-data#android.app.device_admin
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:24:7-95
+	android:resource
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:24:58-93
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:24:18-57
+intent-filter#action:name:android.app.action.DEVICE_ADMIN_ENABLED
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:25:7-102
+action#android.app.action.DEVICE_ADMIN_ENABLED
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:25:22-86
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:25:30-84
+service#expo.modules.havendevice.PolicyJob
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:27:5-146
+	android:exported
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:27:64-87
+	android:permission
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:27:88-144
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:27:14-63
+service#expo.modules.havendevice.HavenA11yService
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:29:5-37:15
+	android:label
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:31:9-39
+	android:exported
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:30:9-32
+	android:permission
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:32:9-75
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:29:14-70
+intent-filter#action:name:android.accessibilityservice.AccessibilityService
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:33:7-35:23
+action#android.accessibilityservice.AccessibilityService
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:34:9-83
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:34:17-81
+meta-data#android.accessibilityservice
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:36:7-113
+	android:resource
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:36:62-111
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:36:18-61
+receiver#expo.modules.havendevice.HavenSelfCheckReceiver
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:38:5-43:16
+	android:exported
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:38:78-102
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:38:15-77
+intent-filter#action:name:android.intent.action.BOOT_COMPLETED+action:name:android.intent.action.MY_PACKAGE_REPLACED
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:39:7-42:23
+action#android.intent.action.BOOT_COMPLETED
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:40:9-70
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:40:17-68
+action#android.intent.action.MY_PACKAGE_REPLACED
+ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:41:9-75
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml:41:17-73
+uses-sdk
+INJECTED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml reason: use-sdk injection requested
+INJECTED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml
+INJECTED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml
+	android:targetSdkVersion
+		INJECTED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml
+	android:minSdkVersion
+		INJECTED from /home/hermes/projects/Vivo-v40e/modules/haven-device/android/src/main/AndroidManifest.xml

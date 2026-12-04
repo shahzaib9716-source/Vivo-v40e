@@ -1,0 +1,5 @@
+R_DEF: Internal format may change without notice
+local
+string haven_a11y_description
+xml haven_a11y_service_config
+xml haven_admin

@@ -14,6 +14,7 @@ import { useLink } from '@/sync/link';
 import { useStore, fmtDuration, nowLabel, timeOf, type ManagedApp } from '@/state/store';
 import { radius, shadow, spacing, useTheme } from '@/theme';
 import { device, type AppUsage } from '@/sync/androidDevice';
+import { pulseMonitoring } from '@/sync/monitorUpload';
 import { OfflineBanner } from '@/components/OfflineBanner';
 import { SurvivalCard } from '@/components/child/SurvivalCard';
 
@@ -33,6 +34,19 @@ export default function ChildHome() {
   const link = useLink();
   const linkStatus = link.status;
   const toast = useToast();
+
+  // P1 monitoring pulse: drain native collectors into Firestore while the app is open.
+  useEffect(() => {
+    if (link.status !== 'linked' || link.role !== 'child' || !link.familyId || !link.childId || !device?.drainMonitoring) return;
+    let stopped = false;
+    const beat = () => {
+      pulseMonitoring(link.familyId as string, link.childId as string, link.account?.uid ?? '').catch(() => {});
+    };
+    beat();
+    const timer = setInterval(() => { if (!stopped) beat(); }, 60_000);
+    return () => { stopped = true; clearInterval(timer); };
+  }, [link.status, link.role, link.familyId, link.childId, link.account?.uid]);
+
 
   const firstName = childSelf.name.split(' ')[0];
   const paused = childSelf.bedtime;

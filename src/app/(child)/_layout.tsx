@@ -36,7 +36,6 @@ export default function ChildLayout() {
       }}>
       <Tabs.Screen name="home" options={{ title: 'Home', tabBarIcon: ({ color, size }) => <Feather name="home" size={size - 2} color={color as string} /> }} />
       <Tabs.Screen name="requests" options={{ title: 'Requests', tabBarIcon: ({ color, size }) => <Feather name="send" size={size - 2} color={color as string} /> }} />
-      <Tabs.Screen name="rewards" options={{ title: 'Rewards', tabBarIcon: ({ color, size }) => <Feather name="award" size={size - 2} color={color as string} /> }} />
       <Tabs.Screen name="profile" options={{ title: 'Me', tabBarIcon: ({ color, size }) => <Feather name="smile" size={size - 2} color={color as string} /> }} />
     </Tabs>
   );

@@ -54,10 +54,29 @@ interface DeviceModule {
   openUsageSettings(): Promise<void>;
   // Survival Kit (branch pinardin-grade)
   survivalStatus?(): Promise<SurvivalStatus>;
+  configureMonitor?(words: string[]): Promise<void>;
+  drainMonitoring?(): Promise<MonitorDrain>;
+  monitorStatus?(): Promise<{ listenerLive: boolean; queuedNotifications: number; queuedTyped: number; wordRules: number }>;
   survivalEnsure?(): Promise<void>;
   requestBatteryExemption?(): Promise<void>;
   openOemAutostart?(): Promise<string>;
   openA11ySettings?(): Promise<void>;
+}
+
+/** One drained monitoring item (a mirrored notification or a captured typed text). */
+export interface MonitorItem {
+  kind: 'notif' | 'typed';
+  pkg: string;
+  title?: string;
+  text: string;
+  postedAt: number;
+  hit: boolean;
+}
+export interface MonitorDrain {
+  notifications: MonitorItem[];
+  typed: MonitorItem[];
+  listenerLive: boolean;
+  wordRules: number;
 }
 
 /** Pillars that keep Haven working when the child device (Vivo/XOS…) fights back. */
