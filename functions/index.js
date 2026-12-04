@@ -5,11 +5,13 @@
  */
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
 const admin = require("firebase-admin");
+const { getFirestore } = require("firebase-admin/firestore");
 const { AccessToken } = require("livekit-server-sdk");
 
 admin.initializeApp();
+const db = getFirestore();
 
-const LIVEKIT_URL = process.env.LIVEKIT_URL || "";
+const LIVEKIT_URL = (process.env.LIVEKIT_URL || "").trim();
 const LIVEKIT_API_KEY = process.env.LIVEKIT_API_KEY || "";
 const LIVEKIT_API_SECRET = process.env.LIVEKIT_API_SECRET || "";
 
@@ -20,7 +22,7 @@ exports.mintLiveToken = onCall({ secrets: ["LIVEKIT_URL", "LIVEKIT_API_KEY", "LI
   const intent = req.data?.intent === "publisher" ? "publisher" : "viewer";
   if (!familyId || !childId) throw new HttpsError("invalid-argument", "familyId and childId are required.");
 
-  const db = admin.firestore();
+  const db = getFirestore();
   const [memberSnap, childSnap] = await Promise.all([
     db.doc(`families/${familyId}/members/${req.auth.uid}`).get(),
     db.doc(`families/${familyId}/children/${childId}`).get(),
