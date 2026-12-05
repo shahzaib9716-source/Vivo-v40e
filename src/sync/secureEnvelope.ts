@@ -1,5 +1,3 @@
-import 'react-native-get-random-values';
-
 /**
  * PN envelope v1: the encrypted blob format P3 ships call recordings, voice notes and
  * snapshots in. The ciphertext lives in Cloud Storage, its receipt (keyVersion, size, hash)
@@ -17,14 +15,13 @@ import 'react-native-get-random-values';
  * AAD is the first 8 bytes of SHA-256(key) — server-visible metadata of the key, so a
  * receiver that holds the wrong family key fails authentication instead of returning junk.
  *
- * Crypto: WebCrypto only (crypto.subtle: HKDF-SHA256, AES-256-GCM, SHA-256). No crypto
- * package is added to package.json. Global randomness comes from
- * react-native-get-random-values, pinned in package.json and imported above (React Native
- * has no global crypto.getRandomValues by itself).
- *
- * Runtime note: web and Node always have crypto.subtle. On bare React Native (Hermes) a
- * subtle polyfill is still required — see `subtle()` below, which says so instead of
- * failing with an undefined-property error.
+ * Crypto: WebCrypto only (crypto.subtle: HKDF-SHA256, AES-256-GCM, SHA-256) behind the
+ * `subtle()` helper below. Web and Node ship it. React Native (Hermes) does not, so the first
+ * call below installs react-native-quick-crypto's native WebCrypto (and, as the randomness
+ * backstop, react-native-get-random-values — both pinned in package.json). The two polyfills
+ * are `require`d inside a runtime guard instead of imported at the top of the file: bundlers
+ * push a top-level import into every build, while a guarded `require` is only ever *executed*
+ * on a runtime that lacks WebCrypto, so web keeps its native implementation untouched.
  */
 
 export const PN_MAGIC_0 = 0x50;
@@ -44,19 +41,51 @@ const HKDF_SALT = new TextEncoder().encode('haven/pn-envelope/v1');
 
 const encoder = new TextEncoder();
 
+/**
+ * True on a runtime with no WebCrypto at all — bare React Native (Hermes). Web and Node always
+ * answer false, which is what keeps the polyfill below out of those builds entirely.
+ */
+function missingWebCrypto(): boolean {
+  const subtle = globalThis.crypto?.subtle;
+  return typeof subtle !== 'object' || subtle === null;
+}
+
+/**
+ * React Native side: react-native-quick-crypto gives Hermes a real native WebCrypto
+ * (HKDF-SHA256, AES-256-GCM, SHA-256 — everything `subtle()` below asks for), and
+ * install() puts it on globalThis.crypto. react-native-get-random-values then backfills
+ * crypto.getRandomValues on top of it (install() overwrites globalThis.crypto, so it is
+ * loaded second). Both calls must run before anything in this module touches `crypto`.
+ *
+ * The `require`s are guarded by `missingWebCrypto()`: on web and in Node they are never
+ * executed, so those runtimes keep the WebCrypto they already ship — no polyfill can shadow
+ * it, and native-only modules are never initialised outside React Native.
+ */
+function installNativeWebCrypto(): void {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const quickCrypto = require('react-native-quick-crypto') as typeof import('react-native-quick-crypto');
+  quickCrypto.install();
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  require('react-native-get-random-values');
+}
+
+if (missingWebCrypto()) installNativeWebCrypto();
+
 function subtle(): SubtleCrypto {
   const webCrypto = globalThis.crypto;
   if (!webCrypto || typeof webCrypto.subtle !== 'object' || webCrypto.subtle === null) {
+    // Only reachable if installNativeWebCrypto() failed (a Hermes build without the native
+    // module linked): say which runtime, rather than dying on an undefined property.
     throw new Error(
       'PN envelope: crypto.subtle (WebCrypto) is not available in this runtime. ' +
-        'Web builds and Node have it; on React Native a WebCrypto polyfill must be installed ' +
-        'before encrypting (P3 follow-up).',
+        'Web builds and Node have it; on React Native react-native-quick-crypto must be ' +
+        'installed and linked before encrypting.',
     );
   }
   return webCrypto.subtle;
 }
 
-/** CSPRNG bytes. The import at the top of this file is what makes this true on RN. */
+/** CSPRNG bytes. installNativeWebCrypto() above is what makes this true on RN. */
 export function randomBytes(length: number): Uint8Array {
   const out = new Uint8Array(length);
   const webCrypto = globalThis.crypto;
@@ -107,7 +136,8 @@ function checkKey(keyBytes: Uint8Array): void {
 
 /**
  * Per-family envelope key: HKDF-SHA256 over the 32-byte familySecret, one output per
- * keyVersion so rotating the secret (TODO below) leaves old envelopes decryptable.
+ * keyVersion, so a rotated secret never reissues a key an older version was sealed with —
+ * the receipt in Firestore says which keyVersion a blob belongs to (see rotateFamilyKey).
  */
 export async function deriveFamilyKey(familySecret: Uint8Array, keyVersion = 1): Promise<Uint8Array> {
   if (familySecret.length !== KEY_BYTES) {
@@ -176,13 +206,62 @@ export async function decrypt(keyBytes: Uint8Array, envelope: Uint8Array): Promi
   }
 }
 
+/** The receipt stash of the rotation: what families/{fid}/settings/secureKey holds after it. */
+export const secureKeyDocPath = (familyId: string) => `families/${familyId}/settings/secureKey`;
+
+/** firestore.rules caps keyVersion at 1000, so the last rotation a family can make is 1000. */
+export const MAX_KEY_VERSION = 1000;
+
+export interface RotatedFamilyKey {
+  /** The new 32-byte family secret — what families/{fid}/settings/secureKey holds now. */
+  secret: Uint8Array;
+  /** The stored keyVersion after the bump: new envelopes are sealed under this. */
+  keyVersion: number;
+  /** What the counter was before this rotation. */
+  previousKeyVersion: number;
+  /** deriveFamilyKey(secret, keyVersion) — seal new blobs with this. */
+  key: Uint8Array;
+}
+
 /**
- * TODO(P3): key rotation. When it lands: mint a new familySecret, re-seal every existing
- * .bin under deriveFamilyKey(newSecret, keyVersion + 1), then write the settings/secureKey
- * doc with the bumped version (rules allow a parent to swap secret+keyVersion together).
- * Until then no caller may rotate: this stub fails loudly rather than losing access to data.
+ * Key rotation (P3 phase 2): mint a fresh 32-byte family secret and write it to
+ * families/{fid}/settings/secureKey together with keyVersion + 1 and a fresh createdAt.
+ * Those three fields are the whole document, so the rotation-shaped update is exactly what
+ * firestore.rules accepts — and only from a parent's phone (isParent in the rules; a child
+ * device's identical write is refused server-side).
+ *
+ * Two honest caveats:
+ *   * The Firestore document keeps one secret, so envelopes already sealed under the old
+ *     version cannot be opened afterwards. Re-sealing the stored .bin files under the new
+ *     key is a separate migration step (walk the secure receipts, decrypt, re-upload, keep
+ *     keyVersion in step); until it exists, rotate only when nothing old still matters.
+ *   * Firestore and the SDK are imported lazily: this module is also loaded by plain Node
+ *     (tests/envelope) and by the web bundle, neither of which has React Native's module graph.
  */
-export async function rotateFamilyKey(familyId: string): Promise<never> {
-  void familyId;
-  throw new Error('TODO(P3): family key rotation is not implemented yet.');
+export async function rotateFamilyKey(familyId: string): Promise<RotatedFamilyKey> {
+  if (!familyId) throw new Error('rotateFamilyKey: familyId is required.');
+  const [{ db }, { Bytes, doc, getDocFromServer, serverTimestamp, setDoc }] = await Promise.all([
+    import('./remote'),
+    import('firebase/firestore'),
+  ]);
+
+  const target = doc(db(), secureKeyDocPath(familyId));
+  const snap = await getDocFromServer(target);
+  const stored = snap.exists() ? snap.data() : undefined;
+  const previousKeyVersion = stored?.keyVersion;
+  if (typeof previousKeyVersion !== 'number' || !Number.isInteger(previousKeyVersion) || previousKeyVersion < 1) {
+    throw new Error(`rotateFamilyKey: family ${familyId} has no usable envelope key yet (create the family on a parent's phone first).`);
+  }
+  if (previousKeyVersion >= MAX_KEY_VERSION) {
+    throw new Error(`rotateFamilyKey: keyVersion is already at the ${MAX_KEY_VERSION} the rules allow.`);
+  }
+
+  const secret = newFamilySecret();
+  const keyVersion = previousKeyVersion + 1;
+  await setDoc(target, {
+    secret: Bytes.fromUint8Array(secret),
+    keyVersion,
+    createdAt: serverTimestamp(), // the rules compare createdAt with the server's own request time
+  });
+  return { secret, keyVersion, previousKeyVersion, key: await deriveFamilyKey(secret, keyVersion) };
 }

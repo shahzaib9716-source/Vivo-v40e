@@ -1,0 +1,56 @@
+rules_version = '2';
+
+// Haven: Cloud Storage security rules (P3: the sealed blobs of src/sync/secureUpload.ts).
+//
+// Firestore never sees the bytes: a call recording, voice note or snapshot is sealed into a PN
+// envelope on the phone and uploaded to
+//
+//   families/{fid}/children/{cid}/secure/{id}.bin
+//
+// while families/{fid}/children/{cid}/secure/{id} in Firestore keeps only the receipt
+// (keyVersion, size, hash — see firestore.rules). These rules close the bucket down to exactly
+// that path and to what an envelope is: opaque bytes, at most 5 MB, application/octet-stream.
+//
+// Known limits, deliberate:
+//   * Membership in Haven lives in Firestore (families/{fid}/members/{uid}), which Security
+//     Rules for Cloud Storage cannot read. So the only identity check here is
+//     `request.auth != null` plus the object's own name shape — `name` always has to look like
+//     families/{fid}/children/{cid}/secure/<file>. Binding "write" to the child-role member of
+//     that very family (and making parents strictly read-only) needs Firebase Auth custom
+//     claims (e.g. familyId/role stamped at enrolment); that is the follow-up, not this file.
+//   * No rule here allows delete: existing objects are readable, and only a new object with the
+//     envelope shape can be written. Whoever prunes blobs later gets their own rule.
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // The sealed envelopes. `fid`, `cid` are bound by the path itself, `file` is `{id}.bin`.
+    match /families/{fid}/children/{cid}/secure/{file=**} {
+      // A delete carries no request.resource, so ask for it first: an envelope write is the only
+      // shape that passes, and a delete answers false here instead of erroring on a null value.
+      function sealedBlob() {
+        return request.resource != null
+          && request.resource.size <= 5 * 1024 * 1024
+          && request.resource.contentType == 'application/octet-stream';
+      }
+
+      // Read: any signed in account that names an object under this path. That covers the
+      // parents reading a child's blob (they hold the key, so they can open it) and the devices
+      // checking what they shipped. `resource.size` is read from the stored object, so a blob
+      // written before this bound existed is still seen by its size before it is served.
+      allow read: if request.auth != null
+        && (resource == null || resource.size <= 5 * 1024 * 1024);
+
+      // Write: one envelope up to 5 MB of opaque bytes, into this path only. In production the
+      // uploader is the enrolled child device; without custom claims the rules cannot name that
+      // role (see above), so what is enforced here is: signed in, right path, envelope shape.
+      allow write: if request.auth != null && sealedBlob();
+    }
+
+    // Everything else in the bucket is closed: no other path reads or writes, and — because no
+    // `delete` is allowed anywhere above — neither do the objects that already exist.
+    match /{path=**} {
+      allow read, write: if false;
+    }
+  }
+}

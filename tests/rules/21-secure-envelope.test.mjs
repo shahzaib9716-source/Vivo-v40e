@@ -6,12 +6,17 @@
 //   * the parent and the child read it back (a receipt without a hash is refused),
 //   * no other member of the family can write one, nobody outside the family can touch it,
 //   * the secret itself: written with the family, read by the family's own devices, closed
-//     to everyone else, and only ever written by a parent.
+//     to everyone else, and only ever written by a parent,
+//   * rotation (src/sync/secureEnvelope.ts rotateFamilyKey): the three-field write that swaps
+//     secret + keyVersion + createdAt goes through for a parent of that family, and is refused
+//     for the child devices, for a parent of another family and for a stranger — refused even
+//     when the payload itself is perfectly shaped.
 
+import assert from 'node:assert/strict';
 import { after, before, beforeEach, test } from 'node:test';
 import { Bytes, collection, getDoc, getDocs, serverTimestamp, setDoc, writeBatch } from 'firebase/firestore';
 
-import { A, U, allowed, allowedRead, harness, ref, refused } from './helpers.mjs';
+import { A, U, allowed, allowedRead, harness, minutesAgo, ref, refused } from './helpers.mjs';
 
 const h = harness();
 before(() => h.start());
@@ -85,6 +90,53 @@ test('settings/secureKey: written by a parent with the family, read by the devic
   // a device may not overwrite the rotated key, and no fourth field ever rides along
   await refused(setDoc(secureKey(h.a.kid2), { keyVersion: 3, createdAt: serverTimestamp(), secret: secret() }));
   await refused(setDoc(secureKey(h.a.founder), { keyVersion: 3, createdAt: serverTimestamp(), secret: secret(), leak: 'data' }));
+});
+
+/** One rotation write, exactly as rotateFamilyKey sends it: the three fields, nothing else. */
+const rotation = (keyVersion, fill = 7) => ({
+  secret: Bytes.fromUint8Array(new Uint8Array(32).fill(fill)),
+  keyVersion,
+  createdAt: serverTimestamp(),
+});
+
+test('rotation: a parent of the family rotates the key, everyone else is refused', async () => {
+  const current = { secret: Bytes.fromUint8Array(new Uint8Array(32).fill(9)), keyVersion: 1, createdAt: minutesAgo(30) };
+  await h.arrange({ [A('settings/secureKey')]: current });
+
+  // A perfectly shaped rotation by each non-parent of, or outsider to, family A: refused.
+  await refused(setDoc(secureKey(h.a.kid1), rotation(2)));
+  await refused(setDoc(secureKey(h.a.kid2), rotation(2)));
+  await refused(setDoc(secureKey(h.a.parentB), rotation(2)));
+  await refused(setDoc(secureKey(h.a.anon), rotation(2)));
+
+  // All four refusals left the stored key exactly where it was.
+  let stored = await h.peek(A('settings/secureKey'));
+  assert.equal(stored.keyVersion, 1, 'no child or outsider moved the counter');
+  assert.deepEqual(Array.from(stored.secret.toUint8Array()), new Array(32).fill(9), 'no child or outsider swapped the secret');
+
+  // The rotation of a parent of THIS family goes through: version bumped, secret replaced.
+  await allowed(setDoc(secureKey(h.a.founder), rotation(2)));
+  stored = await h.peek(A('settings/secureKey'));
+  assert.equal(stored.keyVersion, 2, 'the counter moved by exactly one');
+  assert.deepEqual(Array.from(stored.secret.toUint8Array()), new Array(32).fill(7), 'the new secret was stored as bytes');
+
+  // The second parent may rotate too...
+  await allowed(setDoc(secureKey(h.a.parent2), rotation(3)));
+  stored = await h.peek(A('settings/secureKey'));
+  assert.equal(stored.keyVersion, 3);
+
+  // ...the devices of this family still may not rotate back, however well formed the write.
+  await refused(setDoc(secureKey(h.a.kid1), rotation(2)));
+  await refused(setDoc(secureKey(h.a.kid2), rotation(4)));
+  // and neither the version nor the secret may be moved on its own, nor a fourth field ride along
+  await refused(setDoc(secureKey(h.a.founder), { keyVersion: 4, createdAt: serverTimestamp(), secret: Bytes.fromUint8Array(new Uint8Array(16)) }));
+  await refused(setDoc(secureKey(h.a.founder), { ...rotation(4), leak: 'nope' }));
+  // nobody outside the family can even read the rotated secret
+  await refused(getDoc(secureKey(h.a.parentB)));
+  await refused(getDoc(secureKey(h.a.anon)));
+
+  stored = await h.peek(A('settings/secureKey'));
+  assert.equal(stored.keyVersion, 3, 'every refused rotation left the counter alone');
 });
 
 test('the founding batch carries the envelope secret, and outsiders cannot touch it', async () => {

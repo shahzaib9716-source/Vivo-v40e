@@ -1,3 +1,6 @@
+// Expo evaluates this file as CommonJS in Node, where __dirname exists; the flat ESLint config
+// does not read eslint-env comments, so the one Node global the config files use is declared here.
+/* global __dirname */
 
 const fs = require('fs');
 const path = require('path');
@@ -112,6 +115,18 @@ function withBackend(config) {
   };
 }
 
+// P3 phase 2: react-native-quick-crypto ships an Expo config plugin (Xcode workarounds; the
+// libsodium toggle stays off). It supplies the native WebCrypto that src/sync/secureEnvelope.ts
+// installs at runtime on React Native, so every build of the app needs it configured.
+const QUICK_CRYPTO_PLUGIN = 'react-native-quick-crypto';
+
+function withQuickCrypto(config) {
+  const plugins = config.plugins ?? [];
+  const listed = plugins.some((entry) => (Array.isArray(entry) ? entry[0] : entry) === QUICK_CRYPTO_PLUGIN);
+  if (listed) return config;
+  return { ...config, plugins: [...plugins, QUICK_CRYPTO_PLUGIN] };
+}
+
 function withUpdates(config) {
   const projectId = config.extra?.eas?.projectId;
 
@@ -180,5 +195,5 @@ module.exports = ({ config }) => {
     },
   };
 
-  return forAndroidSide(withUpdates(withBackend(linkedConfig)), process.env.HAVEN_ANDROID_SIDE);
+  return forAndroidSide(withUpdates(withQuickCrypto(withBackend(linkedConfig))), process.env.HAVEN_ANDROID_SIDE);
 };

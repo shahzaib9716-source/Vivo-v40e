@@ -73,6 +73,24 @@ HAVEN_RULES_FILE=/path/to/weakened.rules npm run test:rules
 
 At least one test must fail. If none does, a test is missing.
 
+## The two sibling suites
+
+`storage.rules` holds the bucket half of the encrypted pipeline (the sealed `.bin` blobs), and has
+its own tests in `tests/storage`. They need the Storage emulator, which `firebase.json` already
+points at `storage.rules`:
+
+```bash
+npm run test:storage:emu   # firebase-tools emulators:exec --only storage, then the tests
+npm run test:storage       # if a storage emulator is already listening on 127.0.0.1:9199
+```
+
+The envelope format itself (`src/sync/secureEnvelope.ts`: seal, open, tampered bytes, wrong key)
+is covered by `tests/envelope`, which runs on plain Node with no emulator and no React Native:
+
+```bash
+npm run test:envelope
+```
+
 ## Good to know
 
 - A refused request is reported as `permission-denied`. In the emulator the error message also
