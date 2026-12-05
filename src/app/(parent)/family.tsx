@@ -4,7 +4,7 @@ import { Pressable, View, StyleSheet } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 
 import { ProfilePicture } from '@/components/ProfilePicture';
-import { Avatar, Card, Row, Screen, SectionLabel, Text } from '@/components/ui';
+import { Avatar, Card, Header, Row, Screen, SectionLabel, StatusBadge, Text } from '@/components/ui';
 import { ProfileDeletionStatus } from '@/components/ProfileDeletion';
 import { linkSummary } from '@/components/LinkParts';
 import { useLink } from '@/sync/link';
@@ -13,7 +13,7 @@ import { categoryColors, radius, shadow, spacing, useTheme } from '@/theme';
 
 export default function Family() {
   const { colors } = useTheme();
-  const { children, activeChild, setActiveChildId, setRole } = useStore();
+  const { children, activeChild, setActiveChildId, setRole, live } = useStore();
   const link = useLink();
   const account = link.account && !link.account.anonymous ? link.account : null;
 
@@ -33,9 +33,7 @@ export default function Family() {
 
   return (
     <Screen>
-      <View style={{ paddingTop: spacing.sm, paddingBottom: spacing.lg }}>
-        <Text variant="h1">Family</Text>
-      </View>
+      <Header large title="Family" subtitle={account ? `Signed in as ${account.email ?? 'a parent'}` : 'Everyone in your household'} />
 
       {/* Premium card */}
       <LinearGradient colors={['#C2410C', '#BE185D', '#6D28D9']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.premium}>
@@ -65,7 +63,11 @@ export default function Family() {
         </Pressable>
       </LinearGradient>
 
-      <SectionLabel>Children</SectionLabel>
+      {/* Children are real accounts once the family is linked, sample rows before that. */}
+      <View style={styles.sectionHead}>
+        <SectionLabel style={styles.sectionHeadLabel}>{`Children (${children.length})`}</SectionLabel>
+        <StatusBadge dot={live} tone={live ? 'live' : 'preview'} label={live ? 'Live' : 'Preview'} />
+      </View>
       <ProfileDeletionStatus />
       <Card padded={false} style={{ paddingHorizontal: spacing.lg, marginBottom: spacing.xl }}>
         {children.map((c) => (
@@ -117,6 +119,8 @@ export default function Family() {
 }
 
 const styles = StyleSheet.create({
+  sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.sm, marginLeft: spacing.xs },
+  sectionHeadLabel: { marginBottom: 0 },
   premium: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, padding: spacing.lg, borderRadius: radius.card, marginBottom: spacing.xl, ...shadow(2) },
   premiumText: { flex: 1 },
   // Tall enough to tap comfortably; the white pill sits on the gradient in both colour modes.

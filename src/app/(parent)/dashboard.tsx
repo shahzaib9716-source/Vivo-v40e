@@ -5,7 +5,7 @@ import { Pressable, ScrollView, View, StyleSheet } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { Avatar, Button, Card, IconBadge, ProgressRing, Text } from '@/components/ui';
+import { Avatar, Button, Card, IconBadge, ProgressRing, StatusBadge, Text } from '@/components/ui';
 import { useStore, useNow, fmtDuration, agoOf, requestTitle, timeOf, updatedAgoOf } from '@/state/store';
 import { decideExtraTime } from '@/sync/extraTime';
 import { db } from '@/sync/remote';
@@ -97,7 +97,11 @@ export default function Dashboard() {
               <Text variant="small" tone="muted">
                 {hello}
               </Text>
-              <Text variant="h1">Your family</Text>
+              <View style={styles.titleRow}>
+                <Text variant="h1">Your family</Text>
+                {/* Sample data until a family is linked; then only what the phones report. */}
+                <StatusBadge label={live ? 'Live' : 'Preview'} tone={live ? 'live' : 'preview'} dot={live} />
+              </View>
             </View>
             <Pressable
               onPress={() => (router.push as any)('/notifications')}
@@ -303,10 +307,43 @@ export default function Dashboard() {
           <View style={styles.section}>
             <SectionTitle title="Quick controls" actionLabel="All" onAction={() => (router.push as any)('/(parent)/controls')} />
             <View style={styles.grid}>
-              <QuickTile icon="clock" label="Screen Time" color={categoryColors.screenTime} onPress={() => (router.push as any)('/screen-time')} />
-              <QuickTile icon="grid" label="App Limits" color={categoryColors.apps} onPress={() => (router.push as any)('/app-limits')} />
-              <QuickTile icon="globe" label="Web Filter" color={categoryColors.web} onPress={() => (router.push as any)('/web-filter')} />
-              <QuickTile icon="map-pin" label="Location" color={categoryColors.location} onPress={() => (router.push as any)('/(parent)/location')} />
+              <QuickTile
+                icon="clock"
+                label="Screen Time"
+                subtitle="Daily limit and usage"
+                badge={live ? 'Live' : 'Preview'}
+                badgeTone={live ? 'live' : 'preview'}
+                color={categoryColors.screenTime}
+                onPress={() => (router.push as any)('/screen-time')}
+              />
+              <QuickTile
+                icon="grid"
+                label="App Limits"
+                subtitle="Per-app time and rules"
+                badge={live ? 'Limited' : 'Preview'}
+                badgeTone={live ? 'limited' : 'preview'}
+                color={categoryColors.apps}
+                onPress={() => (router.push as any)('/app-limits')}
+              />
+              {/* The filter switches are not sent to the device in this build, so they stay preview. */}
+              <QuickTile
+                icon="globe"
+                label="Web Filter"
+                subtitle="Sites and categories"
+                badge="Preview"
+                badgeTone="preview"
+                color={categoryColors.web}
+                onPress={() => (router.push as any)('/web-filter')}
+              />
+              <QuickTile
+                icon="map-pin"
+                label="Location"
+                subtitle="Map, places and history"
+                badge={live ? 'Live' : 'Preview'}
+                badgeTone={live ? 'live' : 'preview'}
+                color={categoryColors.location}
+                onPress={() => (router.push as any)('/(parent)/location')}
+              />
             </View>
           </View>
         </ScrollView>
@@ -352,16 +389,39 @@ function MiniStat({ value, caption, color, icon, onPress }: { value: string; cap
   );
 }
 
-function QuickTile({ icon, label, color, onPress }: { icon: keyof typeof Feather.glyphMap; label: string; color: string; onPress: () => void }) {
+function QuickTile({
+  icon,
+  label,
+  subtitle,
+  badge,
+  badgeTone,
+  color,
+  onPress,
+}: {
+  icon: keyof typeof Feather.glyphMap;
+  label: string;
+  subtitle: string;
+  badge: string;
+  badgeTone: 'live' | 'preview' | 'limited';
+  color: string;
+  onPress: () => void;
+}) {
   const { colors } = useTheme();
   return (
     <Pressable
       onPress={onPress}
       accessibilityRole="button"
+      accessibilityLabel={`${label}. ${subtitle}. ${badge}.`}
       style={({ pressed }) => [styles.quick, { backgroundColor: colors.surface, borderColor: colors.border, ...shadow(1) }, pressed && { opacity: 0.9, transform: [{ scale: 0.98 }] }]}>
-      <IconBadge name={icon} color={color} size={44} />
-      <Text variant="smallStrong" style={{ marginTop: spacing.sm }}>
+      <View style={styles.quickTop}>
+        <IconBadge name={icon} color={color} size={44} />
+        <StatusBadge label={badge} tone={badgeTone} />
+      </View>
+      <Text variant="smallStrong" style={{ marginTop: spacing.md }}>
         {label}
+      </Text>
+      <Text variant="tiny" tone="muted" style={{ marginTop: 2 }}>
+        {subtitle}
       </Text>
     </Pressable>
   );
@@ -387,6 +447,7 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   pressed: { opacity: 0.7 },
   topbar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.xl, paddingTop: spacing.sm, paddingBottom: spacing.md },
+  titleRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: 2 },
   bell: { width: 44, height: 44, borderRadius: 999, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth },
   dot: { position: 'absolute', top: 11, right: 12, width: 9, height: 9, borderRadius: 999 },
 
@@ -414,5 +475,6 @@ const styles = StyleSheet.create({
   caughtUpIcon: { width: 36, height: 36, borderRadius: 999, alignItems: 'center', justifyContent: 'center' },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
   quick: { width: '48%', flexGrow: 1, padding: spacing.lg, borderRadius: radius.lg, borderWidth: StyleSheet.hairlineWidth },
+  quickTop: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: spacing.xs },
 });
 

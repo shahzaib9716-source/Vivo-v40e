@@ -118,6 +118,30 @@ export function StatTile({
   );
 }
 
+type StatusTone = 'live' | 'preview' | 'limited' | 'primary';
+
+/**
+ * Compact status pill: Live / Preview / Limited.
+ * Colour comes from the theme status tokens, softened to a tint so the pill
+ * reads as metadata rather than another control.
+ */
+export function StatusBadge({ label, tone = 'preview', dot }: { label: string; tone?: StatusTone; dot?: boolean }) {
+  const { colors } = useTheme();
+  const tint = tone === 'live' ? colors.success : tone === 'limited' ? colors.info : tone === 'primary' ? colors.primary : colors.warning;
+  return (
+    <View
+      accessible
+      accessibilityRole="text"
+      accessibilityLabel={`${label} status`}
+      style={[styles.status, { backgroundColor: tint + '22' }]}>
+      {dot && <View style={[styles.statusDot, { backgroundColor: tint }]} />}
+      <Text variant="tiny" color={tint}>
+        {label}
+      </Text>
+    </View>
+  );
+}
+
 /** Divider line. */
 export function Divider() {
   const { colors } = useTheme();
@@ -125,6 +149,16 @@ export function Divider() {
 }
 
 const styles = StyleSheet.create({
+  status: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 3,
+    borderRadius: radius.pill,
+    alignSelf: 'flex-start',
+  },
+  statusDot: { width: 6, height: 6, borderRadius: radius.pill },
   chip: {
     paddingHorizontal: spacing.md,
     paddingVertical: 9,

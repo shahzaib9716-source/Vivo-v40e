@@ -5,7 +5,7 @@ import { Feather } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { InlineNote } from '@/components/InlineNote';
-import { Avatar, Card, IconBadge, MockMap, Row, SectionLabel, Text } from '@/components/ui';
+import { Avatar, Card, IconBadge, MockMap, Row, SectionLabel, Skeleton, StatusBadge, Text } from '@/components/ui';
 import { nowLabel, updatedAgoOf, useNow, useStore } from '@/state/store';
 import { categoryColors, radius, spacing, useTheme } from '@/theme';
 import { SampleNote } from '@/components/SampleNote';
@@ -50,8 +50,15 @@ export default function Location() {
       <SafeAreaView edges={['top']} style={{ flex: 1 }}>
         <ScrollView contentContainerStyle={{ paddingBottom: spacing.huge }} showsVerticalScrollIndicator={false}>
           <View style={{ paddingHorizontal: spacing.xl, paddingTop: spacing.sm, paddingBottom: spacing.md }}>
-            <Text variant="h1" accessibilityRole="header">
-              Location
+            <View style={styles.titleRow}>
+              <Text variant="h1" accessibilityRole="header">
+                Location
+              </Text>
+              {/* Real coordinates once the family is linked; the map is a sample before that. */}
+              <StatusBadge dot={live} tone={live ? 'live' : 'preview'} label={live ? 'Live' : 'Preview'} />
+            </View>
+            <Text variant="body" tone="muted" style={{ marginTop: 2 }}>
+              Map, places and history for {firstName}
             </Text>
           </View>
           <SampleNote about="location" style={{ marginHorizontal: spacing.xl }} />
@@ -88,15 +95,24 @@ export default function Location() {
                 <View style={{ height: 260, alignItems: 'center', justifyContent: 'center', padding: spacing.xl, backgroundColor: colors.surface }}>
                   <Feather name="map-pin" size={34} color={colors.textMuted} />
                   <Text variant="title" center style={{ marginTop: spacing.md }}>{locationStatus(location?.measuredAt, report?.scope === scope && report.cached, now, locationError)}</Text>
-                  <Text variant="small" tone="muted" center style={{ marginTop: spacing.sm }}>
-                    {location
-                      ? `${location.latitude.toFixed(5)}, ${location.longitude.toFixed(5)} · accuracy ±${Math.round(location.accuracyM)}m · received ${new Date(location.receivedAt).toLocaleString()}${location.measuredAt == null ? '' : ' · measured ' + new Date(location.measuredAt).toLocaleString()}`
-                      : locationError
-                        ? 'Unable to read location. Check family access and connectivity.'
-                        : report?.scope !== scope || report.cached
-                          ? 'Waiting for a confirmed report from the server.'
-                          : 'No GPS report has been shared by this child device yet. Location sharing requires permission on the child phone.'}
-                  </Text>
+                  {report === undefined ? (
+                    // First report for this child is still on its way: hold the layout open.
+                    <View style={styles.statusSkeletons}>
+                      <Skeleton height={13} width="72%" pill />
+                      <Skeleton height={13} width="58%" pill />
+                      <Skeleton height={13} width="66%" pill />
+                    </View>
+                  ) : (
+                    <Text variant="small" tone="muted" center style={{ marginTop: spacing.sm }}>
+                      {location
+                        ? `${location.latitude.toFixed(5)}, ${location.longitude.toFixed(5)} · accuracy ±${Math.round(location.accuracyM)}m · received ${new Date(location.receivedAt).toLocaleString()}${location.measuredAt == null ? '' : ' · measured ' + new Date(location.measuredAt).toLocaleString()}`
+                        : locationError
+                          ? 'Unable to read location. Check family access and connectivity.'
+                          : report?.scope !== scope || report.cached
+                            ? 'Waiting for a confirmed report from the server.'
+                            : 'No GPS report has been shared by this child device yet. Location sharing requires permission on the child phone.'}
+                    </Text>
+                  )}
                 </View>
               ) : (
                 <MockMap height={260} pinColor={colors.primary} rounded={false} />
@@ -241,6 +257,8 @@ function ActionTile({ icon, label, color, onPress }: { icon: keyof typeof Feathe
 }
 
 const styles = StyleSheet.create({
+  titleRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  statusSkeletons: { alignSelf: 'stretch', alignItems: 'center', gap: spacing.sm, marginTop: spacing.md },
   // Vertical padding leaves room for the chips' extended press target inside the scroller.
   chips: { paddingHorizontal: spacing.xl, gap: spacing.sm, paddingTop: 5, paddingBottom: spacing.lg },
   chip: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingVertical: 6, paddingHorizontal: 10, borderRadius: radius.pill, borderWidth: StyleSheet.hairlineWidth },

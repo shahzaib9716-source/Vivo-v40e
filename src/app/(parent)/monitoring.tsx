@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 
-import { Screen, Header, Card, Text } from '@/components/ui';
+import { Screen, Header, Card, IconBadge, Skeleton, StatusBadge, Text } from '@/components/ui';
 import { useStore } from '@/state/store';
 import { useLink } from '@/sync/link';
 import { subscribeMonitoring, type MonitorEntry } from '@/sync/monitorUpload';
@@ -56,17 +56,20 @@ export default function Monitoring() {
       <Header
         back
         title="Monitoring"
-        subtitle={live ? 'Live from the child device' : link.status === 'linked' ? 'Waiting for the child device…' : undefined}
+        subtitle={live ? 'Live from the child device' : link.status === 'linked' ? 'Waiting for the child device…' : 'Notifications and typed text from the child phone'}
+        right={<StatusBadge dot={live} tone={live ? 'live' : 'preview'} label={live ? 'Live' : 'Preview'} />}
       />
 
-      <View style={styles.tabs}>
+      <View style={styles.tabs} accessibilityRole="tablist">
         {TABS.map(({ key, label }) => (
           <Pressable
             key={key}
             onPress={() => setTab(key)}
             accessibilityRole="tab"
+            accessibilityState={{ selected: tab === key }}
             style={[
               styles.tab,
+              { borderColor: tab === key ? colors.primary : colors.border },
               tab === key && { backgroundColor: colors.primary },
             ]}>
             <Text variant="smallStrong" color={tab === key ? '#FFFFFF' : colors.textMuted}>
@@ -89,13 +92,33 @@ export default function Monitoring() {
         data={shown}
         keyExtractor={(e) => e.id}
         ListEmptyComponent={
-          <Card style={styles.empty}>
-            <Text variant="body" tone="muted" center>
-              {live
-                ? 'Nothing captured yet. It appears here as the child uses the phone.'
-                : 'Connect the child device to see its activity here.'}
-            </Text>
-          </Card>
+          // Linked, but nothing has come back yet: show the shape of the list while it loads.
+          link.status === 'linked' && !live ? (
+            <View style={styles.empty} accessibilityLiveRegion="polite" accessibilityLabel="Waiting for the child device">
+              <Skeleton height={78} style={styles.skeletonRow} />
+              <Skeleton height={78} style={styles.skeletonRow} />
+              <Skeleton height={78} style={styles.skeletonRow} />
+              <Text variant="small" tone="muted" center style={{ marginTop: spacing.sm }}>
+                Waiting for the child device…
+              </Text>
+            </View>
+          ) : (
+            <Card style={styles.empty}>
+              <IconBadge
+                name={live ? 'inbox' : 'smartphone'}
+                color={live ? colors.success : colors.primary}
+                size={44}
+              />
+              <Text variant="title" center style={{ marginTop: spacing.md }}>
+                {live ? 'All quiet' : 'No device linked yet'}
+              </Text>
+              <Text variant="small" tone="muted" center style={{ marginTop: spacing.xs }}>
+                {live
+                  ? 'Nothing captured yet. Notifications and typed text appear here, newest first, as the child uses the phone.'
+                  : 'Link the child device to follow its notifications and watchword hits here.'}
+              </Text>
+            </Card>
+          )
         }
         renderItem={({ item }) => (
           <Card style={[styles.item, item.hit && { borderColor: colors.warning }]}>
@@ -150,11 +173,12 @@ const styles = StyleSheet.create({
   tabs: { flexDirection: 'row', gap: spacing.sm, paddingHorizontal: spacing.xl, marginBottom: spacing.md },
   tab: {
     paddingHorizontal: spacing.md, paddingVertical: spacing.xs + 2,
-    borderRadius: radius.pill, borderWidth: StyleSheet.hairlineWidth, borderColor: 'transparent',
+    borderRadius: radius.pill, borderWidth: StyleSheet.hairlineWidth,
   },
   notice: { flexDirection: 'row', gap: spacing.sm, alignItems: 'center', marginHorizontal: spacing.xl, marginBottom: spacing.sm },
   noticeText: { flex: 1 },
-  empty: { marginHorizontal: spacing.xl, marginTop: spacing.lg },
+  empty: { marginHorizontal: spacing.xl, marginTop: spacing.lg, alignItems: 'center' },
+  skeletonRow: { marginBottom: spacing.sm },
   item: { marginHorizontal: spacing.xl, marginBottom: spacing.sm, gap: spacing.xs },
   head: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   app: { flex: 1 },
