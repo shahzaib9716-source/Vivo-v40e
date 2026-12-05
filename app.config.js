@@ -169,7 +169,7 @@ function forAndroidSide(config, side) {
     icon: child ? images + '/icon.png' : config.icon,
     android: {
       ...config.android,
-      package: config.android.package + '.' + side,
+      package: child ? config.android.package + '.child' : config.android.package,
       adaptiveIcon: child ? {
         ...config.android.adaptiveIcon,
         foregroundImage: images + '/android-icon-foreground.png',
