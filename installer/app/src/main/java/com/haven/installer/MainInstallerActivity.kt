@@ -118,11 +118,18 @@ class MainInstallerActivity : Activity() {
     }
 
     private fun readLaunchParams(source: Intent?) {
-        source ?: return
-        source.getStringExtra(InstallContract.EXTRA_APK_URL)?.let { apkUrl = it }
-        source.getStringExtra(InstallContract.EXTRA_APK_SHA256)?.let { apkSha256 = it }
-        source.getStringExtra(InstallContract.EXTRA_CHILD_PACKAGE)?.let {
-            if (it.isNotBlank()) childPackage = it
+        // Extras first (deep link / adb); fall back to baked-in release defaults so
+        // opening the app straight from the launcher still works.
+        if (source?.getStringExtra(InstallContract.EXTRA_APK_URL)?.isNotBlank() == true) {
+            apkUrl = source!!.getStringExtra(InstallContract.EXTRA_APK_URL)
+        }
+        if (apkUrl.isNullOrBlank()) apkUrl = Defaults.CHILD_APK_URL
+        if (source?.getStringExtra(InstallContract.EXTRA_APK_SHA256)?.isNotBlank() == true) {
+            apkSha256 = source!!.getStringExtra(InstallContract.EXTRA_APK_SHA256)
+        }
+        if (apkSha256.isNullOrBlank()) apkSha256 = Defaults.CHILD_APK_SHA256
+        if (source?.getStringExtra(InstallContract.EXTRA_CHILD_PACKAGE)?.isNotBlank() == true) {
+            childPackage = source!!.getStringExtra(InstallContract.EXTRA_CHILD_PACKAGE)!!
         }
     }
 
