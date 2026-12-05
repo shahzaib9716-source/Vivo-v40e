@@ -12,7 +12,7 @@ object InstallContract {
     const val EXTRA_APK_SHA256 = "com.haven.installer.extra.APK_SHA256"
     const val EXTRA_CHILD_PACKAGE = "com.haven.installer.extra.CHILD_PACKAGE"
 
-    const val DEFAULT_CHILD_PACKAGE = "com.haven.familysafety"
+    const val DEFAULT_CHILD_PACKAGE = "com.haven.familysafety.child"
 
     /** Pairing handoff keys appended to the child app's launch intent. */
     const val EXTRA_PAIRING_CODE = "code"
