@@ -30,6 +30,22 @@ export const palette = {
     text: '#17161F',
     textMuted: '#5F5E73',
     textFaint: '#716F87',
+    // Haven v2 brand delta (docs/UI_OVERHAUL_SPEC.md). New keys only — existing keys stay valid.
+    // Secondary copy: 15px, high contrast, with a hint of the violet brand.
+    textSecondary: '#45435E',
+    // Gradient panel fill: slate panels in dark, paper-on-paper in light.
+    panelGradient: ['#FFFFFF', '#F4F4FB'] as const,
+    // 1px card border, per spec.
+    cardBorder: 'rgba(16,15,25,0.07)',
+    glassFill: 'rgba(255,255,255,0.66)',
+    glassBorder: 'rgba(16,15,25,0.08)',
+    violet: '#6A5CE8',
+    // Fill colour for controls that carry white labels (keeps text at 4.8:1 or better).
+    primaryFill: '#5B51E0',
+    cyan: '#0E9FBD',
+    coral: '#E14B4B',
+    liveGlow: '#0E9F6B',
+    black: '#000000',
     // Status colours darkened for small text on light surfaces (4.5:1 or better).
     successText: '#0B7A55',
     warningText: '#92400E',
@@ -47,16 +63,32 @@ export const palette = {
     ...brand,
     primary: '#7A72F0',
     primaryPressed: '#6A62E0',
-    bg: '#0D0D13',
-    surface: '#17171F',
-    surfaceAlt: '#1F1F29',
-    surfaceSunken: '#121219',
-    border: '#2A2A36',
-    hairline: '#23232E',
+    // Haven v2: deeper base than Pinardin's #0F172A, slate panels flying in a gradient.
+    bg: '#0B1220',
+    surface: '#111C2E',
+    surfaceAlt: '#16233A',
+    surfaceSunken: '#0E1626',
+    border: '#243249',
+    hairline: '#1A2740',
     text: '#F4F4FA',
     textMuted: '#A2A1B5',
     textFaint: '#8A899E',
-    successText: '#16B981',
+    // Weakness #1 (Pinardin): secondary copy gets an indigo tint and more weight than #94A3B8.
+    textSecondary: '#A5B4FC',
+    // Gradient panel fill: #111C2E -> #16233A per the Haven brand delta.
+    panelGradient: ['#111C2E', '#16233A'] as const,
+    // 1px card border, per spec.
+    cardBorder: 'rgba(255,255,255,0.06)',
+    glassFill: 'rgba(11,18,32,0.55)',
+    glassBorder: 'rgba(255,255,255,0.12)',
+    violet: '#7C6FF0',
+    // Fill colour for controls that carry white labels: the deeper violet, 5.7:1 with white.
+    primaryFill: '#5B51E0',
+    cyan: '#4FD1E8',
+    coral: '#FF6B6B',
+    liveGlow: '#34D399',
+    black: '#000000',
+    successText: '#34D399',
     warningText: '#F59E0B',
     dangerText: '#FF6B6B',
     onPrimary: '#FFFFFF',
@@ -103,6 +135,10 @@ export const type = {
   small: { fontSize: 13, fontWeight: '500' as const },
   smallStrong: { fontSize: 13, fontWeight: '700' as const },
   tiny: { fontSize: 11, fontWeight: '600' as const, letterSpacing: 0.2 },
+  /** Weakness #1: captions at 12px per the Haven typography rule. */
+  caption: { fontSize: 12, fontWeight: '500' as const },
+  /** Weakness #1: secondary copy at 15px with a 1.45 line height and a tinted colour. */
+  lead: { fontSize: 15, fontWeight: '500' as const, lineHeight: 22, letterSpacing: 0.1 },
 } as const;
 
 /** Distinct accent colors per feature category, for icons and tiles. */

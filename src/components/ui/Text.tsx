@@ -3,7 +3,7 @@ import { Text as RNText, TextProps } from 'react-native';
 import { type as typeScale, useTheme } from '@/theme';
 
 type Variant = keyof typeof typeScale;
-type Tone = 'default' | 'muted' | 'faint' | 'primary' | 'accent' | 'success' | 'danger' | 'warning' | 'onPrimary' | 'inherit';
+type Tone = 'default' | 'muted' | 'secondary' | 'faint' | 'primary' | 'accent' | 'success' | 'danger' | 'warning' | 'onPrimary' | 'inherit';
 
 interface Props extends TextProps {
   variant?: Variant;
@@ -17,6 +17,8 @@ export function Text({ variant = 'body', tone = 'default', color, center, style,
   const toneColor: Record<Tone, string> = {
     default: colors.text,
     muted: colors.textMuted,
+    // Indigo-tinted secondary copy (weakness #1): always drawn at 15px/1.45 via `lead`.
+    secondary: colors.textSecondary,
     faint: colors.textFaint,
     primary: colors.primary,
     accent: colors.accent,

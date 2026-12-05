@@ -5,8 +5,10 @@ import { Pressable, ScrollView, View, StyleSheet } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { Avatar, Button, Card, IconBadge, ProgressRing, StatusBadge, Text } from '@/components/ui';
-import { useStore, useNow, fmtDuration, agoOf, requestTitle, timeOf, updatedAgoOf } from '@/state/store';
+import Animated, { FadeInDown, FadeOutUp } from 'react-native-reanimated';
+
+import { Avatar, Button, Card, IconBadge, IconChip, LiveDot, ProgressRing, SectionHeader, StatusBadge, Text } from '@/components/ui';
+import { useStore, useNow, fmtDuration, agoOf, alertText, requestTitle, timeOf, updatedAgoOf } from '@/state/store';
 import { decideExtraTime } from '@/sync/extraTime';
 import { db } from '@/sync/remote';
 import { useLink } from '@/sync/link';
@@ -53,6 +55,8 @@ export default function Dashboard() {
 
   const thread = messages.filter((m) => m.childId === activeChildId);
   const lastMessage = thread.length > 0 ? thread[thread.length - 1] : null;
+  /** Feed preview: the three alerts the store already keeps newest-first. */
+  const recentAlerts = alerts.slice(0, 3);
 
   // After a request is resolved its card leaves and the next one slides into the same spot, so a
   // quick second tap would land on a different request. Ignore presses for half a second.
@@ -78,7 +82,9 @@ export default function Dashboard() {
     } catch {
       setDecision('Could not confirm the decision. Reconnect and retry.');
     }
-  }, [resolveRequest, live, link.familyId, link.account, link.role]);
+    // setDecision is listed because the React Compiler infers it as a captured value;
+    // a state setter's identity is stable, so listing it changes nothing at runtime.
+  }, [resolveRequest, live, link.familyId, link.account, link.role, setDecision]);
 
   const [hello, setHello] = useState(greeting);
   useFocusEffect(
@@ -86,6 +92,13 @@ export default function Dashboard() {
       setHello(greeting());
     }, []),
   );
+
+  /** Display-only tone for the decision snackbar: busy / confirmed / needs attention. */
+  const snackTone: 'busy' | 'ok' | 'warn' = decision.startsWith('Saving')
+    ? 'busy'
+    : /^(Time request|Already answered)/.test(decision)
+      ? 'ok'
+      : 'warn';
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
@@ -103,15 +116,19 @@ export default function Dashboard() {
                 <StatusBadge label={live ? 'Live' : 'Preview'} tone={live ? 'live' : 'preview'} dot={live} />
               </View>
             </View>
-            <Pressable
-              onPress={() => (router.push as any)('/notifications')}
-              hitSlop={6}
-              accessibilityRole="button"
-              accessibilityLabel={unread > 0 ? `Notifications, ${unread} unread` : 'Notifications'}
-              style={({ pressed }) => [styles.bell, { backgroundColor: colors.surface, borderColor: colors.border }, pressed && styles.pressed]}>
-              <Feather name="bell" size={20} color={colors.text} />
-              {unread > 0 && <View style={[styles.dot, { backgroundColor: colors.danger }]} />}
-            </Pressable>
+            {/* Weakness #5: even the bell gets a 11px label under the glyph. */}
+            <View style={styles.bellWrap}>
+              <IconChip
+                name="bell"
+                family="feather"
+                color={colors.violet}
+                size={40}
+                label="Alerts"
+                onPress={() => (router.push as any)('/notifications')}
+                accessibilityLabel={unread > 0 ? `Notifications, ${unread} unread` : 'Notifications'}
+              />
+              {unread > 0 && <View style={[styles.dot, { backgroundColor: colors.coral }]} />}
+            </View>
           </View>
 
           <OfflineBanner style={{ marginHorizontal: spacing.xl, marginBottom: spacing.lg }} />
@@ -171,24 +188,35 @@ export default function Dashboard() {
 
           {/* Hero card */}
           <View style={{ paddingHorizontal: spacing.xl }}>
-            <LinearGradient colors={activeChild.bedtime ? ['#3B3663', '#2A2748'] : ['#5B51E0', '#7A4FE0']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.hero}>
+            {/* Haven delta gradient: violet into indigo; bedtime falls back to the slate panel pair. */}
+            <LinearGradient colors={activeChild.bedtime ? ['#2C3A55', '#16233A'] : ['#6155E0', '#4F46E5']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.hero}>
               <View style={styles.heroTop}>
                 <View style={{ flex: 1 }}>
-                  <Text variant="h2" color="#FFFFFF">
-                    {firstName}
-                  </Text>
-                  <View style={styles.heroMeta}>
-                    <Feather name="smartphone" size={13} color="rgba(255,255,255,0.8)" />
-                    <Text variant="small" color="rgba(255,255,255,0.85)">
-                      {activeChild.deviceName || (live ? 'No phone linked yet' : '')}
-                    </Text>
+                  {/* Hero child card: avatar leads, name follows, status pulses live. */}
+                  <View style={styles.heroId}>
+                    <Avatar name={activeChild.name} size={46} />
+                    <View style={styles.heroIdText}>
+                      <Text variant="h2" color="#FFFFFF" numberOfLines={1}>
+                        {firstName}
+                      </Text>
+                      <View style={styles.heroMeta}>
+                        <Feather name="smartphone" size={13} color="rgba(255,255,255,0.8)" />
+                        <Text variant="caption" color="rgba(255,255,255,0.85)" numberOfLines={1}>
+                          {activeChild.deviceName || (live ? 'No phone linked yet' : '')}
+                        </Text>
+                      </View>
+                    </View>
                   </View>
                   {live ? (
                     // A real family: only what the phones really report. Battery, place and time
                     // used are not read by this version, so they are not shown as if they were.
                     <View style={styles.chips}>
                       <HeroChip icon="check-circle" label={activeChild.checkInAt != null ? `Checked in ${updatedAgoOf(activeChild, now)}` : 'No check-in yet'} />
-                      <HeroChip icon={activeChild.bedtime ? 'moon' : 'circle'} label={activeChild.bedtime ? (live ? 'Break requested' : 'Paused') : 'Active'} />
+                      <HeroChip
+                        icon={activeChild.bedtime ? 'moon' : 'circle'}
+                        label={activeChild.bedtime ? (live ? 'Break requested' : 'Paused') : 'Active'}
+                        pulse={!activeChild.bedtime}
+                      />
                     </View>
                   ) : (
                     <View style={styles.chips}>
@@ -256,14 +284,15 @@ export default function Dashboard() {
 
           {/* Pending requests */}
           <View style={styles.section} onLayout={(event) => { requestsY.current = event.nativeEvent.layout.y; }}>
-            <SectionTitle
+            <SectionHeader
+              kicker="Requests"
               title="Needs your approval"
+              size="sm"
               actionLabel={pending.length > REQUEST_PREVIEW ? (showAllRequests ? 'Show less' : `Show all ${pending.length}`) : undefined}
               onAction={() => setShowAllRequests((all) => !all)}
             />
-            {decision && <Text accessibilityLiveRegion="polite">{decision}</Text>}
             {live && pending.some((r) => r.kind === 'extra_time') ? (
-              <Text variant="small" tone="muted" style={{ marginBottom: spacing.sm }}>
+              <Text variant="lead" tone="secondary" numberOfLines={2} style={{ marginBottom: spacing.sm }}>
                 Approving extra time raises the daily limit by that much, until you lower it again.
               </Text>
             ) : null}
@@ -305,7 +334,8 @@ export default function Dashboard() {
 
           {/* Quick controls */}
           <View style={styles.section}>
-            <SectionTitle title="Quick controls" actionLabel="All" onAction={() => (router.push as any)('/(parent)/controls')} />
+            <SectionHeader kicker="Jump to" title="Quick controls" size="sm" actionLabel="All" onAction={() => (router.push as any)('/(parent)/controls')} />
+            {/* Weakness #9: one tinted chip colour per category, so the grid is scan-able at a glance. */}
             <View style={styles.grid}>
               <QuickTile
                 icon="clock"
@@ -313,17 +343,26 @@ export default function Dashboard() {
                 subtitle="Daily limit and usage"
                 badge={live ? 'Live' : 'Preview'}
                 badgeTone={live ? 'live' : 'preview'}
-                color={categoryColors.screenTime}
+                color={colors.violet}
                 onPress={() => (router.push as any)('/screen-time')}
               />
               <QuickTile
-                icon="grid"
-                label="App Limits"
-                subtitle="Per-app time and rules"
-                badge={live ? 'Limited' : 'Preview'}
-                badgeTone={live ? 'limited' : 'preview'}
-                color={categoryColors.apps}
-                onPress={() => (router.push as any)('/app-limits')}
+                icon="message-circle"
+                label="Messages"
+                subtitle={`Chat with ${firstName}`}
+                badge={live ? 'Live' : 'Preview'}
+                badgeTone={live ? 'live' : 'preview'}
+                color={colors.cyan}
+                onPress={() => (router.push as any)('/messages')}
+              />
+              <QuickTile
+                icon="eye"
+                label="Monitoring"
+                subtitle="Notifications and typed text"
+                badge={live ? 'Live' : 'Preview'}
+                badgeTone={live ? 'live' : 'preview'}
+                color={categoryColors.calls}
+                onPress={() => (router.push as any)('/(parent)/monitoring')}
               />
               {/* The filter switches are not sent to the device in this build, so they stay preview. */}
               <QuickTile
@@ -344,18 +383,103 @@ export default function Dashboard() {
                 color={categoryColors.location}
                 onPress={() => (router.push as any)('/(parent)/location')}
               />
+              <QuickTile
+                icon="grid"
+                label="App Limits"
+                subtitle="Per-app time and rules"
+                badge={live ? 'Limited' : 'Preview'}
+                badgeTone={live ? 'limited' : 'preview'}
+                color={categoryColors.apps}
+                onPress={() => (router.push as any)('/app-limits')}
+              />
             </View>
           </View>
+
+          {/* Spec: an activity feed preview at the bottom — the last three alerts, newest first. */}
+          <View style={styles.section}>
+            <SectionHeader
+              kicker="Activity"
+              title="Recent activity"
+              size="sm"
+              actionLabel="See all"
+              onAction={() => (router.push as any)('/notifications')}
+            />
+            {recentAlerts.length === 0 ? (
+              <Card style={styles.feedCard}>
+                <IconChip name="bell" color={colors.violet} size={40} />
+                <View style={styles.flex}>
+                  <Text variant="title">No alerts yet</Text>
+                  <Text variant="small" tone="muted" numberOfLines={2}>
+                    Arrivals, screen limits and safety alerts land here as they happen.
+                  </Text>
+                </View>
+              </Card>
+            ) : (
+              recentAlerts.map((a) => {
+                const feed = alertText(a, children, live);
+                return (
+                  <Card
+                    key={a.id}
+                    onPress={() => (router.push as any)('/notifications')}
+                    style={styles.feedCard}>
+                    <IconBadge name={feed.icon} color={feed.color} size={40} />
+                    <View style={styles.flex}>
+                      <Text variant="title" numberOfLines={1}>
+                        {feed.title}
+                      </Text>
+                      <Text variant="small" tone="muted" numberOfLines={1}>
+                        {feed.body}
+                      </Text>
+                    </View>
+                    <View style={styles.feedMeta}>
+                      <Text variant="tiny" tone="faint">
+                        {agoOf(a, now, true)}
+                      </Text>
+                      {a.unread && <View style={[styles.feedDot, { backgroundColor: colors.violet }]} />}
+                    </View>
+                  </Card>
+                );
+              })
+            )}
+          </View>
         </ScrollView>
+
+        {/* Weakness #6: mutations speak back. Every save/decision lands in a dismissible
+            snackbar above the tab bar instead of a silent no-op. */}
+        {!!decision && (
+          <Animated.View
+            entering={FadeInDown.duration(240)}
+            exiting={FadeOutUp.duration(180)}
+            accessibilityLiveRegion="polite"
+            style={[styles.snack, { backgroundColor: colors.surfaceAlt, borderColor: colors.border, ...shadow(2) }]}>
+            <Feather
+              name={snackTone === 'ok' ? 'check-circle' : snackTone === 'busy' ? 'clock' : 'alert-triangle'}
+              size={18}
+              color={snackTone === 'ok' ? colors.liveGlow : snackTone === 'busy' ? colors.cyan : colors.coral}
+            />
+            <Text variant="small" tone="secondary" numberOfLines={2} style={styles.snackText}>
+              {decision}
+            </Text>
+            <Pressable
+              onPress={() => setDecision('')}
+              hitSlop={10}
+              accessibilityRole="button"
+              accessibilityLabel="Dismiss message"
+              style={({ pressed }) => pressed && styles.pressed}>
+              <Feather name="x" size={17} color={colors.textMuted} />
+            </Pressable>
+          </Animated.View>
+        )}
       </SafeAreaView>
     </View>
   );
 }
 
-function HeroChip({ icon, label }: { icon: keyof typeof Feather.glyphMap; label: string }) {
+function HeroChip({ icon, label, pulse }: { icon: keyof typeof Feather.glyphMap; label: string; pulse?: boolean }) {
   return (
     <View style={styles.heroChip}>
-      <Feather name={icon} size={12} color="#FFFFFF" />
+      {/* Status chips pulse when the family is live (weakness #4: states are felt, not read). */}
+      {pulse ? <LiveDot size={7} halo={false} label={`Status: ${label}, live`} /> : <Feather name={icon} size={12} color="#FFFFFF" />}
       <Text variant="tiny" color="#FFFFFF">
         {label}
       </Text>
@@ -414,7 +538,7 @@ function QuickTile({
       accessibilityLabel={`${label}. ${subtitle}. ${badge}.`}
       style={({ pressed }) => [styles.quick, { backgroundColor: colors.surface, borderColor: colors.border, ...shadow(1) }, pressed && { opacity: 0.9, transform: [{ scale: 0.98 }] }]}>
       <View style={styles.quickTop}>
-        <IconBadge name={icon} color={color} size={44} />
+        <IconChip name={icon} color={color} size={40} />
         <StatusBadge label={badge} tone={badgeTone} />
       </View>
       <Text variant="smallStrong" style={{ marginTop: spacing.md }}>
@@ -427,29 +551,15 @@ function QuickTile({
   );
 }
 
-function SectionTitle({ title, actionLabel, onAction }: { title: string; actionLabel?: string; onAction?: () => void }) {
-  const { colors } = useTheme();
-  return (
-    <View style={styles.sectionTitle}>
-      <Text variant="h3">{title}</Text>
-      {actionLabel && (
-        <Pressable onPress={onAction} hitSlop={8} accessibilityRole="button" style={({ pressed }) => pressed && styles.pressed}>
-          <Text variant="smallStrong" color={colors.primary}>
-            {actionLabel}
-          </Text>
-        </Pressable>
-      )}
-    </View>
-  );
-}
+
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   pressed: { opacity: 0.7 },
   topbar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.xl, paddingTop: spacing.sm, paddingBottom: spacing.md },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: 2 },
-  bell: { width: 44, height: 44, borderRadius: 999, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth },
-  dot: { position: 'absolute', top: 11, right: 12, width: 9, height: 9, borderRadius: 999 },
+  bellWrap: { alignItems: 'center' },
+  dot: { position: 'absolute', top: -1, right: 2, width: 10, height: 10, borderRadius: 999, borderWidth: 1.5 },
 
   setupWrap: { paddingHorizontal: spacing.xl, paddingBottom: spacing.lg },
   setup: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
@@ -460,6 +570,8 @@ const styles = StyleSheet.create({
   addKid: { width: 56, height: 56, borderRadius: 999, borderWidth: 1.5, borderStyle: 'dashed', alignItems: 'center', justifyContent: 'center' },
   hero: { borderRadius: radius.card, padding: spacing.xl, ...shadow(2) },
   heroTop: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  heroId: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  heroIdText: { flex: 1 },
   heroMeta: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 4 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: spacing.md },
   heroChip: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: 'rgba(255,255,255,0.18)', paddingHorizontal: 9, paddingVertical: 5, borderRadius: 999 },
@@ -470,7 +582,24 @@ const styles = StyleSheet.create({
   messages: { paddingHorizontal: spacing.xl, marginTop: spacing.sm },
   messageCard: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
   section: { paddingHorizontal: spacing.xl, marginTop: spacing.xl },
-  sectionTitle: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.md },
+  feedCard: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, marginBottom: spacing.sm },
+  feedMeta: { alignItems: 'flex-end', gap: 5 },
+  feedDot: { width: 8, height: 8, borderRadius: 999 },
+  snack: {
+    position: 'absolute',
+    left: spacing.xl,
+    right: spacing.xl,
+    bottom: spacing.lg,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingVertical: spacing.md,
+    paddingHorizontal: spacing.lg,
+    borderRadius: radius.lg,
+    borderWidth: StyleSheet.hairlineWidth,
+    zIndex: 20,
+  },
+  snackText: { flex: 1 },
   caughtUp: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, padding: spacing.lg, borderRadius: radius.lg, borderWidth: StyleSheet.hairlineWidth },
   caughtUpIcon: { width: 36, height: 36, borderRadius: 999, alignItems: 'center', justifyContent: 'center' },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },

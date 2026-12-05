@@ -4,7 +4,7 @@ import { Pressable, View, StyleSheet } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 
 import { ProfilePicture } from '@/components/ProfilePicture';
-import { Avatar, Card, Header, Row, Screen, SectionLabel, StatusBadge, Text } from '@/components/ui';
+import { Avatar, Card, Header, Row, Screen, SectionHeader, StatusBadge, Text } from '@/components/ui';
 import { ProfileDeletionStatus } from '@/components/ProfileDeletion';
 import { linkSummary } from '@/components/LinkParts';
 import { useLink } from '@/sync/link';
@@ -63,33 +63,61 @@ export default function Family() {
         </Pressable>
       </LinearGradient>
 
-      {/* Children are real accounts once the family is linked, sample rows before that. */}
-      <View style={styles.sectionHead}>
-        <SectionLabel style={styles.sectionHeadLabel}>{`Children (${children.length})`}</SectionLabel>
-        <StatusBadge dot={live} tone={live ? 'live' : 'preview'} label={live ? 'Live' : 'Preview'} />
-      </View>
+      {/* Children are real accounts once the family is linked, sample rows before that.
+          Spec: avatar rows + role chips, then one big inviting ghost card to add a child. */}
+      <SectionHeader
+        kicker="Household"
+        title={`Children (${children.length})`}
+        size="sm"
+        right={<StatusBadge dot={live} tone={live ? 'live' : 'preview'} label={live ? 'Live' : 'Preview'} />}
+      />
       <ProfileDeletionStatus />
-      <Card padded={false} style={{ paddingHorizontal: spacing.lg, marginBottom: spacing.xl }}>
+      <Card padded={false} style={{ paddingHorizontal: spacing.lg, marginBottom: spacing.lg }}>
+        {/* Role chips: who is on which side of the family. */}
+        <Row
+          title={account ? (account.email ?? 'Parent account') : 'Parent account'}
+          subtitle={account ? 'Signed in on this phone' : 'Sign in to make this role real'}
+          icon="user"
+          iconColor={colors.violet}
+          badge="Parent"
+          badgeColor={colors.violet}
+          onPress={() => (router.push as any)('/account')}
+        />
         {children.map((c) => (
           <Row
             key={c.id}
             title={c.name}
             subtitle={`${c.deviceName} · Age ${c.age}`}
             onPress={() => openProfile(c.id)}
+            badge="Child"
+            badgeColor={colors.cyan}
             right={link.role === 'parent' && link.familyId ? <ProfilePicture key={link.familyId + '/' + c.id} family={link.familyId} child={c.id} name={c.name} size={36} /> : <Avatar name={c.name} size={36} />}
             chevron
           />
         ))}
-        <Row title="Add a child" subtitle="Pair a new device" icon="plus" iconColor={colors.primary} onPress={() => (router.push as any)('/pairing')} />
       </Card>
 
-      <SectionLabel>Engagement</SectionLabel>
+      {/* Weakness #3/#5 cousin: an invite-style ghost card instead of one more list row. */}
+      <Card onPress={() => (router.push as any)('/pairing')} style={[styles.ghostAdd, { borderColor: colors.primary + '99' }]}>
+        <View style={[styles.ghostPlus, { backgroundColor: colors.primarySoft }]}>
+          <Feather name="plus" size={22} color={colors.primary} />
+        </View>
+        <View style={styles.flex}>
+          <Text variant="title">Add a child</Text>
+          <Text variant="small" tone="muted" numberOfLines={2}>
+            Pair a new device with a six-digit code — it takes about a minute.
+          </Text>
+        </View>
+        <Feather name="chevron-right" size={20} color={colors.textFaint} />
+      </Card>
+
+      <SectionHeader kicker="Stay close" title="Messages & alerts" size="sm" style={{ marginTop: spacing.xl }} />
       <Card padded={false} style={{ paddingHorizontal: spacing.lg, marginBottom: spacing.xl }}>
-        <Row title="Messages" subtitle={`Chat with ${chatName}`} icon="message-circle" iconColor={colors.primary} onPress={() => (router.push as any)('/messages')} />
+        <Row title="Messages" subtitle={`Chat with ${chatName}`} icon="message-circle" iconColor={colors.cyan} badge={live ? 'Live' : 'Preview'} badgeColor={live ? colors.liveGlow : colors.warning} onPress={() => (router.push as any)('/messages')} />
         <Row title="Notifications" subtitle="Alerts and activity feed" icon="bell" iconColor={colors.accent} onPress={() => (router.push as any)('/notifications')} />
       </Card>
 
-      <SectionLabel>Account</SectionLabel>
+      <SectionHeader kicker="Yours" title="Account & app" size="sm" />
       <Card padded={false} style={{ paddingHorizontal: spacing.lg, marginBottom: spacing.xl }}>
         <Row
           title="Parent account"
@@ -119,8 +147,17 @@ export default function Family() {
 }
 
 const styles = StyleSheet.create({
-  sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.sm, marginLeft: spacing.xs },
-  sectionHeadLabel: { marginBottom: 0 },
+  flex: { flex: 1 },
+  // The invite card: dashed edge, generous height, room for one line of reassurance.
+  ghostAdd: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    minHeight: 84,
+    borderStyle: 'dashed',
+    borderWidth: 1.5,
+  },
+  ghostPlus: { width: 46, height: 46, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center' },
   premium: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, padding: spacing.lg, borderRadius: radius.card, marginBottom: spacing.xl, ...shadow(2) },
   premiumText: { flex: 1 },
   // Tall enough to tap comfortably; the white pill sits on the gradient in both colour modes.

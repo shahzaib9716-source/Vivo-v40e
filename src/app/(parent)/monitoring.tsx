@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
+import { router } from 'expo-router';
 
-import { Screen, Header, Card, IconBadge, Skeleton, StatusBadge, Text } from '@/components/ui';
+import { Screen, Header, Card, EmptyState, Skeleton, StatusBadge, Text } from '@/components/ui';
 import { useStore } from '@/state/store';
 import { useLink } from '@/sync/link';
 import { subscribeMonitoring, type MonitorEntry } from '@/sync/monitorUpload';
-import { radius, spacing, useTheme } from '@/theme';
+import { radius, shadow, spacing, useTheme } from '@/theme';
 
 /**
  * Monitoring (P1) — the parent's window on the child's on-device activity, the Pinardin
@@ -60,21 +61,25 @@ export default function Monitoring() {
         right={<StatusBadge dot={live} tone={live ? 'live' : 'preview'} label={live ? 'Live' : 'Preview'} />}
       />
 
-      <View style={styles.tabs} accessibilityRole="tablist">
+      {/* Weakness #4: the active tab is a filled pill on a sunken track, not a text weight. */}
+      <View style={[styles.tabs, { backgroundColor: colors.surfaceSunken }]} accessibilityRole="tablist">
         {TABS.map(({ key, label }) => (
           <Pressable
             key={key}
             onPress={() => setTab(key)}
             accessibilityRole="tab"
             accessibilityState={{ selected: tab === key }}
-            style={[
+            style={({ pressed }) => [
               styles.tab,
-              { borderColor: tab === key ? colors.primary : colors.border },
-              tab === key && { backgroundColor: colors.primary },
+              tab === key && [styles.tabActive, { backgroundColor: colors.primaryFill }],
+              pressed && tab !== key && { opacity: 0.6 },
             ]}>
             <Text variant="smallStrong" color={tab === key ? '#FFFFFF' : colors.textMuted}>
               {label}
             </Text>
+            {key === 'hits' && entries.some((e) => e.hit) && (
+              <View style={[styles.tabDot, { backgroundColor: tab === key ? '#FFFFFF' : colors.warning }]} />
+            )}
           </Pressable>
         ))}
       </View>
@@ -103,25 +108,36 @@ export default function Monitoring() {
               </Text>
             </View>
           ) : (
-            <Card style={styles.empty}>
-              <IconBadge
-                name={live ? 'inbox' : 'smartphone'}
-                color={live ? colors.success : colors.primary}
-                size={44}
-              />
-              <Text variant="title" center style={{ marginTop: spacing.md }}>
-                {live ? 'All quiet' : 'No device linked yet'}
-              </Text>
-              <Text variant="small" tone="muted" center style={{ marginTop: spacing.xs }}>
-                {live
-                  ? 'Nothing captured yet. Notifications and typed text appear here, newest first, as the child uses the phone.'
-                  : 'Link the child device to follow its notifications and watchword hits here.'}
-              </Text>
-            </Card>
+            // Weakness #3: an empty state that explains itself and offers the next step.
+            <EmptyState
+              icon={live ? 'inbox' : 'smartphone'}
+              color={live ? colors.liveGlow : colors.primary}
+              title={live ? 'All quiet' : 'No device linked yet'}
+              body={
+                live
+                  ? 'Nothing captured yet — notifications and typed text appear here, newest first.'
+                  : 'Link the child device to follow its notifications and watchword hits here.'
+              }
+              ctaLabel={live ? 'Back to the dashboard' : 'Pair child device'}
+              onCta={() => (router.push as any)(live ? '/(parent)/dashboard' : '/pairing')}
+            />
           )
         }
         renderItem={({ item }) => (
-          <Card style={[styles.item, item.hit && { borderColor: colors.warning }]}>
+          // Weakness #9-adjacent: watchword hits glow amber, so a hit reads before its text does.
+          <Card
+            style={[
+              styles.item,
+              item.hit && {
+                backgroundColor: colors.warningSoft,
+                borderColor: colors.warning,
+                shadowColor: colors.warning,
+                shadowOpacity: 0.32,
+                shadowRadius: 12,
+                shadowOffset: { width: 0, height: 4 },
+                elevation: 6,
+              },
+            ]}>
             <View style={styles.head}>
               <Feather
                 name={item.kind === 'typed' ? 'type' : 'inbox'}
@@ -170,11 +186,14 @@ function shortWhen(ms: number): string {
 }
 
 const styles = StyleSheet.create({
-  tabs: { flexDirection: 'row', gap: spacing.sm, paddingHorizontal: spacing.xl, marginBottom: spacing.md },
+  tabs: { flexDirection: 'row', gap: 4, padding: 3, borderRadius: radius.pill, marginBottom: spacing.md },
   tab: {
-    paddingHorizontal: spacing.md, paddingVertical: spacing.xs + 2,
-    borderRadius: radius.pill, borderWidth: StyleSheet.hairlineWidth,
+    flex: 1, minHeight: 40, paddingHorizontal: spacing.sm,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,
+    borderRadius: radius.pill,
   },
+  tabActive: shadow(1),
+  tabDot: { width: 6, height: 6, borderRadius: radius.pill },
   notice: { flexDirection: 'row', gap: spacing.sm, alignItems: 'center', marginHorizontal: spacing.xl, marginBottom: spacing.sm },
   noticeText: { flex: 1 },
   empty: { marginHorizontal: spacing.xl, marginTop: spacing.lg, alignItems: 'center' },

@@ -3,6 +3,7 @@ import { Platform, Pressable, View, StyleSheet, ViewStyle } from 'react-native';
 
 import { radius, spacing, type, useTheme } from '@/theme';
 import { fitFontSize } from './fitText';
+import { LiveDot } from './LiveDot';
 import { Text } from './Text';
 
 /** Small uppercase section label above a group. */
@@ -128,13 +129,21 @@ type StatusTone = 'live' | 'preview' | 'limited' | 'primary';
 export function StatusBadge({ label, tone = 'preview', dot }: { label: string; tone?: StatusTone; dot?: boolean }) {
   const { colors } = useTheme();
   const tint = tone === 'live' ? colors.success : tone === 'limited' ? colors.info : tone === 'primary' ? colors.primary : colors.warning;
+  // Live states glow: the dot uses the strict "success glow" token, the label keeps its readable one.
+  const dotColor = tone === 'live' ? colors.liveGlow : tint;
   return (
     <View
       accessible
       accessibilityRole="text"
       accessibilityLabel={`${label} status`}
       style={[styles.status, { backgroundColor: tint + '22' }]}>
-      {dot && <View style={[styles.statusDot, { backgroundColor: tint }]} />}
+      {dot &&
+        (tone === 'live' ? (
+          // Live badges actually breathe instead of showing a dead bullet.
+          <LiveDot size={6} halo={false} color={dotColor} label={`${label} status, live`} />
+        ) : (
+          <View style={[styles.statusDot, { backgroundColor: dotColor }]} />
+        ))}
       <Text variant="tiny" color={tint}>
         {label}
       </Text>

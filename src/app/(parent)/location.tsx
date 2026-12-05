@@ -5,9 +5,9 @@ import { Feather } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { InlineNote } from '@/components/InlineNote';
-import { Avatar, Card, IconBadge, MockMap, Row, SectionLabel, Skeleton, StatusBadge, Text } from '@/components/ui';
+import { Avatar, GlassPanel, IconChip, LiveDot, MockMap, SectionHeader, Skeleton, StatusBadge, Text } from '@/components/ui';
 import { nowLabel, updatedAgoOf, useNow, useStore } from '@/state/store';
-import { categoryColors, radius, spacing, useTheme } from '@/theme';
+import { categoryColors, radius, shadow, spacing, useTheme } from '@/theme';
 import { SampleNote } from '@/components/SampleNote';
 import { useLink } from '@/sync/link';
 import { locationStatus } from '@/sync/locationStatus';
@@ -44,6 +44,33 @@ export default function Location() {
   const firstName = activeChild.name.split(' ')[0];
   const shownAction = action?.childId === activeChildId ? action : null;
   const run = (kind: DemoAction['kind']) => setAction({ kind, childId: activeChildId, time: nowLabel() });
+
+  // Floating glass panel copy: one line of state, one line of provenance, one chip of address.
+  const panelTitle = live
+    ? activeChild.checkInAt != null
+      ? `${firstName} checked in ${updatedAgoOf(activeChild, now)}`
+      : `${firstName} has not checked in yet`
+    : `${firstName} is at ${activeChild.place}`;
+  const panelBody = live
+    ? 'Check-ins record the time. GPS reports are shared separately.'
+    : `Updated ${updatedAgoOf(activeChild, now)}`;
+  const panelAddress = live
+    ? location
+      ? `GPS ±${Math.round(location.accuracyM)}m`
+      : 'No GPS report shared yet'
+    : activeChild.place;
+  /** A route only makes sense with a fix to aim at — real maps in a family, the demo outside it. */
+  const canRoute = !live || !!location;
+  const route = () => {
+    if (live && location) {
+      const point = encodeURIComponent(location.latitude + ',' + location.longitude);
+      Linking.openURL('https://www.google.com/maps/dir/?api=1&destination=' + point).catch(() =>
+        Alert.alert('Directions unavailable', 'Use the coordinates above in your maps app.'),
+      );
+      return;
+    }
+    run('directions');
+  };
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
@@ -89,10 +116,11 @@ export default function Location() {
             })}
           </ScrollView>
 
-          <View style={{ paddingHorizontal: spacing.xl }}>
-            <View style={[styles.mapWrap, { borderColor: colors.border }]}>
+          {/* Spec: map full-bleed across the screen, then a floating glass panel over its edge. */}
+          <View style={styles.mapSection}>
+            <View style={[styles.mapWrap, { borderColor: colors.border, backgroundColor: colors.surface }]}>
               {live ? (
-                <View style={{ height: 260, alignItems: 'center', justifyContent: 'center', padding: spacing.xl, backgroundColor: colors.surface }}>
+                <View style={{ height: 300, alignItems: 'center', justifyContent: 'center', padding: spacing.xl, backgroundColor: colors.surface }}>
                   <Feather name="map-pin" size={34} color={colors.textMuted} />
                   <Text variant="title" center style={{ marginTop: spacing.md }}>{locationStatus(location?.measuredAt, report?.scope === scope && report.cached, now, locationError)}</Text>
                   {report === undefined ? (
@@ -115,41 +143,55 @@ export default function Location() {
                   )}
                 </View>
               ) : (
-                <MockMap height={260} pinColor={colors.primary} rounded={false} />
+                <MockMap height={300} pinColor={colors.violet} rounded={false} />
               )}
             </View>
 
-            <Card style={{ marginTop: -28, marginHorizontal: spacing.md, flexDirection: 'row', alignItems: 'center', gap: spacing.md }}>
-              <Avatar name={activeChild.name} size={46} />
-              <View style={{ flex: 1 }}>
-                {live ? (
-                  // A real family: only what the phone really sent. A check-in carries a time, not a place.
-                  <>
-                    <Text variant="title">{activeChild.checkInAt != null ? `${firstName} checked in ${updatedAgoOf(activeChild, now)}` : `${firstName} has not checked in yet`}</Text>
-                    <Text variant="small" tone="muted">
-                      Check-ins record the time. GPS reports are shared separately.
+            {/* Floating blurred panel: address chip, pulsing Live dot and the route CTA (spec). */}
+            <GlassPanel floating style={styles.floating}>
+              <View style={styles.panelRow}>
+                <Avatar name={activeChild.name} size={44} />
+                <View style={styles.flex}>
+                  <View style={styles.panelHeadline}>
+                    {live && <LiveDot size={7} halo={false} label="Live location" />}
+                    <Text variant="title" numberOfLines={1}>
+                      {panelTitle}
                     </Text>
-                  </>
-                ) : (
-                  <>
-                    <Text variant="title">
-                      {firstName} is at {activeChild.place}
-                    </Text>
-                    <Text variant="small" tone="muted">
-                      Updated {updatedAgoOf(activeChild, now)}
-                    </Text>
-                  </>
-                )}
-              </View>
-              {live ? null : (
-                <View accessible accessibilityLabel={`Battery ${activeChild.battery} percent`} style={{ alignItems: 'center' }}>
-                  <Feather name="battery" size={18} color={activeChild.battery < 30 ? colors.danger : colors.success} />
-                  <Text variant="tiny" tone="muted">
-                    {activeChild.battery}%
+                  </View>
+                  <Text variant="small" tone="muted" numberOfLines={2}>
+                    {panelBody}
                   </Text>
                 </View>
-              )}
-            </Card>
+                {/* Weakness #5: the icon button carries its 11px label. */}
+                {canRoute && (
+                  <IconChip
+                    label="Route"
+                    name="navigation"
+                    color={colors.violet}
+                    size={40}
+                    onPress={route}
+                    accessibilityLabel={`Directions to ${live ? 'the current location' : activeChild.place}`}
+                  />
+                )}
+              </View>
+
+              <View style={styles.panelChips}>
+                <View style={[styles.addressChip, { backgroundColor: colors.surfaceAlt }]}>
+                  <Feather name="map-pin" size={12} color={colors.cyan} />
+                  <Text variant="tiny" tone="secondary" numberOfLines={1}>
+                    {panelAddress}
+                  </Text>
+                </View>
+                {!live && (
+                  <View accessible accessibilityLabel={`Battery ${activeChild.battery} percent`} style={styles.battery}>
+                    <Feather name="battery" size={16} color={activeChild.battery < 30 ? colors.danger : colors.success} />
+                    <Text variant="tiny" tone="muted">
+                      {activeChild.battery}%
+                    </Text>
+                  </View>
+                )}
+              </View>
+            </GlassPanel>
           </View>
 
           <View style={{ paddingHorizontal: spacing.xl, marginTop: spacing.xl }}>
@@ -160,16 +202,11 @@ export default function Location() {
                 try { await Linking.openURL(url); }
                 catch { Alert.alert('Maps unavailable', 'Use the coordinates shown above in your maps app.'); }
               }} />}
-              {!live && <ActionTile icon="navigation" label="Directions" color={categoryColors.location} onPress={() => run('directions')} />}
+              {/* Directions moved onto the glass panel as the labelled "Route" CTA. */}
               <ActionTile icon={live ? 'message-circle' : 'bell'} label={live ? 'Message child' : 'Ping device'} color={colors.accent} onPress={() => live ? (router.push as any)(`/messages?childId=${activeChildId}`) : run('ping')} />
               <ActionTile icon="clock" label="History" color={colors.info} onPress={() => (router.push as any)('/location-history')} />
             </View>
             {live && location && <View style={styles.actions}>
-              <ActionTile icon="navigation" label="Directions" color={categoryColors.location} onPress={async () => {
-                const point = encodeURIComponent(location.latitude + ',' + location.longitude);
-                try { await Linking.openURL('https://www.google.com/maps/dir/?api=1&destination=' + point); }
-                catch { Alert.alert('Directions unavailable', 'Use the coordinates above in your maps app.'); }
-              }} />
               <ActionTile icon="share-2" label="Share location" color={colors.info} onPress={async () => {
                 try { await Share.share({ message: firstName + ' shared a location: https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(location.latitude + ',' + location.longitude) + ' (reported ' + new Date(location.receivedAt).toLocaleString() + ')' }); }
                 catch { Alert.alert('Sharing unavailable', 'Use the coordinates shown above.'); }
@@ -193,42 +230,60 @@ export default function Location() {
             )}
           </View>
 
-          <View style={{ paddingHorizontal: spacing.xl, marginTop: spacing.xl }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: spacing.md }}>
-              <SectionLabel style={{ marginBottom: 0 }}>Places & geofences</SectionLabel>
-              <Pressable
-                onPress={() => (router.push as any)('/geofences')}
-                accessibilityRole="link"
-                accessibilityLabel="Manage places and geofences"
-                hitSlop={LINK_HIT_SLOP}
-                style={({ pressed }) => pressed && { opacity: 0.6 }}>
-                <Text variant="smallStrong" color={colors.primary}>
-                  Manage
-                </Text>
-              </Pressable>
-            </View>
-            <Card padded={false} style={{ paddingHorizontal: spacing.lg }}>
+          <View style={{ marginTop: spacing.xl }}>
+            <SectionHeader
+              kicker="Geofences"
+              title="Places"
+              size="sm"
+              style={{ paddingHorizontal: spacing.xl }}
+              actionLabel="Manage"
+              onAction={() => (router.push as any)('/geofences')}
+            />
+            {/* Spec: a carousel of place cards under the map, with a ghost card to add one. */}
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.placesRow}>
               {places.map((p) => (
-                <Row
+                <Pressable
                   key={p.id}
-                  title={p.name}
-                  subtitle={`${p.radius}m · ${[p.arrive && 'arrive', p.leave && 'leave'].filter(Boolean).join(' & ') || 'no'} alerts`}
-                  icon={p.icon}
-                  iconFamily="mci"
-                  iconColor={categoryColors.geofence}
                   onPress={() => (router.push as any)('/geofences')}
-                />
+                  accessibilityRole="button"
+                  accessibilityLabel={`${p.name}, ${p.radius} metres, ${[p.arrive && 'arrive', p.leave && 'leave'].filter(Boolean).join(' and ') || 'no'} alerts`}
+                  hitSlop={LINK_HIT_SLOP}
+                  style={({ pressed }) => [
+                    styles.placeCard,
+                    { backgroundColor: colors.surface, borderColor: colors.border },
+                    pressed && { opacity: 0.75, transform: [{ scale: 0.98 }] },
+                  ]}>
+                  <IconChip name={p.icon} family="mci" color={categoryColors.geofence} size={38} />
+                  <Text variant="smallStrong" numberOfLines={1}>
+                    {p.name}
+                  </Text>
+                  <Text variant="tiny" tone="muted" numberOfLines={2}>
+                    {p.radius}m · {[p.arrive && 'arrive', p.leave && 'leave'].filter(Boolean).join(' & ') || 'no'} alerts
+                  </Text>
+                </Pressable>
               ))}
               {places.length === 0 && (
-                <Row
-                  title="No places yet"
-                  subtitle="Add home, school and other places"
-                  icon="map-pin"
-                  iconColor={categoryColors.geofence}
+                <Pressable
                   onPress={() => (router.push as any)('/geofences')}
-                />
+                  accessibilityRole="button"
+                  accessibilityLabel="Add a place"
+                  hitSlop={LINK_HIT_SLOP}
+                  style={({ pressed }) => [
+                    styles.placeCard,
+                    { borderColor: colors.primary + '99', borderStyle: 'dashed', backgroundColor: colors.surfaceAlt },
+                    pressed && { opacity: 0.75 },
+                  ]}>
+                  <IconChip name="plus" color={colors.primary} size={38} />
+                  <Text variant="smallStrong">Add a place</Text>
+                  <Text variant="tiny" tone="muted" numberOfLines={2}>
+                    Home, school, grandparents
+                  </Text>
+                </Pressable>
               )}
-            </Card>
+            </ScrollView>
           </View>
         </ScrollView>
       </SafeAreaView>
@@ -248,8 +303,9 @@ function ActionTile({ icon, label, color, onPress }: { icon: keyof typeof Feathe
         { backgroundColor: pressed ? colors.surfaceAlt : colors.surface, borderColor: colors.border },
         pressed && { transform: [{ scale: 0.98 }] },
       ]}>
-      <IconBadge name={icon} color={color} size={40} />
-      <Text variant="smallStrong" style={{ marginTop: 6 }}>
+      <IconChip name={icon} color={color} size={40} />
+      {/* Weakness #5: every icon button names itself in 11px under the glyph. */}
+      <Text variant="tiny" tone="muted" style={{ marginTop: 6 }}>
         {label}
       </Text>
     </Pressable>
@@ -257,14 +313,41 @@ function ActionTile({ icon, label, color, onPress }: { icon: keyof typeof Feathe
 }
 
 const styles = StyleSheet.create({
+  flex: { flex: 1 },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  // Full-bleed: the map runs to both screen edges, then the panel floats over its lower half.
+  mapSection: { marginTop: spacing.xs },
+  mapWrap: { overflow: 'hidden', borderBottomWidth: StyleSheet.hairlineWidth },
+  floating: { marginTop: -56, marginHorizontal: spacing.lg },
+  panelRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  panelHeadline: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  panelChips: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: spacing.md },
+  addressChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 6,
+    borderRadius: radius.pill,
+    flexShrink: 1,
+  },
+  battery: { flexDirection: 'row', alignItems: 'center', gap: 4, marginLeft: 'auto' },
   statusSkeletons: { alignSelf: 'stretch', alignItems: 'center', gap: spacing.sm, marginTop: spacing.md },
   // Vertical padding leaves room for the chips' extended press target inside the scroller.
   chips: { paddingHorizontal: spacing.xl, gap: spacing.sm, paddingTop: 5, paddingBottom: spacing.lg },
   chip: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingVertical: 6, paddingHorizontal: 10, borderRadius: radius.pill, borderWidth: StyleSheet.hairlineWidth },
-  mapWrap: { borderRadius: radius.lg, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth },
   actions: { flexDirection: 'row', gap: spacing.sm },
   actionTile: { flex: 1, alignItems: 'center', paddingVertical: spacing.md, borderRadius: radius.lg, borderWidth: StyleSheet.hairlineWidth },
   note: { marginTop: spacing.md },
+  // The carousel starts and stops on the 20pt gutter but scrolls past the screen edge.
+  placesRow: { paddingHorizontal: spacing.xl, gap: spacing.sm, paddingBottom: spacing.xs },
+  placeCard: {
+    width: 148,
+    gap: 6,
+    padding: spacing.md,
+    borderRadius: radius.card,
+    borderWidth: StyleSheet.hairlineWidth,
+    ...shadow(1),
+  },
 });
 

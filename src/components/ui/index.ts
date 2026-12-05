@@ -16,3 +16,9 @@ export { Avatar, colorForName } from './Avatar';
 export { Logo } from './Logo';
 export { SectionLabel, Chip, StatTile, Divider, StatusBadge } from './misc';
 export { Skeleton } from './Skeleton';
+// Haven v2 spec additions (docs/UI_OVERHAUL_SPEC.md).
+export { GlassPanel } from './GlassPanel';
+export { IconChip } from './IconChip';
+export { EmptyState } from './EmptyState';
+export { LiveDot } from './LiveDot';
+export { SectionHeader } from './SectionHeader';

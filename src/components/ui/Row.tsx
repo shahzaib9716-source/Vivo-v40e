@@ -3,7 +3,7 @@ import { AccessibilityRole, Pressable, View, StyleSheet } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 
 import { radius, spacing, useTheme } from '@/theme';
-import { IconBadge } from './IconBadge';
+import { IconChip } from './IconChip';
 import { Text } from './Text';
 import { ToggleLabelContext } from './Toggle';
 
@@ -50,7 +50,7 @@ export function Row({
 
   const content = (
     <View style={styles.row}>
-      {icon && <IconBadge name={icon} family={iconFamily} color={danger ? colors.danger : tint} size={40} />}
+      {icon && <IconChip name={icon} family={iconFamily} color={danger ? colors.danger : tint} size={40} />}
       <View style={styles.text}>
         <Text variant="title" tone={danger ? 'danger' : 'default'} numberOfLines={1}>
           {title}
