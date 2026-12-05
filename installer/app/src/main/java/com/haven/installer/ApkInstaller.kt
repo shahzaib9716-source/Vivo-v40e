@@ -26,7 +26,7 @@ object ApkInstaller {
         val parsed = if (android.os.Build.VERSION.SDK_INT >= 28)
             pm.getPackageArchiveInfo(apk.absolutePath, 0)
         else pm.getPackageArchiveInfo(apk.absolutePath, 0)
-        val realPackage = parsed?.packageName ?: childPackage
+        val realPackage = parsed?.packageName ?: childPackage.orEmpty()
         return installParsed(context, apk, realPackage)
     }
 
