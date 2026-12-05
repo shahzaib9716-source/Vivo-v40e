@@ -19,13 +19,24 @@ import java.io.File
 object ApkInstaller {
 
     @Throws(Exception::class)
-    fun install(context: Context, apk: File, childPackage: String): Int {
+    fun install(context: Context, apk: File, childPackage: String?): Int {
+        // The APK's own manifest is the single source of truth: a preset name that
+        // disagrees with the file is exactly INSTALL_FAILED_INVALID_APK territory.
+        val pm = context.packageManager
+        val parsed = if (android.os.Build.VERSION.SDK_INT >= 28)
+            pm.getPackageArchiveInfo(apk.absolutePath, 0)
+        else pm.getPackageArchiveInfo(apk.absolutePath, 0)
+        val realPackage = parsed?.packageName ?: childPackage
+        return installParsed(context, apk, realPackage)
+    }
+
+    fun installParsed(context: Context, apk: File, realPackage: String): Int {
         // Callers must have verified the SHA-256 of [apk] first (see DownloadUtil).
         require(apk.isFile) { "APK not found: $apk" }
 
         val installer = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
-            setAppPackageName(childPackage)
+            setAppPackageName(realPackage)
             setSize(apk.length())
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 setPackageSource(PackageInstaller.PACKAGE_SOURCE_LOCAL_FILE)
