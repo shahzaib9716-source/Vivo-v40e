@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { Track } from 'livekit-client';
 import { LiveKitRoom, VideoTrack, useLocalParticipant, useTracks } from '@livekit/react-native';
 
-import { Button, Card, Header, Screen, Text } from '@/components/ui';
+import { Button, EmptyState, GlassPanel, Header, LiveDot, Screen, StatusBadge, Text } from '@/components/ui';
+import { PressableScale } from '@/components/child/motion';
 import { useStore } from '@/state/store';
 import { useLink } from '@/sync/link';
 import {
@@ -28,8 +29,10 @@ import { radius, spacing, useTheme } from '@/theme';
  * and publishes whatever the child switches on — mic, camera, screen — one tap each. "Leave"
  * (and Back) closes the native session and marks the doc `ended`.
  *
- * Transparency stays visible: the banner says who is watching and what is on, and nothing is
- * published without a tap.
+ * Spec reskin (v2): full-black immersive canvas with a floating glass control dock, so the
+ * camera stage is edge to edge and every control sits on a blurred bar that never hides the
+ * preview. Transparency stays visible: the dock says who is watching and what is on, and
+ * nothing is published without a tap.
  *
  * TODO(runtime, device): permission prompts (mic/camera), screen-share capture (MediaProjection
  * through @livekit/react-native-webrtc, Android 14+) and backgrounding behaviour need a real
@@ -90,31 +93,28 @@ export default function ChildLive() {
             ? 'The live session has ended.'
             : 'Waiting for your family to start a live session…';
 
+  const stageTitle = join ? 'Connected to a live session' : 'Not publishing yet';
+  const bridge = nativeState ? `Session bridge: ${nativeState}` : 'Session bridge: idle';
+
   return (
-    <Screen>
-      <Header back title="Live" subtitle={status} />
-
-      <Card style={styles.banner}>
-        <View style={[styles.dot, { backgroundColor: join ? colors.success : colors.warning }]} />
-        <View style={{ flex: 1 }}>
-          <Text variant="bodyStrong">
-            {join ? 'Connected to a live session' : 'Not publishing yet'}
-          </Text>
-          <Text variant="small" tone="muted">
-            {nativeState ? `Session bridge: ${nativeState}` : 'Session bridge: idle'}
-            {session ? ` · last move by ${session.by || 'someone'}` : ''}
-          </Text>
-        </View>
-      </Card>
-
-      {error ? (
-        <Card style={[styles.banner, { backgroundColor: colors.surfaceAlt }]}>
-          <Feather name="alert-circle" size={18} color={colors.danger} />
-          <Text variant="small" tone="danger" style={{ flex: 1 }}>
-            {error}
-          </Text>
-        </Card>
-      ) : null}
+    // Full-black immersive: the chrome disappears and the glass dock carries the controls.
+    <Screen scroll={false} padded={false} background={colors.black}>
+      <View style={styles.chrome}>
+        <Header
+          back
+          title="Live"
+          subtitle={status}
+          right={<StatusBadge dot={join} tone={join ? 'live' : 'preview'} label={join ? 'On air' : 'Idle'} />}
+        />
+        {error ? (
+          <View style={[styles.error, { backgroundColor: colors.dangerSoft }]}>
+            <Feather name="alert-circle" size={18} color={colors.coral} />
+            <Text variant="small" tone="danger" style={styles.flex}>
+              {error}
+            </Text>
+          </View>
+        ) : null}
+      </View>
 
       {join && LIVEKIT_URL && token ? (
         <LiveKitRoom
@@ -124,40 +124,91 @@ export default function ChildLive() {
           onConnected={() => reportLiveConnection(true).catch(() => {})}
           onDisconnected={() => reportLiveConnection(false).catch(() => {})}
           onError={(e) => setError(e.message)}>
-          <PublishStage onError={setError} />
+          <PublishStage
+            onError={setError}
+            bridge={bridge}
+            stageTitle={stageTitle}
+            canLeave={!!session}
+            onLeave={() => {
+              void leave();
+            }}
+          />
         </LiveKitRoom>
       ) : (
-        <Card style={styles.stage}>
-          <Feather name="video-off" size={34} color={colors.textFaint} />
-          <Text variant="small" tone="muted" center style={{ marginTop: spacing.sm }}>
-            {LIVEKIT_URL
-              ? 'Nothing is sent to your family until a session goes live and you switch a source on.'
-              : 'Set EXPO_PUBLIC_LIVEKIT_URL to point at your LiveKit server to use this screen.'}
-          </Text>
-        </Card>
+        <View style={styles.idle}>
+          <View style={styles.stage}>
+            <EmptyState
+              icon="video-off"
+              color={colors.cyan}
+              title={LIVEKIT_URL ? stageTitle : 'Live is not set up'}
+              body={
+                LIVEKIT_URL
+                  ? 'Nothing is sent to your family until a session goes live and you switch a source on.'
+                  : 'Set EXPO_PUBLIC_LIVEKIT_URL to point at your LiveKit server to use this screen.'
+              }
+            />
+          </View>
+          <GlassPanel floating style={styles.dock}>
+            <DockStatus live={false} title={stageTitle} bridge={bridge} />
+            <LeaveAction canLeave={!!session} onLeave={() => { void leave(); }} />
+          </GlassPanel>
+        </View>
       )}
-
-      <View style={styles.actions}>
-        <Button
-          label="Leave"
-          variant="danger"
-          icon="phone-off"
-          full
-          disabled={!session}
-          onPress={() => {
-            void leave();
-          }}
-        />
-        <Text variant="tiny" tone="faint" center>
-          Leaving ends the session for everyone. Nothing keeps recording afterwards.
-        </Text>
-      </View>
     </Screen>
   );
 }
 
+/** One line of truth: who is watching, what is on, and what the bridge really reports. */
+function DockStatus({ live, title, bridge }: { live: boolean; title: string; bridge: string }) {
+  const { colors } = useTheme();
+  return (
+    <View style={styles.dockStatus}>
+      {live ? <LiveDot size={8} label={'Live session, ' + title} /> : <View style={[styles.idleDot, { backgroundColor: colors.warning }]} />}
+      <View style={styles.flex}>
+        <Text variant="bodyStrong" numberOfLines={1}>
+          {title}
+        </Text>
+        <Text variant="tiny" tone="muted" numberOfLines={1}>
+          {bridge}
+        </Text>
+      </View>
+    </View>
+  );
+}
+
+function LeaveAction({ canLeave, onLeave }: { canLeave: boolean; onLeave: () => void }) {
+  return (
+    <View style={styles.leave}>
+      <Button
+        label="Leave"
+        variant="danger"
+        icon="phone-off"
+        full
+        disabled={!canLeave}
+        onPress={onLeave}
+        accessibilityHint="Leaves the live session"
+      />
+      <Text variant="tiny" tone="faint" center>
+        Leaving ends the session for everyone. Nothing keeps recording afterwards.
+      </Text>
+    </View>
+  );
+}
+
 /** The three publish taps. Each one flips a real LocalParticipant source — no placeholders. */
-function PublishStage({ onError }: { onError: (message: string) => void }) {
+function PublishStage({
+  onError,
+  bridge,
+  stageTitle,
+  canLeave,
+  onLeave,
+}: {
+  onError: (message: string) => void;
+  bridge: string;
+  stageTitle: string;
+  canLeave: boolean;
+  onLeave: () => void;
+}) {
   const { colors } = useTheme();
   const {
     localParticipant,
@@ -185,7 +236,7 @@ function PublishStage({ onError }: { onError: (message: string) => void }) {
   };
 
   return (
-    <View style={{ flex: 1 }}>
+    <View style={styles.stageWrap}>
       <View style={styles.stage}>
         {preview && isCameraEnabled ? (
           <VideoTrack trackRef={preview} objectFit="cover" mirror style={styles.preview} />
@@ -199,29 +250,16 @@ function PublishStage({ onError }: { onError: (message: string) => void }) {
         )}
       </View>
 
-      <View style={styles.tiles}>
-        <PublishTile
-          icon="mic"
-          color={colors.primary}
-          label="Mic"
-          active={isMicrophoneEnabled}
-          onPress={mic}
-        />
-        <PublishTile
-          icon="video"
-          color={colors.primary}
-          label="Camera"
-          active={isCameraEnabled}
-          onPress={camera}
-        />
-        <PublishTile
-          icon="monitor"
-          color={colors.primary}
-          label="Screen"
-          active={isScreenShareEnabled}
-          onPress={screen}
-        />
-      </View>
+      {/* Spec: the glass control dock — blurred, labelled, always visible over the stage. */}
+      <GlassPanel floating style={styles.dock}>
+        <DockStatus live title={stageTitle} bridge={bridge} />
+        <View style={styles.tiles}>
+          <PublishTile icon="mic" color={colors.primaryFill} label="Mic" active={isMicrophoneEnabled} onPress={mic} />
+          <PublishTile icon="video" color={colors.primaryFill} label="Camera" active={isCameraEnabled} onPress={camera} />
+          <PublishTile icon="monitor" color={colors.primaryFill} label="Screen" active={isScreenShareEnabled} onPress={screen} />
+        </View>
+        <LeaveAction canLeave={canLeave} onLeave={onLeave} />
+      </GlassPanel>
     </View>
   );
 }
@@ -241,7 +279,7 @@ function PublishTile({
 }) {
   const { colors } = useTheme();
   return (
-    <Pressable
+    <PressableScale
       onPress={onPress}
       accessibilityRole="button"
       accessibilityLabel={`${label} ${active ? 'on' : 'off'}`}
@@ -254,19 +292,36 @@ function PublishTile({
         },
       ]}>
       <Feather name={icon} size={22} color={active ? '#FFFFFF' : colors.textMuted} />
+      {/* Weakness #5: the label under the glyph is part of the control, not a tooltip. */}
       <Text variant="tiny" color={active ? '#FFFFFF' : colors.textMuted}>
         {label}
       </Text>
-    </Pressable>
+    </PressableScale>
   );
 }
 
 const styles = StyleSheet.create({
-  banner: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.md },
-  dot: { width: 10, height: 10, borderRadius: 999 },
-  stage: { minHeight: 260, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
-  preview: { flex: 1, borderRadius: radius.card },
-  tiles: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.md },
+  flex: { flex: 1 },
+  chrome: { paddingHorizontal: spacing.xl, paddingTop: spacing.sm, paddingBottom: spacing.sm },
+  error: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    marginTop: spacing.sm,
+    padding: spacing.md,
+    borderRadius: radius.md,
+  },
+
+  idle: { flex: 1, paddingHorizontal: spacing.xl, justifyContent: 'flex-end' },
+  stageWrap: { flex: 1, paddingHorizontal: spacing.xl },
+  stage: { flex: 1, minHeight: 220, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
+  // The stage is always black: it is a camera surface, not a theme surface.
+  preview: { flex: 1, borderRadius: radius.card, backgroundColor: '#000000' },
+
+  dock: { marginTop: spacing.lg, marginBottom: spacing.lg },
+  dockStatus: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  idleDot: { width: 8, height: 8, borderRadius: 999 },
+  tiles: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.lg },
   tile: {
     flex: 1,
     minHeight: 74,
@@ -277,5 +332,6 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingVertical: spacing.sm,
   },
-  actions: { marginTop: spacing.lg, gap: spacing.sm },
+  leave: { marginTop: spacing.lg, gap: spacing.sm },
 });
+

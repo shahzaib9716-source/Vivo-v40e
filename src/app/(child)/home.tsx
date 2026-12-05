@@ -5,7 +5,11 @@ import { Pressable, ScrollView, View, StyleSheet } from 'react-native';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import Animated, { FadeInDown } from 'react-native-reanimated';
+
 import { ParentUnlock } from '@/components/ParentUnlock';
+import { SosButton } from '@/components/child/SosButton';
+import { PressableScale } from '@/components/child/motion';
 import { CheckinInbox } from '@/components/CheckinRequests';
 import { LinkCard } from '@/components/child/LinkCard';
 import { Toast, useToast } from '@/components/child/Toast';
@@ -24,13 +28,14 @@ const PARENTS_NAME = 'Mom & Dad';
 /** How long the Check in tile stays green after a check-in. */
 const CHECKED_IN_MS = 4000;
 
-// Gradients that carry white text. The coral is a step deeper than the raw accent so labels stay readable.
-const HERO_ACTIVE = ['#F2603D', '#E8457A'] as const;
-const HERO_PAUSED = ['#3B3663', '#2A2748'] as const;
+// Haven v2 hero gradients (spec): violet into indigo while active, slate while paused.
+// Both ends stay dark enough that white labels keep their 4.7:1 minimum.
+const HERO_ACTIVE = ['#6155E0', '#4F46E5'] as const;
+const HERO_PAUSED = ['#2C3A55', '#16233A'] as const;
 
 export default function ChildHome() {
   const { colors } = useTheme();
-    const { childSelf, messages, checkIn, live } = useStore();
+    const { childSelf, messages, checkIn, live, sosMine, triggerSOS, clearSOS } = useStore();
   const link = useLink();
   const linkStatus = link.status;
   const toast = useToast();
@@ -114,7 +119,8 @@ export default function ChildHome() {
           {/* Survival: one calm card per disabled pillar — Vivo's killer meets its match */}
           <SurvivalCard />
 
-          {/* Time today, or the paused state */}
+          {/* Time today, or the paused state. Rises in once, then stays put. */}
+          <Animated.View entering={FadeInDown.duration(380)} style={styles.heroSlot}>
           {paused ? (
             <LinearGradient colors={HERO_PAUSED} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.hero}>
               <View style={styles.moon}>
@@ -165,9 +171,10 @@ export default function ChildHome() {
               {(outOfTime || live) && <HeroButton label="Ask for more time" onPress={askForTime} />}
             </LinearGradient>
           )}
+          </Animated.View>
 
           {/* Quick actions */}
-          <View style={styles.actions}>
+          <Animated.View entering={FadeInDown.delay(70).duration(340)} style={styles.actions}>
             <QuickAction icon="plus-circle" label="Ask for time" color={colors.primary} onPress={askForTime} />
             <QuickAction
               icon={checkedIn ? 'check' : 'map-pin'}
@@ -177,7 +184,38 @@ export default function ChildHome() {
               confirmed={checkedIn}
               onPress={onCheckIn}
             />
-          </View>
+          </Animated.View>
+
+          {/* Spec: SOS as a press-and-hold circle — vibration on fire, ripple as proof,
+              a real arc gate so a pocket tap can never send it. */}
+          <Animated.View
+            entering={FadeInDown.delay(140).duration(360)}
+            style={[
+              styles.sosCard,
+              { backgroundColor: colors.surface, borderColor: sosMine ? colors.coral : colors.border },
+              // An alarming, active SOS lights up its card.
+              sosMine && { shadowColor: colors.coral, shadowOpacity: 0.5, shadowRadius: 20, shadowOffset: { width: 0, height: 8 }, elevation: 9 },
+            ]}>
+            <View style={styles.sosCopy}>
+              <View style={styles.sosTitleRow}>
+                <View style={[styles.sosDot, { backgroundColor: colors.coral }]} />
+                <Text variant="h3" tone={sosMine ? 'danger' : 'default'}>
+                  {sosMine ? 'SOS is on' : 'Need help?'}
+                </Text>
+              </View>
+              <Text variant="lead" tone="secondary" numberOfLines={2} style={styles.sosBody}>
+                {sosMine
+                  ? 'Your family has been alerted. Hold the button to cancel it.'
+                  : 'Hold the button for a second to tell your family you need help right now.'}
+              </Text>
+            </View>
+            <View style={styles.sosAction}>
+              <SosButton active={sosMine} onTrigger={triggerSOS} onClear={clearSOS} />
+              <Text variant="tiny" tone="faint" center style={styles.sosHint}>
+                Hold for a second · lets a pocket tap do nothing
+              </Text>
+            </View>
+          </Animated.View>
 
           {/* Not linked yet: this device is still showing sample data */}
           {linkStatus === 'signed-out' || linkStatus === 'removed' ? (
@@ -310,12 +348,11 @@ function QuickAction({
 }) {
   const { colors } = useTheme();
   return (
-    <Pressable
+    <PressableScale
       onPress={onPress}
-      accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityHint={hint}
-      style={({ pressed }) => [
+      style={[
         styles.qa,
         shadow(1),
         {
@@ -323,7 +360,6 @@ function QuickAction({
           borderColor: confirmed ? colors.success : colors.border,
           borderWidth: confirmed ? 1 : StyleSheet.hairlineWidth,
         },
-        pressed && !confirmed && styles.qaPressed,
       ]}>
       <View style={[styles.qaIcon, { backgroundColor: confirmed ? color : color + '1F' }]}>
         <Feather name={icon} size={22} color={confirmed ? colors.surface : color} />
@@ -331,23 +367,19 @@ function QuickAction({
       <Text variant="smallStrong" numberOfLines={1}>
         {label}
       </Text>
-    </Pressable>
-  );
-}
+      </PressableScale>
+      );
+      }
 
 /** A translucent pill button for the gradient hero. */
 function HeroButton({ label, onPress }: { label: string; onPress: () => void }) {
   return (
-    <Pressable
-      onPress={onPress}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      style={({ pressed }) => [styles.heroBtn, pressed && styles.pressed]}>
+    <PressableScale onPress={onPress} accessibilityLabel={label} style={styles.heroBtn}>
       <Feather name="plus-circle" size={16} color="#FFFFFF" />
       <Text variant="smallStrong" color="#FFFFFF">
         {label}
       </Text>
-    </Pressable>
+    </PressableScale>
   );
 }
 
@@ -400,7 +432,23 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
 
+  // Animation host: no layout of its own, it only carries the hero's rise-in.
+  heroSlot: { borderRadius: radius.card },
   hero: { alignItems: 'center', padding: spacing.xl, borderRadius: radius.card, ...shadow(2) },
+  sosCard: {
+    marginTop: spacing.lg,
+    padding: spacing.lg,
+    borderRadius: radius.card,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: spacing.lg,
+    ...shadow(2),
+  },
+  sosCopy: { alignItems: 'center', gap: spacing.xs },
+  sosTitleRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  sosDot: { width: 8, height: 8, borderRadius: 999 },
+  sosBody: { textAlign: 'center', maxWidth: 320 },
+  sosAction: { alignItems: 'center', gap: spacing.sm },
+  sosHint: { maxWidth: 230 },
   ring: { width: 150, height: 150, alignItems: 'center', justifyContent: 'center' },
   ringCenter: { position: 'absolute', alignItems: 'center' },
   heroUsed: { marginTop: spacing.md },
@@ -437,7 +485,6 @@ const styles = StyleSheet.create({
 
   actions: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.lg },
   qa: { flex: 1, alignItems: 'center', gap: 8, paddingVertical: spacing.lg, paddingHorizontal: spacing.xs, borderRadius: radius.lg },
-  qaPressed: { transform: [{ scale: 0.97 }], opacity: 0.9 },
   qaIcon: { width: 46, height: 46, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center' },
 
   family: { width: 44, height: 44, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center' },
