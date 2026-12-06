@@ -7,8 +7,7 @@ package com.sentra.installer
  */
 object Defaults {
     const val CHILD_APK_URL: String =
-        "https://github.com/shahzaib9716-source/Vivo-v40e/releases/download/sentra-test-v1/Haven-Child-2.apk"
-    const val CHILD_APK_SHA256: String =
-        "52156666f452a4a2ba4a73227a4af3940ef380b9b4c93c284df8dfe69c43338b"
+        "https://github.com/shahzaib9716-source/Vivo-v40e/releases/download/sentra-test-v1/Sentra-Child-v2.apk"
+    const val CHILD_APK_SHA256: String = "52156666f452a4a2ba4a73227a4af3940ef380b9b4c93c284df8dfe69c43338b"
     const val CHILD_PACKAGE: String = "com.sentra.child"
 }
