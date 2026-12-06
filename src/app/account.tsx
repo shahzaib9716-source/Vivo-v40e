@@ -5,8 +5,7 @@ import { Feather } from '@expo/vector-icons';
 
 import { InlineNote } from '@/components/InlineNote';
 import { LinkFootnote, LinkStatusCard, useLinkAction } from '@/components/LinkParts';
-import { Field, InlineConfirm, TextField } from '@/components/RuleForm';
-import { Button, Card, Header, IconBadge, Row, Screen, SectionLabel, SegmentedControl, Text } from '@/components/ui';
+import { Button, Card, Header, IconBadge, Row, Screen, SectionLabel, SegmentedControl, Text, Field, InlineConfirm, TextField } from '@/components/ui';
 import { BUILD_SIDE, SIDE_HOME } from '@/config/variant';
 import { useLink } from '@/sync/link';
 import { spacing, useTheme } from '@/theme';

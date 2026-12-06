@@ -1,3 +1,9 @@
+/**
+ * Message rows for the chat: a bubble that joins its run, the typing dots and the
+ * sender tint (parents primary, children accent). Sentra-branded rebuild of the
+ * retired ChatBubble sheet, sized per docs/UI_OVERHAUL_SPEC.md (15/21 body text,
+ * radius.card, hairline border).
+ */
 import { ReactNode, useEffect } from 'react';
 import { StyleProp, StyleSheet, View, ViewStyle } from 'react-native';
 import Animated, {
@@ -10,7 +16,7 @@ import Animated, {
   type SharedValue,
 } from 'react-native-reanimated';
 
-import { Text } from '@/components/ui';
+import { Text } from './Text';
 import { palette, radius, spacing, useTheme } from '@/theme';
 
 /** Where a bubble sits inside a run of messages from the same sender. */

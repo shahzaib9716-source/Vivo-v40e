@@ -2,13 +2,11 @@ import { useEffect, useState } from 'react';
 import { View, StyleSheet } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 
-import { Card, Header, Screen, SectionLabel, SegmentedControl, Text } from '@/components/ui';
+import { Card, Header, Screen, SectionLabel, SegmentedControl, Text, DataNote, TripTimeline } from '@/components/ui';
 import { Child, useStore } from '@/state/store';
 import { categoryColors, radius, spacing, useTheme } from '@/theme';
-import { TripHistory } from '@/components/TripHistory';
 import { listenCheckins, type ChildLocation } from '@/sync/location';
 import { useLink } from '@/sync/link';
-import { SampleNote } from '@/components/SampleNote';
 
 const RANGES = ['Today', 'Week', 'Month'] as const;
 type Range = (typeof RANGES)[number];
@@ -130,7 +128,7 @@ function SavedHistory({ family, child }: { family: string; child: Child }) {
     setStatus(cached ? 'Showing locally cached check-ins.' : rows.length ? '' : 'No saved check-ins yet.');
   }, () => { setPoints([]); setStatus('Unable to read saved check-ins. Check family access and connectivity.'); }), [family, child.id]);
   return <Screen><Header back title="Location History" subtitle={child.name} />
-    <TripHistory family={family} child={child.id} />
+    <TripTimeline family={family} child={child.id} />
     <Text variant="title">Saved check-ins</Text>
     {status ? <Text accessibilityLiveRegion="polite">{status}</Text> : null}
     {points.map(point => <Card key={point.measuredAt ?? point.receivedAt}>
@@ -157,7 +155,7 @@ function SampleHistory() {
   return (
     <Screen>
       <Header back title="Location History" subtitle={activeChild.name.split(' ')[0]} />
-      <SampleNote about="location" />
+      <DataNote about="location" />
       <View style={{ marginBottom: spacing.lg }}>
         <SegmentedControl
           options={[...RANGES]}

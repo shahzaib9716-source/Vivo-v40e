@@ -4,8 +4,7 @@ import { StyleSheet, View } from 'react-native';
 
 import { InlineNote } from '@/components/InlineNote';
 import { CheckCode, DeviceList, LinkFootnote, LinkStatusCard, PLATFORM, Step, useLinkAction } from '@/components/LinkParts';
-import { Field, InlineConfirm, TextField } from '@/components/RuleForm';
-import { Button, Card, Chip, Header, Row, Screen, SectionLabel, Text } from '@/components/ui';
+import { Button, Card, Chip, Header, Row, Screen, SectionLabel, Text, Field, InlineConfirm, TextField } from '@/components/ui';
 import { useStore } from '@/state/store';
 import { useLink } from '@/sync/link';
 import { formatPairingCode, sameCheck, type FamilyMember, type LinkRole } from '@/sync/types';

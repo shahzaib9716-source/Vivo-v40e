@@ -1,9 +1,8 @@
-import { HandsetCallConsent } from '@/components/FamilyCallSettings';
 import { useLink } from '@/sync/link';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { AppState, Button, Linking, Platform, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
-import { Card, SectionLabel, Text } from '@/components/ui';
+import { Card, SectionLabel, Text, Toggle } from '@/components/ui';
 import { device, type DevicePermissions } from '@/sync/androidDevice';
 
 export function ChildDevicePermissions() {
@@ -67,6 +66,44 @@ export function ChildDevicePermissions() {
       )}
     </Card>
   </>;
+}
+
+
+/**
+ * "Let my parent manage non-contact call blocking" — the consent switch that lived in the
+ * retired FamilyCallSettings sheet, rebuilt inline. It only writes this phone's own consent
+ * record, so nothing leaves the device without the tap.
+ */
+function HandsetCallConsent({ scope }: { scope: string }) {
+  const [opted, setOpted] = useState<boolean>();
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    void device?.familyCallConsent
+      ?.(scope)
+      .then((value) => { if (active) setOpted(value); })
+      .catch(() => { if (active) setError('Unable to read call settings.'); });
+    return () => { active = false; };
+  }, [scope]);
+
+  if (!device?.setFamilyCallConsent) return null;
+  async function change(next: boolean) {
+    try {
+      await device?.setFamilyCallConsent?.(scope, next);
+      setOpted(next);
+      setError('');
+    } catch {
+      setError('Unable to save this choice.');
+    }
+  }
+  return (
+    <>
+      <Text>Let my parent manage non-contact call blocking on this phone</Text>
+      <Toggle accessibilityLabel="Use family call screening settings" value={opted === true} disabled={opted == null} onChange={change} />
+      {opted ? <Text>A saved family rule takes priority over the local call setting while this switch is on.</Text> : null}
+      {error ? <Text accessibilityLiveRegion="polite">{error}</Text> : null}
+    </>
+  );
 }
 
 function label(value: boolean | undefined, enabled: string, disabled: string) {

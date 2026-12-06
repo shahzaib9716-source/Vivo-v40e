@@ -2,8 +2,7 @@ import { useRef, useState } from 'react';
 import { View } from 'react-native';
 import { doc, runTransaction, serverTimestamp } from 'firebase/firestore';
 import { db } from '@/sync/remote';
-import { TextField } from '@/components/RuleForm';
-import { Button, Card, Text } from '@/components/ui';
+import { Button, Card, Text, TextField } from '@/components/ui';
 
 type Props = { family: string; child: string; parent: boolean; uid: string };
 

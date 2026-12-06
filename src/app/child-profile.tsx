@@ -4,15 +4,14 @@ import { Feather } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import Animated, { FadeIn } from 'react-native-reanimated';
 
-import { InlineConfirm, TextField } from '@/components/RuleForm';
 import { ProfilePicture } from '@/components/ProfilePicture';
-import { Avatar, Button, Card, Header, IconBadge, PlaceholderNotice, Row, Screen, SectionLabel, StatTile, Text } from '@/components/ui';
+import { Avatar, Button, Card, Header, IconBadge, PlaceholderNotice, Row, Screen, SectionLabel, StatTile, Text, InlineConfirm, TextField } from '@/components/ui';
 import { useStore, fmtDuration } from '@/state/store';
 import { categoryColors, spacing, useTheme } from '@/theme';
 
 import { ParentUnlock } from '@/components/ParentUnlock';
-import { DeleteChildProfile } from '@/components/ProfileDeletion';
-import { FamilyCheckins } from '@/components/PhotoCheckin';
+import { DeleteProfileCard } from '@/components/DeletionFlow';
+import { CheckinPanel } from '@/components/CheckinPanel';
 import { PowerSetting } from '@/components/PowerSetting';
 import { useLink } from '@/sync/link';
 
@@ -142,7 +141,7 @@ export default function ChildProfile() {
             </Text>
           </View>
 
-          {live && link.role === 'parent' && link.familyId && <FamilyCheckins key={link.familyId + '/' + activeChildId} family={link.familyId} child={activeChildId} />}
+          {live && link.role === 'parent' && link.familyId && <CheckinPanel key={link.familyId + '/' + activeChildId} family={link.familyId} child={activeChildId} author={link.account?.uid} />}
           {live && link.role === 'parent' && link.familyId && link.account && <ParentUnlock key={'pin-' + activeChildId} parent family={link.familyId} child={activeChildId} uid={link.account.uid} />}
           {live && link.role === 'parent' && link.familyId && <PowerSetting key={activeChildId} family={link.familyId} child={activeChildId} />}
           {live ? (
@@ -245,7 +244,7 @@ export default function ChildProfile() {
           </Card>
 
           {live && link.role === 'parent' && link.familyId && activeChild.id === activeChildId && activeChildId && (
-            <DeleteChildProfile key={link.familyId + '/' + activeChildId} family={link.familyId} child={activeChildId} name={activeChild.name} />
+            <DeleteProfileCard key={link.familyId + '/' + activeChildId} family={link.familyId} child={activeChildId} name={activeChild.name} />
           )}
 
           {unpair === 'demo' ? (

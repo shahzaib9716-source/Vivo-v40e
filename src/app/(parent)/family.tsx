@@ -1,15 +1,14 @@
-import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
-import { Pressable, View, StyleSheet } from 'react-native';
+import { View, StyleSheet } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 
 import { ProfilePicture } from '@/components/ProfilePicture';
 import { Avatar, Card, Header, Row, Screen, SectionHeader, StatusBadge, Text } from '@/components/ui';
-import { ProfileDeletionStatus } from '@/components/ProfileDeletion';
+import { DeletionProgress } from '@/components/DeletionFlow';
 import { linkSummary } from '@/components/LinkParts';
 import { useLink } from '@/sync/link';
 import { useStore } from '@/state/store';
-import { categoryColors, radius, shadow, spacing, useTheme } from '@/theme';
+import { radius, spacing, useTheme } from '@/theme';
 
 export default function Family() {
   const { colors } = useTheme();
@@ -35,34 +34,6 @@ export default function Family() {
     <Screen>
       <Header large title="Family" subtitle={account ? `Signed in as ${account.email ?? 'a parent'}` : 'Everyone in your household'} />
 
-      {/* Premium card */}
-      <LinearGradient colors={['#C2410C', '#BE185D', '#6D28D9']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.premium}>
-        <View style={styles.premiumText}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <Feather name="star" size={16} color="#FFFFFF" />
-            <Text variant="smallStrong" color="#FFFFFF">
-              Haven Premium
-            </Text>
-          </View>
-          <Text variant="h3" color="#FFFFFF" style={{ marginTop: 6 }}>
-            Unlock the full toolkit
-          </Text>
-          <Text variant="small" color="rgba(255,255,255,0.9)" style={{ marginTop: 2 }}>
-            Unlimited children, full reports & alerts
-          </Text>
-        </View>
-        <Pressable
-          onPress={() => (router.push as any)('/subscription')}
-          hitSlop={8}
-          accessibilityRole="button"
-          accessibilityLabel="View Haven Premium plans"
-          style={({ pressed }) => [styles.premiumBtn, pressed && styles.premiumBtnPressed]}>
-          <Text variant="smallStrong" color="#BE185D">
-            View plans
-          </Text>
-        </Pressable>
-      </LinearGradient>
-
       {/* Children are real accounts once the family is linked, sample rows before that.
           Spec: avatar rows + role chips, then one big inviting ghost card to add a child. */}
       <SectionHeader
@@ -71,7 +42,7 @@ export default function Family() {
         size="sm"
         right={<StatusBadge dot={live} tone={live ? 'live' : 'preview'} label={live ? 'Live' : 'Preview'} />}
       />
-      <ProfileDeletionStatus />
+      <DeletionProgress />
       <Card padded={false} style={{ paddingHorizontal: spacing.lg, marginBottom: spacing.lg }}>
         {/* Role chips: who is on which side of the family. */}
         <Row
@@ -127,9 +98,6 @@ export default function Family() {
           onPress={() => (router.push as any)('/account')}
         />
         <Row title="Devices & Pairing" subtitle={linkSummary(link).title} icon="smartphone" iconColor={colors.info} badge={link.role ? 'LINKED' : undefined} badgeColor={colors.success} onPress={() => (router.push as any)('/pairing')} />
-        <Row title="Settings" subtitle="App, privacy and account" icon="settings" iconColor={colors.textMuted} onPress={() => (router.push as any)('/settings')} />
-        <Row title="Subscription" subtitle="Free plan · see Premium" icon="credit-card" iconColor={categoryColors.rewards} onPress={() => (router.push as any)('/subscription')} />
-        <Row title="Help & Support" subtitle="Guides and contact" icon="help-circle" iconColor={colors.success} onPress={() => (router.push as any)('/settings')} />
       </Card>
 
       {/* Only a device that is not in a family can change sides: it shows sample data either way.
@@ -158,9 +126,4 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
   },
   ghostPlus: { width: 46, height: 46, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center' },
-  premium: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, padding: spacing.lg, borderRadius: radius.card, marginBottom: spacing.xl, ...shadow(2) },
-  premiumText: { flex: 1 },
-  // Tall enough to tap comfortably; the white pill sits on the gradient in both colour modes.
-  premiumBtn: { backgroundColor: '#FFFFFF', minHeight: 40, paddingHorizontal: spacing.lg, justifyContent: 'center', borderRadius: radius.pill },
-  premiumBtnPressed: { opacity: 0.85, transform: [{ scale: 0.97 }] },
 });

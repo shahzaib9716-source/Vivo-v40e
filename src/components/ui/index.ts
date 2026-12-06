@@ -16,9 +16,14 @@ export { Avatar, colorForName } from './Avatar';
 export { Logo } from './Logo';
 export { SectionLabel, Chip, StatTile, Divider, StatusBadge } from './misc';
 export { Skeleton } from './Skeleton';
-// Haven v2 spec additions (docs/UI_OVERHAUL_SPEC.md).
+// SenTra rebuild additions (docs/UI_OVERHAUL_SPEC.md).
 export { GlassPanel } from './GlassPanel';
 export { IconChip } from './IconChip';
 export { EmptyState } from './EmptyState';
 export { LiveDot } from './LiveDot';
 export { SectionHeader } from './SectionHeader';
+// Form and list pieces shared by the screens (rebuilt from the retired RuleForm sheet).
+export { Field, TextField, IconButton, InlineConfirm, type TextFieldRef } from './FormParts';
+export { DataNote } from './DataNote';
+export { TripTimeline } from './TripTimeline';
+export { ChatBubble, TypingBubble, bubbleTint, AppearIn, type BubblePosition, type BubbleTone } from './ChatRow';

@@ -5,10 +5,9 @@ import { Feather } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { InlineNote } from '@/components/InlineNote';
-import { Avatar, GlassPanel, IconChip, LiveDot, MockMap, SectionHeader, Skeleton, StatusBadge, Text } from '@/components/ui';
+import { Avatar, GlassPanel, IconChip, LiveDot, MockMap, SectionHeader, Skeleton, StatusBadge, Text, DataNote } from '@/components/ui';
 import { nowLabel, updatedAgoOf, useNow, useStore } from '@/state/store';
 import { categoryColors, radius, shadow, spacing, useTheme } from '@/theme';
-import { SampleNote } from '@/components/SampleNote';
 import { useLink } from '@/sync/link';
 import { locationStatus } from '@/sync/locationStatus';
 import { listenChildLocation, type ChildLocation } from '@/sync/location';
@@ -88,7 +87,7 @@ export default function Location() {
               Map, places and history for {firstName}
             </Text>
           </View>
-          <SampleNote about="location" style={{ marginHorizontal: spacing.xl }} />
+          <DataNote about="location" style={{ marginHorizontal: spacing.xl }} />
 
           {/* Child chips */}
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>

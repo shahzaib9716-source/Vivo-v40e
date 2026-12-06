@@ -4,10 +4,9 @@ import { useState } from 'react';
 import { Pressable, ScrollView, View, StyleSheet } from 'react-native';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 
-import { Card, Chip, Header, Screen, Text, Toggle } from '@/components/ui';
+import { Card, Chip, Header, Screen, Text, Toggle, DataNote } from '@/components/ui';
 import { ManagedApp, useStore, fmtDuration } from '@/state/store';
 import { radius, spacing, useTheme } from '@/theme';
-import { SampleNote } from '@/components/SampleNote';
 
 const FILTERS = ['All', 'Social', 'Games', 'Video', 'Messaging', 'Education'] as const;
 
@@ -34,7 +33,7 @@ function SampleAppLimits() {
   return (
     <Screen>
       <Header back title="App Limits" subtitle={`${activeChild.apps.length} configured app rules for ${activeChild.deviceName}`} />
-      <SampleNote about="usage" />
+      <DataNote about="usage" />
 
       <ScrollView
         horizontal

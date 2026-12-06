@@ -4,8 +4,7 @@ import { KeyboardAvoidingView, Platform, StyleSheet } from 'react-native';
 
 import { InlineNote } from '@/components/InlineNote';
 import { CheckCode, DeviceList, LinkFootnote, LinkStatusCard, Step, useLinkAction } from '@/components/LinkParts';
-import { InlineConfirm, TextField } from '@/components/RuleForm';
-import { Button, Card, Header, Row, Screen, SectionLabel, Text } from '@/components/ui';
+import { Button, Card, Header, Screen, SectionLabel, Text, InlineConfirm, TextField } from '@/components/ui';
 import { BUILD_SIDE, SIDE_HOME } from '@/config/variant';
 import { useStore } from '@/state/store';
 import { useLink } from '@/sync/link';
@@ -96,18 +95,6 @@ export default function LinkDevice() {
 
             <SectionLabel>In this family</SectionLabel>
             <DeviceList devices={link.members} childName={childName} />
-
-            {joinAs === 'child' ? (
-              <Card padded={false} style={styles.group}>
-                <Row
-                  title="What's shared with my family"
-                  subtitle="The link shares exactly this, nothing more"
-                  icon="eye"
-                  iconColor={colors.success}
-                  onPress={() => (router.push as any)('/transparency')}
-                />
-              </Card>
-            ) : null}
 
             {isOwner ? (
               <LinkFootnote>You created this family, so this account stays in it. To stop using it on this phone, sign out under “Parent account”.</LinkFootnote>

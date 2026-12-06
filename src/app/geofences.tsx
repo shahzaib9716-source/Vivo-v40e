@@ -1,14 +1,11 @@
 import { useState } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import { router } from 'expo-router';
 
 import { PlaceMap } from '@/components/PlaceMap';
-import { IconButton, InlineConfirm } from '@/components/RuleForm';
-import { Button, Card, Header, IconBadge, Screen, SectionLabel, Text, Toggle } from '@/components/ui';
+import { Button, Card, DataNote, Field, Header, IconBadge, IconButton, InlineConfirm, Screen, SectionLabel, Text, TextField, Toggle } from '@/components/ui';
 import { useStore } from '@/state/store';
 import { categoryColors, radius, spacing, useTheme } from '@/theme';
-import { SampleNote } from '@/components/SampleNote';
 
 /** "Mia is here now", "Mia and Leo are here now" */
 function hereNow(names: string[]) {
@@ -24,12 +21,15 @@ export default function Geofences() {
 
   const count = places.length;
   const mapLabel = count === 0 ? 'No places yet' : `${count} ${count === 1 ? 'place' : 'places'}`;
-  const openAdd = () => (router.push as any)('/add-place');
+  const [adding, setAdding] = useState(false);
+  const openAdd = () => setAdding(true);
+  const closeAdd = () => setAdding(false);
 
   return (
     <Screen>
       <Header back title="Places & Geofences" subtitle={live ? 'Saved places for your family' : 'Get alerts on arrival and departure'} />
-      <SampleNote about="location" />
+      <DataNote about="location" />
+      {adding ? <AddPlaceForm onCancel={closeAdd} onSaved={closeAdd} /> : null}
 
       <View style={[styles.map, { borderColor: colors.border }]}>
         <PlaceMap height={180} label={mapLabel} markers={places.map((p) => ({ id: p.id, icon: p.icon }))} />
@@ -148,4 +148,96 @@ const styles = StyleSheet.create({
   empty: { alignItems: 'center', gap: spacing.xs, paddingVertical: spacing.xxxl, paddingHorizontal: spacing.xl },
   note: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.lg, paddingHorizontal: spacing.xs },
   noteIcon: { marginTop: 2 },
+  radii: { flexDirection: 'row', gap: spacing.sm },
+  radiusChip: {
+    flex: 1,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: radius.pill,
+    borderWidth: 1,
+  },
+  formActions: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm },
 });
+
+/** The add-a-place sheet, inline: a name, a radius and the two alerts, straight into the store. */
+function AddPlaceForm({ onCancel, onSaved }: { onCancel: () => void; onSaved: () => void }) {
+  const { colors } = useTheme();
+  const { addPlace } = useStore();
+  const [name, setName] = useState('');
+  const [radiusM, setRadiusM] = useState(250);
+  const [arrive, setArrive] = useState(true);
+  const [leave, setLeave] = useState(true);
+  const [tried, setTried] = useState(false);
+  const clean = name.trim();
+
+  function save() {
+    setTried(true);
+    if (!clean) return;
+    addPlace({ name: clean, icon: 'map-marker-radius', radius: radiusM, arrive, leave });
+    onSaved();
+  }
+
+  return (
+    <Card style={{ marginBottom: spacing.xl, gap: spacing.sm }}>
+      <Text variant="title">New place</Text>
+      <Text variant="small" tone="muted">
+        Give it a name and how far around it counts as “there”.
+      </Text>
+      <Field label="Name" error={tried && !clean ? 'Give the place a name' : undefined}>
+        <TextField
+          value={name}
+          onChangeText={setName}
+          placeholder="Home, school, practice…"
+          maxLength={40}
+          autoCapitalize="words"
+          returnKeyType="done"
+          onSubmitEditing={save}
+          accessibilityLabel="Place name"
+        />
+      </Field>
+      <Field label="Radius">
+        <View style={styles.radii}>
+          {[100, 250, 500, 1000].map((value) => {
+            const on = radiusM === value;
+            return (
+              <Pressable
+                key={value}
+                onPress={() => setRadiusM(value)}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: on }}
+                accessibilityLabel={`${value} metres`}
+                style={({ pressed }) => [
+                  styles.radiusChip,
+                  { backgroundColor: on ? categoryColors.geofence + '26' : colors.surfaceAlt, borderColor: on ? categoryColors.geofence : colors.border },
+                  pressed && { opacity: 0.7 },
+                ]}>
+                <Text variant="smallStrong" tone={on ? 'default' : 'muted'}>
+                  {value >= 1000 ? `${value / 1000} km` : `${value} m`}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </Field>
+      <View style={styles.alertRow}>
+        <Feather name="log-in" size={15} color={colors.textMuted} />
+        <Text variant="small" tone="muted" style={styles.flex}>
+          Alert on arrival
+        </Text>
+        <Toggle value={arrive} onChange={setArrive} accessibilityLabel="Alert on arrival" />
+      </View>
+      <View style={styles.alertRow}>
+        <Feather name="log-out" size={15} color={colors.textMuted} />
+        <Text variant="small" tone="muted" style={styles.flex}>
+          Alert on departure
+        </Text>
+        <Toggle value={leave} onChange={setLeave} accessibilityLabel="Alert on departure" />
+      </View>
+      <View style={styles.formActions}>
+        <Button label="Cancel" size="sm" variant="secondary" onPress={onCancel} style={styles.flex} />
+        <Button label="Add place" size="sm" icon="check" onPress={save} style={styles.flex} />
+      </View>
+    </Card>
+  );
+}

@@ -16,12 +16,28 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { ChatWordSettings } from '@/components/ChatWordAlerts';
-import { ChatBubble, TypingBubble, bubbleTint, type BubblePosition, type BubbleTone } from '@/components/ChatBubble';
-import { Avatar, Text } from '@/components/ui';
+import { Avatar, ChatBubble, TypingBubble, bubbleTint, Text, type BubblePosition, type BubbleTone } from '@/components/ui';
+import { onSnapshot } from 'firebase/firestore';
+
+import { chatWordRef } from '@/sync/chatWords';
+import { db } from '@/sync/remote';
 import { useLink } from '@/sync/link';
 import { useStore, timeOf, updatedAgoOf, useNow, type ChatMessage } from '@/state/store';
 import { radius, spacing, useTheme } from '@/theme';
+
+/** Live read of the family's watched-words list; `onChange` gets the terms only. */
+function watchChatWords(family: string, onChange: (terms: string[]) => void) {
+  return onSnapshot(
+    chatWordRef(db(), family),
+    { includeMetadataChanges: true },
+    (snap) => {
+      if (snap.metadata.hasPendingWrites || (snap.metadata.fromCache && !snap.exists())) return;
+      const value = snap.get('terms');
+      onChange(Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []);
+    },
+    () => onChange([]),
+  );
+}
 
 type Sender = ChatMessage['from'];
 type Tint = ReturnType<typeof bubbleTint>;
@@ -308,7 +324,7 @@ export default function Messages() {
             followNewest();
             settled.current = true;
           }}>
-          {link.role === 'child' && link.familyId && <ChatWordSettings key={link.familyId} family={link.familyId} />}
+          {link.role === 'child' && link.familyId && <WordAlerts key={link.familyId} family={link.familyId} />}
           {thread.length === 0 ? (
             <ThreadIntro empty isChild={isChild} firstName={firstName} tint={tint} linked={linked} />
           ) : (
@@ -617,3 +633,19 @@ const styles = StyleSheet.create({
   send: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
   sendPressed: { opacity: 0.85, transform: [{ scale: 0.94 }] },
 });
+
+
+/**
+ * The family's watched-words line above the thread, rebuilt from the retired ChatWordAlerts
+ * sheet: read-only here (the list itself is owned by the parent), updated as the list changes.
+ */
+function WordAlerts({ family }: { family: string }) {
+  const [terms, setTerms] = useState<string[]>([]);
+  useEffect(() => watchChatWords(family, setTerms), [family]);
+  if (terms.length === 0) return null;
+  return (
+    <Text variant="small" tone="muted" accessibilityLiveRegion="polite">
+      Family word alerts in this chat: {terms.join(', ')}
+    </Text>
+  );
+}

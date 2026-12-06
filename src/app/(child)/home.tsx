@@ -10,7 +10,6 @@ import Animated, { FadeInDown } from 'react-native-reanimated';
 import { ParentUnlock } from '@/components/ParentUnlock';
 import { SosButton } from '@/components/child/SosButton';
 import { PressableScale } from '@/components/child/motion';
-import { CheckinInbox } from '@/components/CheckinRequests';
 import { LinkCard } from '@/components/child/LinkCard';
 import { Toast, useToast } from '@/components/child/Toast';
 import { Button, Card, ProgressRing, Text } from '@/components/ui';
@@ -95,7 +94,6 @@ export default function ChildHome() {
     <View style={[styles.root, { backgroundColor: colors.bg }]}>
       <SafeAreaView edges={['top']} style={styles.root}>
         <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-          {live && link.role === 'child' && link.familyId && link.childId && <CheckinInbox key={link.familyId + '/' + link.childId} family={link.familyId} child={link.childId} />}
           <View style={styles.top}>
             <View style={styles.flex}>
               <Text variant="small" tone="muted">

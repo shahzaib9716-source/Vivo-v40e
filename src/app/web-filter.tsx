@@ -1,12 +1,10 @@
 import { useState } from 'react';
 import { View, StyleSheet } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import { router } from 'expo-router';
 
-import { Card, Header, IconBadge, Row, Screen, SectionLabel, Text, Toggle } from '@/components/ui';
+import { Button, Card, DataNote, Field, Header, IconBadge, IconButton, Row, Screen, SectionLabel, SegmentedControl, Text, TextField, Toggle } from '@/components/ui';
 import { useStore } from '@/state/store';
 import { spacing, useTheme } from '@/theme';
-import { SampleNote } from '@/components/SampleNote';
 
 import { useLink } from '@/sync/link';
 import { setFamilyAdultSites, setFamilySafeSearch, useFamilySafeSearch } from '@/sync/safeSearch';
@@ -40,14 +38,13 @@ export default function WebFilter() {
   const [safeMode, setSafeMode] = useState(true);
   const blockedCount = cats.filter((c) => c.blocked).length;
   const blockedSites = sites.filter((s) => s.list === 'blocked').length;
-  const allowedSites = sites.filter((s) => s.list === 'allowed').length;
 
   const toggle = (id: string) => setCats((p) => p.map((c) => (c.id === id ? { ...c, blocked: !c.blocked } : c)));
 
   return (
     <Screen>
       <Header back title="Web & Content Filter" />
-      <SampleNote about="demo" />
+      <DataNote about="demo" />
 
       <Card style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.md, marginBottom: spacing.xl }}>
         <IconBadge name="shield" color={colors.success} size={48} />
@@ -89,27 +86,14 @@ export default function WebFilter() {
 
       </>}
       <SectionLabel>Specific sites</SectionLabel>
-      <Card padded={false} style={{ paddingHorizontal: spacing.lg }}>
-        <Row
-          title="Blocked sites"
-          subtitle={siteCount(blockedSites)}
-          icon="x-circle"
-          iconColor={colors.danger}
-          onPress={() => (router.push as any)('/site-list?list=blocked')}
-        />
-        <Row
-          title="Always allowed"
-          subtitle={siteCount(allowedSites)}
-          icon="check-circle"
-          iconColor={colors.success}
-          onPress={() => (router.push as any)('/site-list?list=allowed')}
-        />
-      </Card>
+      <SiteEditor />
     </Screen>
   );
 }
 
 const styles = StyleSheet.create({
+  siteRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingVertical: 6 },
+  siteHost: { flex: 1 },
   pill: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999 },
 });
 
@@ -134,3 +118,92 @@ function ManagedSearch() {
     {catalog?.error || state?.error || error ? <Text accessibilityLiveRegion="polite">{error || 'Unable to load the family search policy.'}</Text> : null}
   </Card>;
 }
+
+/**
+ * The site list, inline (its own screen was demolished): add a host to the blocklist or the
+ * always-allowed list, and remove one in place. Hosts are normalised before they are saved.
+ */
+function SiteEditor() {
+  const { colors } = useTheme();
+  const { sites, addSite, removeSite } = useStore();
+  const [host, setHost] = useState('');
+  const [list, setList] = useState<'blocked' | 'allowed'>('blocked');
+  const [tried, setTried] = useState(false);
+
+  const trimmed = host.trim().toLowerCase();
+  const clean = trimmed.replace(/^https?:\/\//, '').replace(/[/?#].*$/, '');
+  const valid = /^[-a-z0-9]+(\.[-a-z0-9]+)*\.[a-z]{2,}$/.test(clean);
+
+  function save() {
+    setTried(true);
+    if (!valid) return;
+    addSite(clean, list);
+    setHost('');
+    setTried(false);
+  }
+
+  const blocked = sites.filter((s) => s.list === 'blocked');
+  const allowed = sites.filter((s) => s.list === 'allowed');
+
+  return (
+    <Card style={{ marginBottom: spacing.xl, gap: spacing.sm }}>
+      <SegmentedControl
+        options={['Block', 'Allow']}
+        value={list === 'blocked' ? 'Block' : 'Allow'}
+        onChange={(value) => setList(value === 'Allow' ? 'allowed' : 'blocked')}
+        accessibilityLabel="Add this site to"
+      />
+      <Field label="Site address" error={tried && !valid ? 'Enter a full address, like example.com' : undefined}>
+        <TextField
+          value={host}
+          onChangeText={setHost}
+          placeholder="example.com"
+          autoCapitalize="none"
+          autoCorrect={false}
+          keyboardType="url"
+          returnKeyType="done"
+          onSubmitEditing={save}
+          accessibilityLabel="Site address"
+        />
+      </Field>
+      <Button label={list === 'blocked' ? 'Block this site' : 'Always allow this site'} icon="plus" onPress={save} />
+
+      <SectionLabel style={{ marginTop: spacing.md }}>{`Blocked · ${siteCount(blockedSitesOf(sites))}`}</SectionLabel>
+      {blocked.length === 0 ? (
+        <Text variant="small" tone="muted">
+          Nothing blocked by hand yet.
+        </Text>
+      ) : (
+        blocked.map((site) => (
+          <View key={site.id} style={styles.siteRow}>
+            <Feather name="x-circle" size={16} color={colors.danger} />
+            <Text variant="small" style={styles.siteHost} numberOfLines={1}>
+              {site.host}
+            </Text>
+            <IconButton icon="trash-2" tone="danger" label={`Stop blocking ${site.host}`} onPress={() => removeSite(site.id)} />
+          </View>
+        ))
+      )}
+
+      <SectionLabel style={{ marginTop: spacing.md }}>{`Always allowed · ${siteCount(allowedSitesOf(sites))}`}</SectionLabel>
+      {allowed.length === 0 ? (
+        <Text variant="small" tone="muted">
+          No site is excepted yet.
+        </Text>
+      ) : (
+        allowed.map((site) => (
+          <View key={site.id} style={styles.siteRow}>
+            <Feather name="check-circle" size={16} color={colors.success} />
+            <Text variant="small" style={styles.siteHost} numberOfLines={1}>
+              {site.host}
+            </Text>
+            <IconButton icon="trash-2" tone="danger" label={`Remove ${site.host} from the allowed list`} onPress={() => removeSite(site.id)} />
+          </View>
+        ))
+      )}
+    </Card>
+  );
+}
+
+const blockedSitesOf = (list: { list: string }[]) => list.filter((s) => s.list === 'blocked').length;
+const allowedSitesOf = (list: { list: string }[]) => list.filter((s) => s.list === 'allowed').length;

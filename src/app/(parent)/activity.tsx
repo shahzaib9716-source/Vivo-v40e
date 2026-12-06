@@ -1,6 +1,5 @@
 import { router } from 'expo-router';
 import { View } from 'react-native';
-import { Feather } from '@expo/vector-icons';
 
 import { BarChart, Card, Row, Screen, SectionLabel, Text } from '@/components/ui';
 import { TODAY_INDEX, WEEKDAY_LETTERS, WEEKDAY_NAMES, sum, weekChange } from '@/components/reportData';
@@ -11,7 +10,7 @@ import { useLink } from '@/sync/link';
 
 export default function Activity() {
   const { colors } = useTheme();
-  const { activeChild, live } = useStore();
+  const { activeChild, alerts, live } = useStore();
   const link = useLink();
   const firstName = activeChild.name.split(' ')[0];
   const data = activeChild.weekly.map((v, i) => ({ label: WEEKDAY_LETTERS[i] ?? '', value: v, highlight: i === TODAY_INDEX }));
@@ -37,7 +36,7 @@ export default function Activity() {
         <DeviceReport key={link.familyId + '/' + activeChild.id} family={link.familyId} child={activeChild.id} view="summary" />
       )}
 
-      {!live && <Card onPress={() => (router.push as any)('/reports')} style={{ marginBottom: spacing.xl }}>
+      {!live && <Card style={{ marginBottom: spacing.xl }}>
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: spacing.md }}>
           <View>
             <Text variant="small" tone="muted">
@@ -57,37 +56,47 @@ export default function Activity() {
         <View accessible accessibilityRole="image" accessibilityLabel={chartSpoken}>
           <BarChart data={data} unit="min" />
         </View>
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 4, marginTop: spacing.md }}>
-          <Text variant="smallStrong" color={colors.primary}>
-            Full report
-          </Text>
-          <Feather name="chevron-right" size={16} color={colors.primary} />
-        </View>
       </Card>}
 
+      {/* The feed: the newest family alerts, with the full list one tap away. */}
+      <SectionLabel>Latest alerts</SectionLabel>
+      <Card padded={false} style={{ paddingHorizontal: spacing.lg, marginBottom: spacing.xl }}>
+        {alerts.length === 0 ? (
+          <Row
+            title="No alerts yet"
+            subtitle="Arrivals, word hits and requests land here"
+            icon="bell"
+            iconColor={colors.textMuted}
+            chevron={false}
+          />
+        ) : (
+          alerts.slice(0, 3).map((alert) => (
+            <Row
+              key={alert.id}
+              title={alert.title}
+              subtitle={alert.body}
+              icon={alert.icon}
+              iconFamily="feather"
+              iconColor={alert.color}
+              badge={alert.unread ? 'NEW' : alert.ago}
+              badgeColor={alert.unread ? colors.danger : colors.textFaint}
+            />
+          ))
+        )}
+        <Row
+          title="All notifications"
+          subtitle="Filter alerts by kind"
+          icon="bell"
+          iconColor={colors.primary}
+          onPress={() => (router.push as any)('/notifications')}
+        />
+      </Card>
+
       <SectionLabel>Reports</SectionLabel>
-      <Card padded={false} style={{ paddingHorizontal: spacing.lg, marginBottom: spacing.xl }}>
-        <Row title="Screen Time Report" subtitle="Daily and weekly breakdown" icon="bar-chart-2" iconColor={categoryColors.reports} onPress={() => (router.push as any)('/reports')} />
-        <Row title="App Usage" subtitle="Foreground usage and installed apps" icon="grid" iconColor={categoryColors.apps} onPress={() => (router.push as any)(live ? '/feature/app-usage' : '/app-limits')} />
-        <Row title="Web Activity" subtitle="Top sites and categories" icon="globe" iconColor={categoryColors.web} badge="Preview" badgeColor={colors.warning} onPress={() => (router.push as any)('/feature/web')} />
-      </Card>
-
-      <SectionLabel>Communication</SectionLabel>
-      <Card padded={false} style={{ paddingHorizontal: spacing.lg, marginBottom: spacing.xl }}>
-        <Row title="Calls" subtitle="Recent call activity" icon="phone" iconColor={categoryColors.calls} badge="Preview" badgeColor={colors.warning} onPress={() => (router.push as any)('/feature/calls')} />
-        <Row title="Messages" subtitle="Texting activity overview" icon="message-circle" iconColor={categoryColors.messages} badge="Preview" badgeColor={colors.warning} onPress={() => (router.push as any)('/feature/messages')} />
-        <Row title="Social Apps" subtitle="Foreground usage for recognized apps" icon="share-2" iconColor={categoryColors.social} badge={live ? "Limited Data" : "Preview"} badgeColor={colors.warning} onPress={() => (router.push as any)('/feature/social')} />
-      </Card>
-
-      <SectionLabel>Web & Video</SectionLabel>
-      <Card padded={false} style={{ paddingHorizontal: spacing.lg, marginBottom: spacing.xl }}>
-        <Row title="Browsing History" subtitle="Visited sites overview" icon="compass" iconColor={categoryColors.browsing} badge="Preview" badgeColor={colors.warning} onPress={() => (router.push as any)('/feature/browsing')} />
-        <Row title="Video Watch History" subtitle={live ? "Video-app usage available" : "Watched videos overview"} icon="video" iconColor={categoryColors.youtube} badge={live ? "Limited Data" : "Preview"} badgeColor={colors.warning} onPress={() => (router.push as any)('/feature/video')} />
-      </Card>
-
-      <SectionLabel>Alerts</SectionLabel>
       <Card padded={false} style={{ paddingHorizontal: spacing.lg }}>
-        <Row title="Keyword Alerts" subtitle="Get notified about flagged words" icon="alert-triangle" iconColor={categoryColors.keywords} badge="Preview" badgeColor={colors.warning} onPress={() => (router.push as any)('/feature/keywords')} />
+        <Row title="Screen time" subtitle="Daily limit and this week’s usage" icon="bar-chart-2" iconColor={categoryColors.reports} onPress={() => (router.push as any)('/screen-time')} />
+        <Row title="App usage" subtitle="Foreground time and app limits" icon="grid" iconColor={categoryColors.apps} onPress={() => (router.push as any)('/app-limits')} />
+        <Row title="Web activity" subtitle="Categories, safe search and sites" icon="globe" iconColor={categoryColors.web} onPress={() => (router.push as any)('/web-filter')} />
       </Card>
     </Screen>
   );

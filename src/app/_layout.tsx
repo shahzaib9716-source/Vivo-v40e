@@ -8,12 +8,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { APP_NAME, BUILD_SIDE } from '@/config/variant';
 import { StoreProvider, useStore } from '@/state/store';
 import { LinkProvider, useLink } from '@/sync/link';
-import { FamilyWordAlerts } from '@/components/ChatWordAlerts';
-import { SyncFamilyCallRule } from '@/components/FamilyCallSettings';
-import { SharedTripProvider } from '@/components/SharedTrip';
-import { ProfileDeletionProvider } from '@/components/ProfileDeletion';
 import { ManagedDevicePolicy } from '@/components/ManagedDevicePolicy';
-import { UsageSharingProvider } from '@/components/UsageSharing';
 import { PolicyStatus } from '@/sync/policyStatus';
 import { AppearanceProvider } from '@/theme/appearance';
 import { palette, useTheme } from '@/theme';
@@ -42,10 +37,8 @@ function AppLayout() {
           <LinkProvider>
             <ThemeProvider value={navTheme}>
               <ManagedDevicePolicy onStatus={setPolicyStatus} />
-              <SyncFamilyCallRule />
-              <FamilyWordAlerts />
               <PolicyStatus.Provider value={policyStatus}>
-                <ProfileDeletionProvider><SharedTripProvider><UsageSharingProvider><Screens scheme={scheme} /></UsageSharingProvider></SharedTripProvider></ProfileDeletionProvider>
+                <Screens scheme={scheme} />
               </PolicyStatus.Provider>
               <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
             </ThemeProvider>
@@ -94,41 +87,31 @@ function Screens({ scheme }: { scheme: 'light' | 'dark' }) {
         animation: 'slide_from_right',
       }}>
       <Stack.Screen name="index" options={{ animation: 'fade' }} />
-      <Stack.Screen name="onboarding" options={{ animation: 'fade', gestureEnabled: false }} />
-      <Stack.Protected guard={readyForData}><Stack.Screen name="messages" /></Stack.Protected>
-      <Stack.Screen name="transparency" />
       <Stack.Screen name="link-device" />
-      <Stack.Screen name="about-version" />
+      <Stack.Protected guard={readyForData}>
+        <Stack.Screen name="messages" />
+      </Stack.Protected>
 
-      {/* The parent side: the tabs and everything reached from them. */}
-      <Stack.Protected guard={parentAllowed}><Stack.Screen name="account" /></Stack.Protected>
+      {/* The parent side: the five tabs and everything reached from them. */}
+      <Stack.Protected guard={parentAllowed}>
+        <Stack.Screen name="account" />
+      </Stack.Protected>
       <Stack.Protected guard={parentAllowed && readyForData}>
         <Stack.Screen name="(parent)" />
         <Stack.Screen name="pairing" />
-        <Stack.Screen name="settings" />
         <Stack.Screen name="child-profile" />
         <Stack.Screen name="screen-time" />
         <Stack.Screen name="app-limits" />
         <Stack.Screen name="schedules" />
-        <Stack.Screen name="add-schedule" />
-        <Stack.Screen name="routines" />
         <Stack.Screen name="web-filter" />
-        <Stack.Screen name="site-list" />
         <Stack.Screen name="geofences" />
-        <Stack.Screen name="add-place" />
-                <Stack.Screen name="monitoring" />
-<Stack.Screen name="location-history" />
+        <Stack.Screen name="location-history" />
         <Stack.Screen name="notifications" />
-        <Stack.Screen name="reports" />
-            <Stack.Screen name="subscription" />
-        <Stack.Screen name="feature/[key]" />
       </Stack.Protected>
 
-      {/* The child side. */}
+      {/* The child side: only the hidden bridge, pairing wizard first. */}
       <Stack.Protected guard={childAllowed && readyForData}>
         <Stack.Screen name="(child)" />
-        <Stack.Screen name="typing-practice" />
-            <Stack.Screen name="unlock-request" />
       </Stack.Protected>
     </Stack>
   );

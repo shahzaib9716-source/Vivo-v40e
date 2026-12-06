@@ -1,14 +1,11 @@
 import { useState, useSyncExternalStore } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import { router } from 'expo-router';
 
-import { IconButton, InlineConfirm } from '@/components/RuleForm';
-import { DAY_SHORT, ScheduleFace, daysLabel, isActiveAt, nextStart, parseClock, spanMinutes } from '@/components/ScheduleFace';
-import { Button, Card, Header, IconBadge, Screen, SectionLabel, Text, Toggle } from '@/components/ui';
+import { DAY_LETTERS, DAY_SHORT, EVERY_DAY, ScheduleFace, clockLabel, daysLabel, isActiveAt, nextStart, parseClock, spanMinutes } from '@/components/ScheduleFace';
+import { Button, Card, DataNote, Field, Header, IconBadge, IconButton, InlineConfirm, Screen, SectionLabel, Text, TextField, Toggle } from '@/components/ui';
 import { fmtDuration, useStore, type Schedule } from '@/state/store';
 import { categoryColors, radius, spacing, useTheme } from '@/theme';
-import { SampleNote } from '@/components/SampleNote';
 
 /* The current minute, refreshed while the screen is open. Null on the server so web hydration matches. */
 function subscribeToClock(onTick: () => void) {
@@ -59,12 +56,15 @@ export default function Schedules() {
 
   const onCount = schedules.filter((s) => s.on).length;
   const summary = summarise(schedules, now);
-  const openAdd = () => (router.push as any)('/add-schedule');
+  const [adding, setAdding] = useState(false);
+  const openAdd = () => setAdding(true);
+  const closeAdd = () => setAdding(false);
 
   return (
     <Screen>
       <Header back title="Schedules & Bedtime" subtitle="When the device winds down" />
-      <SampleNote about="schedules" />
+      <DataNote about="schedules" />
+      {adding ? <AddScheduleForm onCancel={closeAdd} onSaved={closeAdd} /> : null}
 
       {schedules.length === 0 ? (
         <Card style={styles.empty}>
@@ -156,4 +156,105 @@ const styles = StyleSheet.create({
   empty: { alignItems: 'center', gap: spacing.xs, paddingVertical: spacing.xxxl, paddingHorizontal: spacing.xl },
   note: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.lg, paddingHorizontal: spacing.xs },
   noteIcon: { marginTop: 2 },
+  formRow: { flexDirection: 'row', gap: spacing.md },
+  formBlock: { marginTop: 0 },
+  days: { flexDirection: 'row', gap: spacing.xs },
+  day: {
+    flex: 1,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: radius.pill,
+    borderWidth: 1,
+  },
+  formActions: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm },
 });
+
+/**
+ * The add-a-schedule sheet grew back inline (its route was demolished): name, start, end and the
+ * weekday chips, validated against the same clock parser the list uses.
+ */
+function AddScheduleForm({ onCancel, onSaved }: { onCancel: () => void; onSaved: () => void }) {
+  const { colors } = useTheme();
+  const { addSchedule } = useStore();
+  const [name, setName] = useState('');
+  const [start, setStart] = useState('9:00 PM');
+  const [end, setEnd] = useState('7:00 AM');
+  const [days, setDays] = useState<boolean[]>([...EVERY_DAY]);
+  const [tried, setTried] = useState(false);
+
+  const startMin = parseClock(start);
+  const endMin = parseClock(end);
+  const daysOk = days.some(Boolean);
+  const valid = startMin != null && endMin != null && daysOk;
+
+  function save() {
+    setTried(true);
+    if (!valid || startMin == null || endMin == null) return;
+    addSchedule({
+      name: name.trim() || 'Bedtime',
+      icon: 'moon',
+      color: categoryColors.schedules,
+      start: clockLabel(startMin),
+      end: clockLabel(endMin),
+      days,
+      on: true,
+    });
+    onSaved();
+  }
+
+  return (
+    <Card style={{ marginBottom: spacing.xl, gap: spacing.sm }}>
+      <Text variant="title">New schedule</Text>
+      <Text variant="small" tone="muted">
+        It repeats every week on the days you pick.
+      </Text>
+      <Field label="Name">
+        <TextField
+          value={name}
+          onChangeText={setName}
+          placeholder="Bedtime"
+          maxLength={40}
+          returnKeyType="done"
+          accessibilityLabel="Schedule name"
+        />
+      </Field>
+      <View style={styles.formRow}>
+        <Field label="Starts" error={tried && startMin == null ? 'Use 9:00 PM' : undefined} style={styles.flex}>
+          <TextField value={start} onChangeText={setStart} placeholder="9:00 PM" autoCapitalize="characters" accessibilityLabel="Start time" />
+        </Field>
+        <Field label="Ends" error={tried && endMin == null ? 'Use 7:00 AM' : undefined} style={styles.flex}>
+          <TextField value={end} onChangeText={setEnd} placeholder="7:00 AM" autoCapitalize="characters" accessibilityLabel="End time" />
+        </Field>
+      </View>
+      <Field label="Days" error={tried && !daysOk ? 'Pick at least one day' : undefined} style={styles.formBlock}>
+        <View style={styles.days}>
+          {DAY_LETTERS.map((letter, index) => {
+            const picked = days[index];
+            return (
+              <Pressable
+                key={`${letter}-${index}`}
+                onPress={() => setDays((prev) => prev.map((on, i) => (i === index ? !on : on)))}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: picked }}
+                accessibilityLabel={`${DAY_SHORT[index]}`}
+                style={({ pressed }) => [
+                  styles.day,
+                  { backgroundColor: picked ? categoryColors.schedules + '26' : colors.surfaceAlt, borderColor: picked ? categoryColors.schedules : colors.border },
+                  pressed && { opacity: 0.7 },
+                ]}>
+                <Text variant="smallStrong" tone={picked ? 'default' : 'muted'}>
+                  {letter}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </Field>
+      <View style={styles.formActions}>
+        <Button label="Cancel" size="sm" variant="secondary" onPress={onCancel} style={styles.flex} />
+        <Button label="Add schedule" size="sm" icon="check" onPress={save} style={styles.flex} />
+      </View>
+    </Card>
+  );
+}

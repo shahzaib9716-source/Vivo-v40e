@@ -14,7 +14,7 @@ import { radius, shadow, spacing, useTheme } from '@/theme';
 
 export default function Welcome() {
   const { colors, mode } = useTheme();
-  const { role, setRole, hasOnboarded, ready, live, linkedRoleAtStart } = useStore();
+  const { role, setRole, ready, live, linkedRoleAtStart } = useStore();
   const link = useLink();
 
   // Which side to open. A device that is in a family has the role the server gave it; otherwise it
@@ -42,11 +42,6 @@ export default function Welcome() {
     const saved = link.status === 'connecting' ? linkedRoleAtStart : null;
     if (live && (link.role ?? saved) === BUILD_SIDE) return <Redirect href={SIDE_HOME[BUILD_SIDE] as any} />;
     return <Redirect href={BUILD_SIDE === 'parent' ? '/account' : '/link-device'} />;
-  }
-
-  // First run: show the introduction before the role chooser.
-  if (!hasOnboarded) {
-    return <Redirect href={'/onboarding' as any} />;
   }
 
   if (side && !chosen) {
