@@ -9,7 +9,7 @@ export const APP_NAME = BUILD_SIDE === 'parent' ? 'Haven Parent' : BUILD_SIDE ==
 /** First screen of each side. */
 export const SIDE_HOME: Record<AppSide, string> = {
   parent: '/(parent)/dashboard',
-  child: '/(child)/home',
+  child: '/(child)/bridge',
 };
 
 /**

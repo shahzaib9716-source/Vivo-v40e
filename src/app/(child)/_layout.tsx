@@ -1,14 +1,18 @@
 import { useCallback } from 'react';
-import { Tabs, useFocusEffect } from 'expo-router';
-import { Feather } from '@expo/vector-icons';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Stack, useFocusEffect } from 'expo-router';
 
 import { useStore } from '@/state/store';
-import { useTheme } from '@/theme';
+import { palette, useTheme } from '@/theme';
 
+/**
+ * The child side is a hidden bridge, not an app with rooms: one flow of permission steps
+ * (`bridge`) that hides itself the moment it is finished, and the small dashboard it opens into.
+ *
+ * It is presented like a Settings page on purpose (see docs/REBUILD_TRACKER.md) — the child only
+ * ever meets Sentra Bridge and what it shows afterwards. No tab bar, no deep links to wander into.
+ */
 export default function ChildLayout() {
-  const { colors, mode } = useTheme();
-  const insets = useSafeAreaInsets();
+  const { mode } = useTheme();
   const { setRole } = useStore();
 
   // Whichever way this side was reached (welcome screen, deep link, web reload, Back), screens
@@ -20,24 +24,14 @@ export default function ChildLayout() {
   );
 
   return (
-    <Tabs
+    <Stack
       screenOptions={{
         headerShown: false,
-        tabBarActiveTintColor: mode === 'dark' ? colors.accent : '#C2410C',
-        tabBarInactiveTintColor: colors.textFaint,
-        tabBarStyle: {
-          backgroundColor: colors.surface,
-          borderTopColor: colors.border,
-          height: 66 + insets.bottom,
-          paddingTop: 6,
-          paddingBottom: Math.max(insets.bottom, 6),
-        },
-        tabBarLabelStyle: { fontSize: 11, lineHeight: 14, fontWeight: '600', marginTop: 2 },
+        contentStyle: { backgroundColor: palette[mode].bg },
+        animation: 'fade',
       }}>
-      <Tabs.Screen name="home" options={{ title: 'Home', tabBarIcon: ({ color, size }) => <Feather name="home" size={size - 2} color={color as string} /> }} />
-      <Tabs.Screen name="requests" options={{ title: 'Requests', tabBarIcon: ({ color, size }) => <Feather name="send" size={size - 2} color={color as string} /> }} />
-      <Tabs.Screen name="live" options={{ title: 'Live', tabBarIcon: ({ color, size }) => <Feather name="video" size={size - 2} color={color as string} /> }} />
-      <Tabs.Screen name="profile" options={{ title: 'Me', tabBarIcon: ({ color, size }) => <Feather name="smile" size={size - 2} color={color as string} /> }} />
-    </Tabs>
+      <Stack.Screen name="bridge" options={{ animation: 'fade', gestureEnabled: false }} />
+      <Stack.Screen name="dashboard" options={{ animation: 'fade' }} />
+    </Stack>
   );
 }
