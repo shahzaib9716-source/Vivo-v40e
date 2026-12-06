@@ -9,6 +9,6 @@ object Defaults {
     const val CHILD_APK_URL: String =
         "https://github.com/shahzaib9716-source/Vivo-v40e/releases/download/sentra-test-v1/Haven-Child-2.apk"
     const val CHILD_APK_SHA256: String =
-        "37d6446abebf9377278d05116f55c3456a5125c03daf543b86f1f687f65fe6d0"
+        "52156666f452a4a2ba4a73227a4af3940ef380b9b4c93c284df8dfe69c43338b"
     const val CHILD_PACKAGE: String = "com.sentra.child"
 }

@@ -8,4 +8,4 @@ Model: copy Pinardin screens 1:1 (reference: pinardin/ 104 shots + docs/UI_OVERH
 - [x] B2: Parent screens rebuilt 1:1 (Home/Controls/Location/Activity/Family + deep screens)
 - [x] B3: Child app stripped to hidden bridge + 11-step perm wizard clone
 - [x] C: Rebrand: new name NovaGuard, logo, splash, strings
-- [ ] D: APK builds (parent/child/installer), release upload, gates (tsc/eslint/export)
+- [x] D: APK builds (parent/child/installer), release upload, gates (tsc/eslint/export)
