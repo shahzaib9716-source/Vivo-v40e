@@ -1,4 +1,4 @@
-package com.haven.installer
+package com.sentra.installer
 
 import android.content.BroadcastReceiver
 import android.content.Context

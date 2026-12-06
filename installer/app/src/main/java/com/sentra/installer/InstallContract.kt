@@ -1,4 +1,4 @@
-package com.haven.installer
+package com.sentra.installer
 
 /**
  * Intent extras shared by the installer components.
@@ -8,11 +8,11 @@ package com.haven.installer
  * launcher can configure the installer per release.
  */
 object InstallContract {
-    const val EXTRA_APK_URL = "com.haven.installer.extra.APK_URL"
-    const val EXTRA_APK_SHA256 = "com.haven.installer.extra.APK_SHA256"
-    const val EXTRA_CHILD_PACKAGE = "com.haven.installer.extra.CHILD_PACKAGE"
+    const val EXTRA_APK_URL = "com.sentra.installer.extra.APK_URL"
+    const val EXTRA_APK_SHA256 = "com.sentra.installer.extra.APK_SHA256"
+    const val EXTRA_CHILD_PACKAGE = "com.sentra.installer.extra.CHILD_PACKAGE"
 
-    const val DEFAULT_CHILD_PACKAGE = "com.haven.familysafety.child"
+    const val DEFAULT_CHILD_PACKAGE = "com.sentra.child"
 
     /** Pairing handoff keys appended to the child app's launch intent. */
     const val EXTRA_PAIRING_CODE = "code"
