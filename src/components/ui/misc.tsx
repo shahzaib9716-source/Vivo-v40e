@@ -129,6 +129,8 @@ type StatusTone = 'live' | 'preview' | 'limited' | 'primary';
 export function StatusBadge({ label, tone = 'preview', dot }: { label: string; tone?: StatusTone; dot?: boolean }) {
   const { colors } = useTheme();
   const tint = tone === 'live' ? colors.success : tone === 'limited' ? colors.info : tone === 'primary' ? colors.primary : colors.warning;
+  // Dark backgrounds swallow mid-tone labels: lift limited/info labels to a brighter variant.
+  const labelColor = tone === 'limited' ? '#66B2FF' : tone === 'preview' ? '#FBBF24' : tint;
   // Live states glow: the dot uses the strict "success glow" token, the label keeps its readable one.
   const dotColor = tone === 'live' ? colors.liveGlow : tint;
   return (

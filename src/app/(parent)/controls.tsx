@@ -27,7 +27,7 @@ export default function Controls() {
         <View style={{ flex: 1 }}>
           <Text variant="title">{activeChild.name}</Text>
           <Text variant="small" tone="muted">
-            {activeChild.deviceName} · Age {activeChild.age}
+            {(activeChild.deviceName || '').length > 14 ? activeChild.deviceName.slice(0,12) + '…' : activeChild.deviceName} · Age {activeChild.age}
           </Text>
         </View>
         <StatusBadge label="Child" tone="primary" />

@@ -78,6 +78,7 @@ export default function Activity() {
               icon={alert.icon}
               iconFamily="feather"
               iconColor={alert.color}
+              iconSolid={alert.kind === 'sos'}
               badge={alert.unread ? 'NEW' : alert.ago}
               badgeColor={alert.unread ? colors.danger : colors.textFaint}
             />

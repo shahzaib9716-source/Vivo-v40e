@@ -13,6 +13,7 @@ interface Props {
   icon?: string;
   iconFamily?: 'feather' | 'ion' | 'mci';
   iconColor?: string;
+  iconSolid?: boolean;
   onPress?: () => void;
   right?: ReactNode;
   chevron?: boolean;
@@ -34,6 +35,7 @@ export function Row({
   icon,
   iconFamily = 'feather',
   iconColor,
+  iconSolid,
   onPress,
   right,
   chevron = true,
@@ -50,7 +52,7 @@ export function Row({
 
   const content = (
     <View style={styles.row}>
-      {icon && <IconChip name={icon} family={iconFamily} color={danger ? colors.danger : tint} size={40} />}
+      {icon && <IconChip name={icon} family={iconFamily} color={danger ? colors.danger : tint} size={40} soft={!iconSolid} />}
       <View style={styles.text}>
         <Text variant="title" tone={danger ? 'danger' : 'default'} numberOfLines={1}>
           {title}
