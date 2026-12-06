@@ -54,7 +54,7 @@ function ringDiameter(meters: number) {
 }
 
 /**
- * The stylised MockMap in a fixed-height frame, with Haven's place overlays:
+ * The stylised MockMap in a fixed-height frame, with Sentra's place overlays:
  * an alert-zone ring, a place icon on the pin and markers for saved places.
  * The artwork is scaled to the frame's width and cropped, so it fills the frame at any size.
  */

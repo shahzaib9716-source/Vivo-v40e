@@ -1320,7 +1320,7 @@ export class LinkController {
             this.lookup = 'idle';
             throw new LinkError(
               'permission',
-              'This account is not allowed to create a family. Only the email addresses listed for this Haven project can; everyone else joins with a pairing code.',
+              'This account is not allowed to create a family. Only the email addresses listed for this Sentra project can; everyone else joins with a pairing code.',
             );
           }
         }

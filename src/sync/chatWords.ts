@@ -38,7 +38,7 @@ export async function scanChatPage(db: Firestore, family: string, child: string,
       const found = matchingTerms(msg.get('text'), patterns);
       if (!found.length) continue;
       tx.set(doc(collection(db, 'families', family, 'alerts')), {
-        kind: 'word', childId: child, icon: 'bell', color: '#C2410C', title: 'Word alert in Haven chat',
+        kind: 'word', childId: child, icon: 'bell', color: '#C2410C', title: 'Word alert in Sentra chat',
         body: ('Matched ' + found.join(', ')).slice(0, 240), unread: true, at: serverTimestamp(), by: uid,
       });
     }

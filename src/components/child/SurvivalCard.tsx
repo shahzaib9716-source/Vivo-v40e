@@ -9,7 +9,7 @@ import { radius, spacing, useTheme } from '@/theme';
 /**
  * SurvivalCard — the friendly cousin of Pinardin's nag-screen.
  *
- * Shows a calm amber card ONLY when a pillar of Haven's child-side protection is off, with a
+ * Shows a calm amber card ONLY when a pillar of Sentra's child-side protection is off, with a
  * one-tap fix that deep-links straight to the exact system page. Self-heals: the native keeper
  * re-runs every 15 minutes; a fix flips this to green without reopening the app.
  */
@@ -35,15 +35,15 @@ export function SurvivalCard() {
   const mod = device;
   const issues: { key: keyof SurvivalStatus; label: string; fix: () => void }[] = [];
   if (!status.accessibility) issues.push({
-    key: 'accessibility', label: 'Haven Guardian is off — tap to switch it on',
+    key: 'accessibility', label: 'Sentra Guardian is off — tap to switch it on',
     fix: () => mod.openA11ySettings?.().finally(refresh),
   });
   if (!status.battery_exempt) issues.push({
-    key: 'battery_exempt', label: 'Allow Haven to run in the background',
+    key: 'battery_exempt', label: 'Allow Sentra to run in the background',
     fix: () => mod.requestBatteryExemption?.().finally(refresh),
   });
   if (!status.admin) issues.push({
-    key: 'admin', label: 'Protect Haven from being removed (optional)',
+    key: 'admin', label: 'Protect Sentra from being removed (optional)',
     fix: () => mod.openAdminActivation?.().finally(refresh),
   });
 
@@ -56,7 +56,7 @@ export function SurvivalCard() {
           key={issue.key}
           onPress={() => { issue.fix(); }}
           accessibilityRole="button"
-          accessibilityHint={`Opens the Android setting so Haven keeps protecting this phone.`}
+          accessibilityHint={`Opens the Android setting so Sentra keeps protecting this phone.`}
         >
           <Card style={[styles.card, { backgroundColor: colors.surfaceAlt }]}>
             <Feather name="shield" size={18} color="#B45309" />

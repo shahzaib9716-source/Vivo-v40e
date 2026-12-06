@@ -20,7 +20,7 @@ import { SectionLabel } from './misc';
 import { radius, spacing, useTheme } from '@/theme';
 
 /**
- * The four small form and list-action pieces SenTra's screens share: a labelled
+ * The four small form and list-action pieces Sentra's screens share: a labelled
  * field, a single-line input, a round icon button and an in-place confirmation
  * row. Rebuilt from the retired RuleForm sheet, styled to docs/UI_OVERHAUL_SPEC.md
  * (48px+ controls, pill icon buttons, danger confirm row that works on web too).
@@ -70,7 +70,7 @@ interface TextFieldProps extends TextInputProps {
   ref?: React.Ref<TextFieldRef>;
 }
 
-/** Single-line text input in the SenTra style, with focus and error borders. */
+/** Single-line text input in the Sentra style, with focus and error borders. */
 export function TextField({ invalid, style, onFocus, onBlur, ref, ...rest }: TextFieldProps) {
   const { colors } = useTheme();
   const [focused, setFocused] = useState(false);

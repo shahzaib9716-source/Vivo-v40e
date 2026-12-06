@@ -188,7 +188,7 @@ export default function Dashboard() {
 
           {/* Hero card */}
           <View style={{ paddingHorizontal: spacing.xl }}>
-            {/* Haven delta gradient: violet into indigo; bedtime falls back to the slate panel pair. */}
+            {/* Sentra delta gradient: violet into indigo; bedtime falls back to the slate panel pair. */}
             <LinearGradient colors={activeChild.bedtime ? ['#2C3A55', '#16233A'] : ['#6155E0', '#4F46E5']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.hero}>
               <View style={styles.heroTop}>
                 <View style={{ flex: 1 }}>

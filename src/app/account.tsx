@@ -91,7 +91,7 @@ export default function AccountScreen() {
     }
     setNote(null);
     act.run('forgot', () => link.resetPassword(cleanEmail), () =>
-      setNote({ title: 'Check your email', detail: `If ${cleanEmail} has a Haven account, a link to choose a new password is on its way.` }),
+      setNote({ title: 'Check your email', detail: `If ${cleanEmail} has a Sentra account, a link to choose a new password is on its way.` }),
     );
   };
 
@@ -99,7 +99,7 @@ export default function AccountScreen() {
     setNote(null);
     act.run('check', () =>
       link.refreshAccount().then((next) => {
-        if (!next?.emailVerified) setNote({ title: 'Not confirmed yet', detail: 'Open the link in the email from Haven, then tap “I’ve confirmed it” again. It can take a minute to arrive; look in the spam folder too.' });
+        if (!next?.emailVerified) setNote({ title: 'Not confirmed yet', detail: 'Open the link in the email from Sentra, then tap “I’ve confirmed it” again. It can take a minute to arrive; look in the spam folder too.' });
       }),
     );
   };
@@ -144,7 +144,7 @@ export default function AccountScreen() {
         {stage === 'unconfigured' ? (
           <>
             <LinkStatusCard link={link} />
-            <InlineNote tone="neutral" title="What this means" detail="This copy of Haven was built without a server, so there are no accounts. It shows sample data only." />
+            <InlineNote tone="neutral" title="What this means" detail="This copy of Sentra was built without a server, so there are no accounts. It shows sample data only." />
           </>
         ) : stage === 'starting' ? (
           <Card style={styles.center}>
@@ -153,7 +153,7 @@ export default function AccountScreen() {
               {link.status === 'offline' ? 'No connection' : 'One moment…'}
             </Text>
             <Text variant="small" tone="muted" center>
-              {link.status === 'offline' ? 'Haven needs the internet to sign in. Check the connection; this screen updates by itself.' : 'Checking whether someone is signed in on this device.'}
+              {link.status === 'offline' ? 'Sentra needs the internet to sign in. Check the connection; this screen updates by itself.' : 'Checking whether someone is signed in on this device.'}
             </Text>
           </Card>
         ) : stage === 'child' ? (
@@ -267,7 +267,7 @@ export default function AccountScreen() {
               <Button label="Create family" icon="home" loading={act.busy === 'create'} disabled={!familyOk || (act.busy !== null && act.busy !== 'create')} onPress={createFamily} full />
             </Card>
             {problem}
-            <LinkFootnote>More children can be added later, when you link their phones. Only the account that owns this family’s Haven setup can create it; a second parent joins with a code instead.</LinkFootnote>
+            <LinkFootnote>More children can be added later, when you link their phones. Only the account that owns this family’s Sentra setup can create it; a second parent joins with a code instead.</LinkFootnote>
             <SectionLabel style={styles.sectionGap}>Already have a family?</SectionLabel>
             <Card padded={false} style={styles.group}>
               <Row title="Join with a parent’s code" subtitle="The other parent makes it under “Devices & Pairing”" icon="key" iconColor={colors.info} onPress={() => (router.push as any)('/link-device')} />
@@ -286,7 +286,7 @@ export default function AccountScreen() {
         ) : (
           <>
             {justCreated ? (
-              <InlineNote tone="success" icon="check-circle" title="Your family is ready" detail="Next, link your child’s phone: create a code here and enter it in Haven on their phone." style={styles.gapBottom} />
+              <InlineNote tone="success" icon="check-circle" title="Your family is ready" detail="Next, link your child’s phone: create a code here and enter it in Sentra on their phone." style={styles.gapBottom} />
             ) : null}
             <Card style={styles.accountCard}>
               <IconBadge name="user" color={colors.primary} size={48} />

@@ -4,7 +4,7 @@ export type AppSide = 'parent' | 'child';
 
 const side = Constants.expoConfig?.extra?.androidSide;
 export const BUILD_SIDE: AppSide | null = side === 'parent' || side === 'child' ? side : null;
-export const APP_NAME = BUILD_SIDE === 'parent' ? 'Haven Parent' : BUILD_SIDE === 'child' ? 'Haven Child' : 'Haven';
+export const APP_NAME = BUILD_SIDE === 'parent' ? 'Sentra Parent' : BUILD_SIDE === 'child' ? 'Sentra Child' : 'Sentra';
 
 /** First screen of each side. */
 export const SIDE_HOME: Record<AppSide, string> = {

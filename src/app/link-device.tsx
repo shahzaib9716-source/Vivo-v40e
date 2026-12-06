@@ -75,7 +75,7 @@ export default function LinkDevice() {
         {link.pendingJoin && !joined ? null : <LinkStatusCard link={link} />}
 
         {!link.configured ? (
-          <InlineNote tone="neutral" title="What this means" detail="This copy of Haven was built without a server, so phones cannot be linked. It shows sample data only." />
+          <InlineNote tone="neutral" title="What this means" detail="This copy of Sentra was built without a server, so phones cannot be linked. It shows sample data only." />
         ) : joined ? (
           <>
             {justLinked ? (
@@ -169,7 +169,7 @@ export default function LinkDevice() {
 
             <SectionLabel>Where to find the code</SectionLabel>
             <Card padded={false} style={styles.group}>
-              <Step n={1} text="On the parent's phone, open Haven" />
+              <Step n={1} text="On the parent's phone, open Sentra" />
               <Step n={2} text="Family tab, then “Devices & Pairing”" />
               <Step n={3} text={joinAs === 'child' ? 'Tap “A child’s phone” and read the code out' : 'Tap “Another parent” and read the code out'} last />
             </Card>

@@ -2,9 +2,9 @@ import { requireOptionalNativeModule } from 'expo';
 import { Platform } from 'react-native';
 
 /**
- * What Haven can do on this phone, by platform.
+ * What Sentra can do on this phone, by platform.
  *
- * Haven is one codebase for Android and iOS. Everything that travels between the phones (rules,
+ * Sentra is one codebase for Android and iOS. Everything that travels between the phones (rules,
  * requests, check-ins and chat) is the same on both. What differs is what each operating
  * system lets an app do to the phone itself, and that is described here in one place, so screens ask
  * this module instead of testing `Platform.OS` themselves.
@@ -35,7 +35,7 @@ const NOTES: Record<DeviceFeature, Record<'ios' | 'android' | 'web', { platform:
   },
   blocking: {
     android: { platform: 'possible', note: 'App suspension requires device-owner enrollment. Saved rules apply to selected eligible packages.' },
-    ios: { platform: 'restricted', note: 'On iPhone, only Apple’s Screen Time can limit or block apps. Haven shows the agreed rules; set the same limits in iOS Settings, Screen Time, to enforce them.' },
+    ios: { platform: 'restricted', note: 'On iPhone, only Apple’s Screen Time can limit or block apps. Sentra shows the agreed rules; set the same limits in iOS Settings, Screen Time, to enforce them.' },
     web: { platform: 'restricted', note: 'A browser cannot limit other apps.' },
   },
   location: {
@@ -44,8 +44,8 @@ const NOTES: Record<DeviceFeature, Record<'ios' | 'android' | 'web', { platform:
     web: { platform: 'possible', note: 'This version does not ask for location.' },
   },
   notifications: {
-    android: { platform: 'possible', note: 'Alerts appear while Haven is open. Notifications to a closed app need a push service set up for the app, which this version does not have.' },
-    ios: { platform: 'possible', note: 'Alerts appear while Haven is open. Notifications to a closed app need Apple’s push service set up for the app, which this version does not have.' },
+    android: { platform: 'possible', note: 'Alerts appear while Sentra is open. Notifications to a closed app need a push service set up for the app, which this version does not have.' },
+    ios: { platform: 'possible', note: 'Alerts appear while Sentra is open. Notifications to a closed app need Apple’s push service set up for the app, which this version does not have.' },
     web: { platform: 'restricted', note: 'Alerts appear while the page is open.' },
   },
 };
@@ -72,6 +72,6 @@ export const SYNCED_FEATURES: readonly { icon: string; title: string; detail: st
   { icon: 'sliders', title: 'Rules and limits', detail: 'What a parent sets appears on the child’s phone' },
   { icon: 'send', title: 'Requests', detail: 'More time, unlocking an app; answered by a parent' },
   { icon: 'check-circle', title: 'Check-ins', detail: 'One tap from the child, with the time' },
-  { icon: 'message-circle', title: 'Messages', detail: 'Chat between parent and child inside Haven' },
+  { icon: 'message-circle', title: 'Messages', detail: 'Chat between parent and child inside Sentra' },
 ];
 

@@ -70,7 +70,7 @@ export function linkSummary(link: LinkState): { title: string; detail: string; t
     },
     offline:
       link.role === null
-        ? { title: "Can't reach the server", detail: 'Haven needs a connection to finish setting up. This updates by itself when it is back.', tone: 'warn' }
+        ? { title: "Can't reach the server", detail: 'Sentra needs a connection to finish setting up. This updates by itself when it is back.', tone: 'warn' }
         : { title: 'Linked, but offline', detail: link.error ?? 'Changes are kept and sent when the connection is back.', tone: 'warn' },
     error: { title: 'There is a problem with the link', detail: link.error ?? 'Try again in a moment.', tone: 'warn' },
   };

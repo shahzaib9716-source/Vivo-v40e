@@ -1,12 +1,12 @@
-# Haven
+# Sentra
 
-A family-safety app for a parent and a child, built with React Native and Expo (SDK 58, Expo Router, TypeScript). **One app, one codebase, two platforms (Android and iOS), two roles.** The repository is named `Vivo-v40e`; the app is called Haven.
+A family-safety app for a parent and a child, built with React Native and Expo (SDK 58, Expo Router, TypeScript). **One app, one codebase, two platforms (Android and iOS), two roles.** The repository is named `Vivo-v40e`; the app is called Sentra.
 
-Haven is transparent by design: the child can always open a screen that lists exactly what is shared with the family and what is not, and nothing in the app runs in secret.
+Sentra is transparent by design: the child can always open a screen that lists exactly what is shared with the family and what is not, and nothing in the app runs in secret.
 
 <p>
-  <img src="docs/screenshots/sheet-parent.png" alt="Haven, parent side" width="100%">
-  <img src="docs/screenshots/sheet-child.png" alt="Haven, child side" width="100%">
+  <img src="docs/screenshots/sheet-parent.png" alt="Sentra, parent side" width="100%">
+  <img src="docs/screenshots/sheet-child.png" alt="Sentra, child side" width="100%">
 </p>
 
 ## How it works
@@ -34,8 +34,8 @@ Rules and limits set by the parent, requests for more time or to unlock an app a
 Said plainly, because it matters for a safety app:
 
 - It does **not read a phone's location**, **measure screen time or app use**, or **lock the phone or block apps**. Limits and blocked apps are agreements that both phones show. Usage numbers, maps and battery levels on the parent's screens are examples and are marked as such in a linked family.
-- It does **not send notifications to a closed app**. An SOS, a request or a message appears on the other phone when Haven is open there.
-- **Haven is not an emergency service.** Its SOS reaches a parent only while Haven is open on the parent's phone and both phones have a connection. In danger, call the emergency number.
+- It does **not send notifications to a closed app**. An SOS, a request or a message appears on the other phone when Sentra is open there.
+- **Sentra is not an emergency service.** Its SOS reaches a parent only while Sentra is open on the parent's phone and both phones have a connection. In danger, call the emergency number.
 - Calls, messages in other apps, social apps, browsing and video history, and keyword alerts are labelled preview screens with made-up rows. Nothing reads them from a device, on purpose.
 - Schedules, saved places and the blocked/allowed site lists are saved and shared between parents, but are not shown on the child's phone yet. The web filter categories, routines, app-install and purchase approvals are example screens.
 - Extra time has no "today only" form: approving "30 more minutes" or tapping "+30 min" raises the daily limit until a parent lowers it again.

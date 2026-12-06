@@ -30,7 +30,7 @@ const TEXT: Record<Topic, { title: string; detail: string }> = {
   rules: {
     title: 'Rules are agreements',
     detail:
-      'The daily limit, app rules and a screen-time break sync to your child’s SenTra app. Eligible apps can be suspended on device-owner Android phones.',
+      'The daily limit, app rules and a screen-time break sync to your child’s Sentra app. Eligible apps can be suspended on device-owner Android phones.',
   },
   schedules: {
     title: 'Family schedules',

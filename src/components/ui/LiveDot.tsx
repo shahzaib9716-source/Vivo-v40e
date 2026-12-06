@@ -7,7 +7,7 @@ import { useTheme } from '@/theme';
 interface Props {
   /** Diameter of the core dot. */
   size?: number;
-  /** Defaults to the Haven "success glow" token. */
+  /** Defaults to the Sentra "success glow" token. */
   color?: string;
   /** Draws the expanding halo. Off for dense rows where several dots share a screen. */
   halo?: boolean;

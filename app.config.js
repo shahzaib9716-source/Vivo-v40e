@@ -164,12 +164,12 @@ function forAndroidSide(config, side) {
   const images = './assets/images/child';
   return {
     ...config,
-    name: child ? 'Haven Child' : 'Haven Parent',
-    scheme: 'haven-' + side,
+    name: child ? 'Sentra Child' : 'Sentra',
+    scheme: 'sentra-' + side,
     icon: child ? images + '/icon.png' : config.icon,
     android: {
       ...config.android,
-      package: child ? config.android.package + '.child' : config.android.package,
+      package: child ? 'com.sentra.child' : 'com.sentra',
       adaptiveIcon: child ? {
         ...config.android.adaptiveIcon,
         foregroundImage: images + '/android-icon-foreground.png',

@@ -70,7 +70,7 @@ export default function Welcome() {
             </Entrance>
             <Entrance delay={60} style={{ marginTop: spacing.lg }}>
               <Text variant="display" color="#FFFFFF">
-                Haven
+                Sentra
               </Text>
             </Entrance>
             <Entrance delay={110} style={{ marginTop: 6 }}>
@@ -105,7 +105,7 @@ export default function Welcome() {
           <Entrance delay={250}>
             <RoleCard
               title="This is my child's device"
-              subtitle="Set up Haven on your child's phone or tablet."
+              subtitle="Set up Sentra on your child's phone or tablet."
               icon="smartphone"
               color={colors.accent}
               onPress={() => go('child')}
@@ -116,7 +116,7 @@ export default function Welcome() {
             <View style={styles.footer}>
               <Feather name="lock" size={13} color={colors.textFaint} />
               <Text variant="tiny" tone="faint" style={{ flex: 1 }}>
-                Haven is built around transparency — children can always see what’s shared and limited.
+                Sentra is built around transparency — children can always see what’s shared and limited.
               </Text>
             </View>
           </Entrance>

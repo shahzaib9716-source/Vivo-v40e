@@ -79,7 +79,7 @@ export interface MonitorDrain {
   wordRules: number;
 }
 
-/** Pillars that keep Haven working when the child device (Vivo/XOS…) fights back. */
+/** Pillars that keep Sentra working when the child device (Vivo/XOS…) fights back. */
 export interface SurvivalStatus {
   /** Accessibility service bound and enabled. */
   accessibility: boolean;
@@ -92,11 +92,11 @@ export interface SurvivalStatus {
 export const device = requireOptionalNativeModule<DeviceModule>('HavenDevice');
 
 export async function requestFix() {
-  if (!device) throw Error('Install the Android version of Haven.');
+  if (!device) throw Error('Install the Android version of Sentra.');
   const { ACCESS_FINE_LOCATION: fine, ACCESS_COARSE_LOCATION: coarse } = Permissions.PERMISSIONS;
   const result = await Permissions.requestMultiple([coarse, fine]);
   if (result[fine] !== 'granted' && result[coarse] !== 'granted') {
-    throw Error('Allow location while using Haven in Android Settings to share a check-in.');
+    throw Error('Allow location while using Sentra in Android Settings to share a check-in.');
   }
   return device.currentFix();
 }

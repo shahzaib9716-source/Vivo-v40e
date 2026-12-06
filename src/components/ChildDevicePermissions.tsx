@@ -37,7 +37,7 @@ export function ChildDevicePermissions() {
   return <>
     <SectionLabel>Child device permissions</SectionLabel>
     <Card>
-      {!device?.permissionStatus ? <Text>Install an updated Haven Android build to check device permissions here.</Text> : (
+      {!device?.permissionStatus ? <Text>Install an updated Sentra Android build to check device permissions here.</Text> : (
         <View style={{ gap: 10 }}>
           <Text accessibilityLiveRegion="polite">{status ? 'Last checked ' + new Date(status.checkedAt).toLocaleString() : 'Waiting for Android permission status'}</Text>
           <Text>Usage Access · {label(values?.usage, 'Granted', 'Required for usage reports')}</Text>
@@ -45,10 +45,10 @@ export function ChildDevicePermissions() {
           <Text>Foreground location · {label(values?.location, 'Granted', 'Required for GPS sharing')}</Text>
           <Text>Trip sharing · A trip you start can continue for 30 minutes with a visible Android notification.</Text>
           <Text>Notifications · {label(values?.notifications, 'Allowed', 'Disabled')}</Text>
-          <Button title="Open Haven app settings" onPress={() => open(Linking.openSettings)} />
+          <Button title="Open Sentra app settings" onPress={() => open(Linking.openSettings)} />
           {device.requestScreeningRole && values && <>
             <Text>Local call setting · {values.screeningRole && values.screeningEnabled ? 'Blocking incoming numbers outside contacts' : 'Off'}</Text>
-            <Text>Android sends eligible incoming numbers outside your contacts to Haven. Calls with hidden caller ID follow your dialer settings.</Text>
+            <Text>Android sends eligible incoming numbers outside your contacts to Sentra. Calls with hidden caller ID follow your dialer settings.</Text>
             {values.screeningRole ? <Button title={values.screeningEnabled ? 'Turn off non-contact call blocking' : 'Block incoming non-contact calls'}
               onPress={() => open(async () => { await device?.setScreeningEnabled?.(!values.screeningEnabled); await refresh(); })} />
               : <Button title="Choose call screening app" onPress={() => open(async () => device?.requestScreeningRole?.())} />}

@@ -12,7 +12,7 @@ import { db } from '@/sync/remote';
  * Deleting a child profile, rebuilt after the retired ProfileDeletion sheet:
  * `DeletionProgress` keeps the cleanup retries that used to run in the root layout (now that the
  * layout carries no providers), and `DeleteProfileCard` is the confirm-then-delete flow.
- * Both speak SenTra; neither ever deletes without an explicit confirm.
+ * Both speak Sentra; neither ever deletes without an explicit confirm.
  */
 
 /** Watches for profiles whose cleanup is still pending and finishes it while a parent is online. */
@@ -38,7 +38,7 @@ export function DeletionProgress() {
           await finishProfileDeletion(db(), family, child);
         }
       } catch {
-        if (active) setMessage('Cleanup was interrupted. SenTra will retry while a parent is online.');
+        if (active) setMessage('Cleanup was interrupted. Sentra will retry while a parent is online.');
       } finally {
         running = false;
         if (active && jobs.length) {
@@ -61,7 +61,7 @@ export function DeletionProgress() {
           void clean();
         } else setMessage(hadJobs ? 'Deleted profiles and their saved family data have been removed.' : '');
       },
-      () => setMessage('Unable to check profile cleanup. Reopen SenTra when connected.'),
+      () => setMessage('Unable to check profile cleanup. Reopen Sentra when connected.'),
     );
     return () => {
       active = false;
@@ -104,7 +104,7 @@ export function DeleteProfileCard({ family, child, name }: { family: string; chi
       ) : confirm ? (
         <InlineConfirm
           title={`Permanently delete ${name}’s profile?`}
-          detail="Every phone linked to this profile loses family access. SenTra erases its reports, photos, saved locations, requests and conversations. Keep a parent app online to finish cleanup."
+          detail="Every phone linked to this profile loses family access. Sentra erases its reports, photos, saved locations, requests and conversations. Keep a parent app online to finish cleanup."
           confirmLabel="Delete profile"
           onCancel={() => setConfirm(false)}
           onConfirm={remove}

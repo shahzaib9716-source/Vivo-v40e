@@ -1,15 +1,14 @@
-
 {
   "expo": {
-    "name": "Haven",
-    "slug": "haven",
+    "name": "Sentra",
+    "slug": "sentra",
     "version": "2.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": "haven",
+    "scheme": "sentra",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "bundleIdentifier": "com.haven.familysafety",
+      "bundleIdentifier": "com.sentra",
       "icon": {
         "light": "./assets/images/icon.png",
         "dark": "./assets/images/ios-icon-dark.png",
@@ -21,7 +20,7 @@
       }
     },
     "android": {
-      "package": "com.haven.familysafety",
+      "package": "com.sentra",
       "adaptiveIcon": {
         "backgroundColor": "#5B51E0",
         "foregroundImage": "./assets/images/android-icon-foreground.png",

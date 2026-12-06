@@ -14,7 +14,7 @@ interface Props {
   soft?: boolean;
 }
 
-/** A rounded tinted tile holding an icon — the recurring motif across Haven. */
+/** A rounded tinted tile holding an icon — the recurring motif across Sentra. */
 export function IconBadge({ name, color, size = 44, family = 'feather', style, soft = true }: Props) {
   const iconSize = Math.round(size * 0.5);
   const Comp = family === 'ion' ? Ionicons : family === 'mci' ? MaterialCommunityIcons : Feather;

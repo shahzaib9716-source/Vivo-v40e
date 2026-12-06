@@ -4,7 +4,7 @@ import { AppState, Image } from 'react-native';
 import { Button, Text } from '@/components/ui';
 import { device } from '@/sync/androidDevice';
 
-export function HavenScreenCapture({ onPick, disabled }: { onPick: (image: string) => void; disabled: boolean }) {
+export function SentraScreenCapture({ onPick, disabled }: { onPick: (image: string) => void; disabled: boolean }) {
   const [images, setImages] = useState<string[]>([]);
   const [running, setRunning] = useState(false);
   const [message, setMessage] = useState('');
@@ -35,7 +35,7 @@ export function HavenScreenCapture({ onPick, disabled }: { onPick: (image: strin
     if (inSession.current || !active.current || disabled) return;
     const id = ++generation.current;
     setImages([]);
-    setMessage(count === 1 ? 'Capturing this screen…' : 'Capturing this Haven screen every 5 seconds. You can scroll or stop.');
+    setMessage(count === 1 ? 'Capturing this screen…' : 'Capturing this Sentra screen every 5 seconds. You can scroll or stop.');
     setRunning(true);
     inSession.current = true;
     async function capture(index: number) {
@@ -52,7 +52,7 @@ export function HavenScreenCapture({ onPick, disabled }: { onPick: (image: strin
           setMessage('Choose a capture to review before sharing.');
         }
       } catch {
-        if (id === generation.current) { stop(); setMessage('Could not capture the visible Haven screen. Try again.'); }
+        if (id === generation.current) { stop(); setMessage('Could not capture the visible Sentra screen. Try again.'); }
       }
     }
     if (count === 1) void capture(1);
@@ -60,8 +60,8 @@ export function HavenScreenCapture({ onPick, disabled }: { onPick: (image: strin
   }
   return <>
     {running ? <Button label="Stop screen captures" onPress={() => { stop(); setMessage('Capture stopped.'); }} /> : <>
-      <Button label="Capture this Haven screen" disabled={disabled} onPress={() => start(1)} />
-      <Button label="Take 3 Haven screenshots, 5 seconds apart" variant="secondary" disabled={disabled} onPress={() => start(3)} />
+      <Button label="Capture this Sentra screen" disabled={disabled} onPress={() => start(1)} />
+      <Button label="Take 3 Sentra screenshots, 5 seconds apart" variant="secondary" disabled={disabled} onPress={() => start(3)} />
     </>}
     {message ? <Text accessibilityLiveRegion="polite">{message}</Text> : null}
     {!running && images.map((image, i) => <Button key={i} label={'Review capture ' + (i + 1)} disabled={disabled} onPress={() => onPick(image)} />)}

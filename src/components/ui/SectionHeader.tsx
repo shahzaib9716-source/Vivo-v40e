@@ -20,7 +20,7 @@ interface Props {
 }
 
 /**
- * Uppercase kicker + title + optional right slot — the one way Haven opens a section.
+ * Uppercase kicker + title + optional right slot — the one way Sentra opens a section.
  * Keeps a consistent 16pt rhythm between groups instead of ad-hoc per-screen headers.
  */
 export function SectionHeader({ kicker, title, subtitle, right, actionLabel, onAction, size = 'lg', style }: Props) {

@@ -1,6 +1,6 @@
-# Haven Setup (installer)
+# Sentra Setup (installer)
 
-A minimal, standalone Android app whose single job is to download the Haven
+A minimal, standalone Android app whose single job is to download the Sentra
 child APK (`com.haven.familysafety`), verify its SHA-256 (hex) **before**
 installing it, sideload it through a `PackageInstaller` session, then open the
 freshly installed child app and hand over the pairing parameters.
@@ -22,7 +22,7 @@ installer/
 ├── gradlew, gradle/wrapper/   Gradle 9.4.1 wrapper (copied from android/)
 └── app/
     ├── build.gradle           com.haven.installer, minSdk 26, debug.keystore signing
-    ├── debug.keystore         same debug keystore the Haven app signs with
+    ├── debug.keystore         same debug keystore the Sentra app signs with
     └── src/main/
         ├── AndroidManifest.xml
         └── java/com/haven/installer/
@@ -98,13 +98,13 @@ adb shell am start -n com.haven.installer/.MainInstallerActivity \
 adb shell am start -a android.intent.action.VIEW \
   -d "haven-setup://open?code=1234&session=session-token_abc"
 
-# 4. after a successful install, "Open Haven" must launch the child app
+# 4. after a successful install, "Open Sentra" must launch the child app
 adb shell cmd package resolve-activity --brief com.haven.familysafety
 ```
 
-Observable states in the UI: **Welcome** ("Install Haven") → **Download**
+Observable states in the UI: **Welcome** ("Install Sentra") → **Download**
 (transfer progress) → **Installing** (system confirmation prompt appears,
-`STATUS_PENDING_USER_ACTION`) → **Done** ("Open Haven"). Failures (HTTP error,
+`STATUS_PENDING_USER_ACTION`) → **Done** ("Open Sentra"). Failures (HTTP error,
 hash mismatch, no space, aborted install) land back in an error state with a
 Retry button.
 
@@ -121,5 +121,5 @@ Retry button.
 * `ApkInstallReceiver` is not exported; pairing params are validated, expire
   after 2 hours, and are cleared after handoff.
 * Release builds ship signed with the repo's shared `debug.keystore`, exactly
-  like the Haven app's CI builds. This APK is a sideload bootstrap, not a Play
+  like the Sentra app's CI builds. This APK is a sideload bootstrap, not a Play
   Store deliverable.

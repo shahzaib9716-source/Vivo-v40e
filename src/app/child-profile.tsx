@@ -232,7 +232,7 @@ export default function ChildProfile() {
                 <Row title="Unpair device" subtitle={activeChild.deviceName} icon="trash-2" danger />
                 <InlineConfirm
                   title={`Unpair ${activeChild.deviceName}?`}
-                  detail="Haven would stop managing this device, and its limits and schedules would switch off."
+                  detail="Sentra would stop managing this device, and its limits and schedules would switch off."
                   confirmLabel="Unpair"
                   onCancel={() => setUnpair('idle')}
                   onConfirm={() => setUnpair('demo')}

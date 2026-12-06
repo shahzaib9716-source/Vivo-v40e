@@ -2,7 +2,7 @@ import { useAppearance } from './appearance';
 import { useColorScheme } from 'react-native';
 
 /**
- * Haven design system.
+ * Sentra design system.
  * Original brand: a calm violet-indigo primary with a warm coral accent.
  * Not derived from any existing product — built for this project.
  */
@@ -30,7 +30,7 @@ export const palette = {
     text: '#17161F',
     textMuted: '#5F5E73',
     textFaint: '#716F87',
-    // Haven v2 brand delta (docs/UI_OVERHAUL_SPEC.md). New keys only — existing keys stay valid.
+    // Sentra v2 brand delta (docs/UI_OVERHAUL_SPEC.md). New keys only — existing keys stay valid.
     // Secondary copy: 15px, high contrast, with a hint of the violet brand.
     textSecondary: '#45435E',
     // Gradient panel fill: slate panels in dark, paper-on-paper in light.
@@ -63,7 +63,7 @@ export const palette = {
     ...brand,
     primary: '#7A72F0',
     primaryPressed: '#6A62E0',
-    // Haven v2: deeper base than Pinardin's #0F172A, slate panels flying in a gradient.
+    // Sentra v2: deeper base than Pinardin's #0F172A, slate panels flying in a gradient.
     bg: '#0B1220',
     surface: '#111C2E',
     surfaceAlt: '#16233A',
@@ -75,7 +75,7 @@ export const palette = {
     textFaint: '#8A899E',
     // Weakness #1 (Pinardin): secondary copy gets an indigo tint and more weight than #94A3B8.
     textSecondary: '#A5B4FC',
-    // Gradient panel fill: #111C2E -> #16233A per the Haven brand delta.
+    // Gradient panel fill: #111C2E -> #16233A per the Sentra brand delta.
     panelGradient: ['#111C2E', '#16233A'] as const,
     // 1px card border, per spec.
     cardBorder: 'rgba(255,255,255,0.06)',
@@ -135,7 +135,7 @@ export const type = {
   small: { fontSize: 13, fontWeight: '500' as const },
   smallStrong: { fontSize: 13, fontWeight: '700' as const },
   tiny: { fontSize: 11, fontWeight: '600' as const, letterSpacing: 0.2 },
-  /** Weakness #1: captions at 12px per the Haven typography rule. */
+  /** Weakness #1: captions at 12px per the Sentra typography rule. */
   caption: { fontSize: 12, fontWeight: '500' as const },
   /** Weakness #1: secondary copy at 15px with a 1.45 line height and a tinted colour. */
   lead: { fontSize: 15, fontWeight: '500' as const, lineHeight: 22, letterSpacing: 0.1 },

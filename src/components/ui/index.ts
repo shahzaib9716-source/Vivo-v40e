@@ -16,7 +16,7 @@ export { Avatar, colorForName } from './Avatar';
 export { Logo } from './Logo';
 export { SectionLabel, Chip, StatTile, Divider, StatusBadge } from './misc';
 export { Skeleton } from './Skeleton';
-// SenTra rebuild additions (docs/UI_OVERHAUL_SPEC.md).
+// Sentra rebuild additions (docs/UI_OVERHAUL_SPEC.md).
 export { GlassPanel } from './GlassPanel';
 export { IconChip } from './IconChip';
 export { EmptyState } from './EmptyState';

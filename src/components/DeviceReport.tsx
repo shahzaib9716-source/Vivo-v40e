@@ -62,7 +62,7 @@ export function DeviceReport({ family, child, manage = false, view = 'all' }: { 
       {days.map(day => <Text key={day.day}>{day.day} · {Math.floor(day.ms / 60000)} min</Text>)}
     </View>}
     {manage && <Text accessibilityLiveRegion="polite">{deviceStatus}</Text>}
-    {manage && <Text>On device-owner phones, limits and pauses apply to enrolled, eligible apps. Android checks usage periodically. Open Haven on the child phone to receive changed rules.</Text>}
+    {manage && <Text>On device-owner phones, limits and pauses apply to enrolled, eligible apps. Android checks usage periodically. Open Sentra on the child phone to receive changed rules.</Text>}
     {hasReport && !manage && view !== 'summary' && <View style={{ gap: 6 }}>
       <Text>{view === 'all' ? 'Visible launchable apps' : 'Recognized apps'} · {weekly ? 'Observed foreground usage across seven child-local days' : 'Foreground usage on the report day'}</Text>
       <SegmentedControl options={['Day', 'Week']} value={range} onChange={setRange} accessibilityLabel="App usage range" />

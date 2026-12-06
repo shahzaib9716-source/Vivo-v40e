@@ -20,7 +20,7 @@ export function ManagedDevicePolicy({ onStatus }: { onStatus: (message: string) 
     const native = device;
     if (!native) return;
     if (['signed-out', 'needs-family', 'removed'].includes(status) || role === 'parent') {
-      native.clearPolicy().catch(() => onStatus('Open Haven again to release managed rules.'));
+      native.clearPolicy().catch(() => onStatus('Open Sentra again to release managed rules.'));
       return;
     }
     if (!live || role !== 'child' || !familyId || childId !== childSelf.id || !childId) return;

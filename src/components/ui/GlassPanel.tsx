@@ -11,7 +11,7 @@ interface Props {
   padded?: boolean;
   /** Blur strength for the backdrop. Native blur; web falls back to a soft wash. */
   intensity?: number;
-  /** Corner radius in points — 20 matches the Haven card spec. */
+  /** Corner radius in points — 20 matches the Sentra card spec. */
   corner?: number;
   /** Shadows the panel harder, for floating layers over maps and heroes. */
   floating?: boolean;

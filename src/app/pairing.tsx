@@ -112,7 +112,7 @@ export default function Pairing() {
       <LinkStatusCard link={link} />
 
       {!link.configured ? (
-        <InlineNote tone="neutral" title="What this means" detail="This copy of Haven was built without a server, so phones cannot be linked. It shows sample data only." />
+        <InlineNote tone="neutral" title="What this means" detail="This copy of Sentra was built without a server, so phones cannot be linked. It shows sample data only." />
       ) : !isParent ? (
         <>
           {link.role === 'child' ? (
@@ -136,7 +136,7 @@ export default function Pairing() {
           {offer ? (
             <Card style={styles.codeCard}>
               <Text variant="small" tone="muted">
-                {offer.role === 'child' ? 'Enter this code in Haven on your child’s phone' : 'Give this code to the other parent'}
+                {offer.role === 'child' ? 'Enter this code in Sentra on your child’s phone' : 'Give this code to the other parent'}
               </Text>
               <View
                 accessible
@@ -235,7 +235,7 @@ export default function Pairing() {
             <>
               <SectionLabel>{offer.role === 'child' ? 'On your child’s phone' : 'On the other parent’s phone'}</SectionLabel>
               <Card padded={false} style={styles.steps}>
-                <Step n={1} text="Install and open Haven" />
+                <Step n={1} text="Install and open Sentra" />
                 {offer.role === 'child' ? (
                   <>
                     <Step n={2} text="Choose “This is my child’s device”" />
