@@ -1,0 +1,8 @@
+com.sentra.helper.app-pngs-0 /home/hermes/projects/Vivo-v40e/helper-sentra/app/build/generated/res/pngs/release
+com.sentra.helper.app-updated_navigation_xml-1 /home/hermes/projects/Vivo-v40e/helper-sentra/app/build/generated/updated_navigation_xml/release
+com.sentra.helper.app-packageReleaseResources-2 /home/hermes/projects/Vivo-v40e/helper-sentra/app/build/intermediates/incremental/release/packageReleaseResources/merged.dir
+com.sentra.helper.app-packageReleaseResources-3 /home/hermes/projects/Vivo-v40e/helper-sentra/app/build/intermediates/incremental/release/packageReleaseResources/stripped.dir
+com.sentra.helper.app-release-4 /home/hermes/projects/Vivo-v40e/helper-sentra/app/build/intermediates/merged_res/release/mergeReleaseResources
+com.sentra.helper.app-main-5 /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/res
+com.sentra.helper.app-release-6 /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/release/res
+gradleHome-0 /home/hermes/.gradle

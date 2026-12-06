@@ -1,0 +1,26 @@
+[
+    {
+        "merged": "com.sentra.helper.app-debug-31:/mipmap-hdpi_ic_launcher.png.flat",
+        "source": "com.sentra.helper.app-main-33:/mipmap-hdpi/ic_launcher.png"
+    },
+    {
+        "merged": "com.sentra.helper.app-debug-31:/mipmap-xhdpi_ic_launcher.png.flat",
+        "source": "com.sentra.helper.app-main-33:/mipmap-xhdpi/ic_launcher.png"
+    },
+    {
+        "merged": "com.sentra.helper.app-debug-31:/mipmap-xxxhdpi_ic_launcher.png.flat",
+        "source": "com.sentra.helper.app-main-33:/mipmap-xxxhdpi/ic_launcher.png"
+    },
+    {
+        "merged": "com.sentra.helper.app-debug-31:/mipmap-mdpi_ic_launcher.png.flat",
+        "source": "com.sentra.helper.app-main-33:/mipmap-mdpi/ic_launcher.png"
+    },
+    {
+        "merged": "/home/hermes/.gradle/daemon/9.4.1/com.sentra.helper.app-debug-31:/xml_device_admin.xml.flat",
+        "source": "/home/hermes/.gradle/daemon/9.4.1/com.sentra.helper.app-main-33:/xml/device_admin.xml"
+    },
+    {
+        "merged": "com.sentra.helper.app-debug-31:/mipmap-xxhdpi_ic_launcher.png.flat",
+        "source": "com.sentra.helper.app-main-33:/mipmap-xxhdpi/ic_launcher.png"
+    }
+]

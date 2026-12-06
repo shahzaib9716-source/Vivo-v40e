@@ -1,0 +1,3 @@
+com.sentra.helper
+mipmap ic_launcher
+xml device_admin
