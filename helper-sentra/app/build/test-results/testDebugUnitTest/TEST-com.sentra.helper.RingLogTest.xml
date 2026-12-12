@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.sentra.helper.RingLogTest" tests="6" skipped="0" failures="0" errors="0" timestamp="2026-12-12T23:40:24.339Z" hostname="srv2237513" time="0.017">
+  <properties/>
+  <testcase name="caps at ten entries" classname="com.sentra.helper.RingLogTest" time="0.007"/>
+  <testcase name="appends newest first" classname="com.sentra.helper.RingLogTest" time="0.0"/>
+  <testcase name="line tolerates a missing detail" classname="com.sentra.helper.RingLogTest" time="0.007"/>
+  <testcase name="line format carries time source and result" classname="com.sentra.helper.RingLogTest" time="0.001"/>
+  <testcase name="encode decode roundtrip keeps order" classname="com.sentra.helper.RingLogTest" time="0.0"/>
+  <testcase name="stamp is deterministic for a fixed instant" classname="com.sentra.helper.RingLogTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,0 +1,177 @@
+/home/hermes/projects/Vivo-v40e/helper-sentra/app/build.gradle:8: Warning: Not targeting the latest versions of Android; compatibility modes apply. Consider testing and updating this version. Consult the android.os.Build.VERSION_CODES javadoc for details. [OldTargetApi]
+    targetSdk 35
+    ~~~~~~~~~~~~
+
+   Explanation for issues of type "OldTargetApi":
+   When your application or sdk runs on a version of Android that is more
+   recent than your targetSdk specifies that it has been tested with, various
+   compatibility modes kick in. This ensures that your application continues
+   to work, but it may look out of place. For example, if the targetSdk is
+   less than 14, your app may get an option button in the UI.
+
+   To fix this issue, set the targetSdk to the highest available value. Then
+   test your app to make sure everything works correctly. You may want to
+   consult the compatibility notes to see what changes apply to each version
+   you are adding support for:
+   https://developer.android.com/reference/android/os/Build.VERSION_CODES.html
+   as well as follow this guide:
+   https://developer.android.com/distribute/best-practices/develop/target-sdk.
+   html
+
+   https://developer.android.com/distribute/best-practices/develop/target-sdk.html
+
+/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:34: Warning: Use of REQUEST_IGNORE_BATTERY_OPTIMIZATIONS violates the Play Store Content Policy regarding acceptable use cases, as described in https://developer.android.com/training/monitoring-device-state/doze-standby.html [BatteryLife]
+      <action android:name="android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
+                            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+   Explanation for issues of type "BatteryLife":
+   This issue flags code that either
+   * negatively affects battery life, or
+   * uses APIs that have recently changed behavior to prevent background tasks
+   from consuming memory and battery excessively.
+
+   Generally, you should be using WorkManager instead.
+
+   For more details on how to update your code, please see
+   https://developer.android.com/topic/performance/background-optimization
+
+
+/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/java/com/sentra/helper/Jobs.kt:18: Warning: Specify a valid range of job id's for WorkManager to use. [SpecifyJobSchedulerIdRange from androidx.work]
+class EnforcementJob : JobService() {
+      ~~~~~~~~~~~~~~
+
+   Explanation for issues of type "SpecifyJobSchedulerIdRange":
+   When using JobScheduler APIs directly, WorkManager requires that developers
+   specify a range of JobScheduler ids that are safe for WorkManager to use so
+   the `id`s do not collide. 
+   For more information look at
+   androidx.work.Configuration.Builder.setJobSchedulerJobIdRange(int, int).
+
+   Vendor: Android Open Source Project
+   Identifier: androidx.work
+   Feedback: https://issuetracker.google.com/issues/new?component=409906
+
+/home/hermes/projects/Vivo-v40e/helper-sentra/gradle/wrapper/gradle-wrapper.properties:3: Warning: A newer version of Gradle than 9.4.1 is available: 9.9.4 [AndroidGradlePluginVersion]
+distributionUrl=https\://services.gradle.org/distributions/gradle-9.4.1-bin.zip
+                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+   Explanation for issues of type "AndroidGradlePluginVersion":
+   This detector looks for usage of the Android Gradle Plugin where the
+   version you are using is not the current stable release. Using older
+   versions is fine, and there are cases where you deliberately want to stick
+   with an older version. However, you may simply not be aware that a more
+   recent version is available, and that is what this lint check helps find.
+
+/home/hermes/projects/Vivo-v40e/helper-sentra/app/build.gradle:16: Warning: A newer version of androidx.core:core-ktx than 1.16.0 is available: 1.19.1 [GradleDependency]
+  implementation 'androidx.core:core-ktx:1.16.0'
+                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/hermes/projects/Vivo-v40e/helper-sentra/app/build.gradle:17: Warning: A newer version of androidx.work:work-runtime than 2.10.1 is available: 2.12.0 [GradleDependency]
+  implementation 'androidx.work:work-runtime:2.10.1'
+                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/hermes/projects/Vivo-v40e/helper-sentra/app/build.gradle:18: Warning: A newer version of androidx.appcompat:appcompat than 1.7.0 is available: 1.8.0 [GradleDependency]
+  implementation 'androidx.appcompat:appcompat:1.7.0'
+                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+   Explanation for issues of type "GradleDependency":
+   This detector looks for usages of libraries where the version you are using
+   is not the current stable release. Using older versions is fine, and there
+   are cases where you deliberately want to stick with an older version.
+   However, you may simply not be aware that a more recent version is
+   available, and that is what this lint check helps find.
+
+/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/java/com/sentra/helper/OemLauncher.kt:79: Warning: Use the KTX extension function String.toUri instead? [UseKtx]
+            .setData(Uri.parse("package:${Pinardin.PACKAGE}"))
+                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/java/com/sentra/helper/OemLauncher.kt:81: Warning: Use the KTX extension function String.toUri instead? [UseKtx]
+            .setData(Uri.parse("package:${Pinardin.PACKAGE}"))
+                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/java/com/sentra/helper/SafeStore.kt:35: Warning: Use the KTX extension function SharedPreferences.edit instead? [UseKtx]
+        prefs(context)?.edit()?.putString(key, value)?.apply()
+        ~~~~~~~~~~~~~~~~~~~~~~
+/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/java/com/sentra/helper/SafeStore.kt:51: Warning: Use the KTX extension function SharedPreferences.edit instead? [UseKtx]
+        prefs(context)?.edit()?.putLong(key, value)?.apply()
+        ~~~~~~~~~~~~~~~~~~~~~~
+/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/java/com/sentra/helper/SafeStore.kt:65: Warning: Use the KTX extension function SharedPreferences.edit instead? [UseKtx]
+        prefs(context)?.edit()?.putBoolean(key, value)?.apply()
+        ~~~~~~~~~~~~~~~~~~~~~~
+/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/java/com/sentra/helper/SafeStore.kt:77: Warning: Use the KTX extension function SharedPreferences.edit instead? [UseKtx]
+        prefs(context)?.edit()?.putString(key, value)?.commit() ?: false
+        ~~~~~~~~~~~~~~~~~~~~~~
+
+   Explanation for issues of type "UseKtx":
+   The Android KTX libraries decorates the Android platform SDK as well as
+   various libraries with more convenient extension functions available from
+   Kotlin, allowing you to use default parameters, named parameters, and
+   more.
+
+   Available options:
+
+   **remove-defaults** (default is true):
+   Whether to skip arguments that match the defaults provided by the extension.
+
+   Extensions often provide default values for some of the parameters. For example:
+   ```kotlin
+   fun Path.readLines(charset: Charset = Charsets.UTF_8): List<String> { return Files.readAllLines(this, charset) }
+   ```
+   This lint check will by default automatically omit parameters that match the default, so if your code was calling
+
+   ```kotlin
+   Files.readAllLines(file, Charset.UTF_8)
+   ```
+   lint would replace this with
+   ```kotlin
+   file.readLines()
+   ```
+   rather than
+
+   ```kotlin
+   file.readLines(Charset.UTF_8
+   ```
+   You can turn this behavior off using this option.
+
+   To configure this option, use a `lint.xml` file with an <option> like this:
+
+   ```xml
+   <lint>
+       <issue id="UseKtx">
+           <option name="remove-defaults" value="true" />
+       </issue>
+   </lint>
+   ```
+
+   **require-present** (default is true):
+   Whether to only offer extensions already available.
+
+   This option lets you only have lint suggest extension replacements if those extensions are already available on the class path (in other words, you're already depending on the library containing the extension method.)
+
+   To configure this option, use a `lint.xml` file with an <option> like this:
+
+   ```xml
+   <lint>
+       <issue id="UseKtx">
+           <option name="require-present" value="true" />
+       </issue>
+   </lint>
+   ```
+
+/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/java/com/sentra/helper/MainActivity.kt:155: Warning: Do not concatenate text displayed with setText. Use resource string with placeholders. [SetTextI18n]
+        tv.text = "Current tier: ${tier.label}"
+                  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/java/com/sentra/helper/MainActivity.kt:155: Warning: String literal in setText can not be translated. Use Android resources instead. [SetTextI18n]
+        tv.text = "Current tier: ${tier.label}"
+                   ~~~~~~~~~~~~~~
+
+   Explanation for issues of type "SetTextI18n":
+   When calling TextView#setText
+   * Never call Number#toString() to format numbers; it will not handle
+   fraction separators and locale-specific digits properly. Consider using
+   String#format with proper format specifications (%d or %f) instead.
+   * Do not pass a string literal (e.g. "Hello") to display text. Hardcoded
+   text can not be properly translated to other languages. Consider using
+   Android resource strings instead.
+   * Do not build messages by concatenating text chunks. Such messages can not
+   be properly translated.
+
+   https://developer.android.com/guide/topics/resources/localization.html
+
+0 errors, 15 warnings

@@ -1,0 +1,434 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<incidents format="6" by="lint 9.2.1" type="incidents">
+
+    <incident
+        id="OldTargetApi"
+        severity="warning"
+        message="Not targeting the latest versions of Android; compatibility modes apply. Consider testing and updating this version. Consult the `android.os.Build.VERSION_CODES` javadoc for details.">
+        <fix-replace
+            description="Update targetSdkVersion to 37"
+            oldString="35"
+            replacement="37"
+            priority="0"/>
+        <location
+            file="${:app*projectDir}/build.gradle"
+            line="8"
+            column="5"
+            startOffset="173"
+            endLine="8"
+            endColumn="17"
+            endOffset="185"/>
+    </incident>
+
+    <incident
+        id="SpecifyJobSchedulerIdRange"
+        severity="warning"
+        message="Specify a valid range of job id&apos;s for `WorkManager` to use.">
+        <location
+            file="${:app*debug*MAIN*sourceProvider*0*javaDir*0}/com/sentra/helper/Jobs.kt"
+            line="18"
+            column="7"
+            startOffset="669"
+            endLine="18"
+            endColumn="21"
+            endOffset="683"/>
+    </incident>
+
+    <incident
+        id="AndroidGradlePluginVersion"
+        severity="warning"
+        message="A newer version of Gradle than 9.4.1 is available: 9.9.4">
+        <fix-replace
+            description="Update to 9.9.4"
+            oldString="9.4.1"
+            replacement="9.9.4"
+            priority="0"/>
+        <location
+            file="$HOME/projects/Vivo-v40e/helper-sentra/gradle/wrapper/gradle-wrapper.properties"
+            line="3"
+            column="17"
+            startOffset="81"
+            endLine="3"
+            endColumn="80"
+            endOffset="144"/>
+    </incident>
+
+    <incident
+        id="GradleDependency"
+        severity="warning"
+        message="A newer version of androidx.core:core-ktx than 1.16.0 is available: 1.19.1">
+        <fix-replace
+            description="Change to 1.19.1"
+            family="Update versions"
+            oldString="1.16.0"
+            replacement="1.19.1"
+            priority="0"/>
+        <location
+            file="${:app*projectDir}/build.gradle"
+            line="16"
+            column="18"
+            startOffset="364"
+            endLine="16"
+            endColumn="49"
+            endOffset="395"/>
+    </incident>
+
+    <incident
+        id="GradleDependency"
+        severity="warning"
+        message="A newer version of androidx.work:work-runtime than 2.10.1 is available: 2.12.0">
+        <fix-replace
+            description="Change to 2.12.0"
+            family="Update versions"
+            oldString="2.10.1"
+            replacement="2.12.0"
+            priority="0"/>
+        <location
+            file="${:app*projectDir}/build.gradle"
+            line="17"
+            column="18"
+            startOffset="413"
+            endLine="17"
+            endColumn="53"
+            endOffset="448"/>
+    </incident>
+
+    <incident
+        id="GradleDependency"
+        severity="warning"
+        message="A newer version of androidx.appcompat:appcompat than 1.7.0 is available: 1.8.0">
+        <fix-replace
+            description="Change to 1.8.0"
+            family="Update versions"
+            oldString="1.7.0"
+            replacement="1.8.0"
+            priority="0"/>
+        <location
+            file="${:app*projectDir}/build.gradle"
+            line="18"
+            column="18"
+            startOffset="466"
+            endLine="18"
+            endColumn="54"
+            endOffset="502"/>
+    </incident>
+
+    <incident
+        id="UseKtx"
+        severity="warning"
+        message="Use the KTX extension function `String.toUri` instead?">
+        <fix-replace
+            description="Replace with the toUri extension function"
+            family="Replace with the toUri extension function"
+            robot="true"
+            independent="true"
+            oldString="Uri.parse(&quot;package:${Pinardin.PACKAGE}&quot;)"
+            replacement="&quot;package:${Pinardin.PACKAGE}&quot;.toUri()"
+            reformat="value"
+            imports="androidx.core.net.toUri"
+            priority="0">
+            <range
+                file="${:app*debug*MAIN*sourceProvider*0*javaDir*0}/com/sentra/helper/OemLauncher.kt"
+                startOffset="3248"
+                endOffset="3288"/>
+        </fix-replace>
+        <location
+            file="${:app*debug*MAIN*sourceProvider*0*javaDir*0}/com/sentra/helper/OemLauncher.kt"
+            line="79"
+            column="22"
+            startOffset="3248"
+            endLine="79"
+            endColumn="62"
+            endOffset="3288"/>
+    </incident>
+
+    <incident
+        id="UseKtx"
+        severity="warning"
+        message="Use the KTX extension function `String.toUri` instead?">
+        <fix-replace
+            description="Replace with the toUri extension function"
+            family="Replace with the toUri extension function"
+            robot="true"
+            independent="true"
+            oldString="Uri.parse(&quot;package:${Pinardin.PACKAGE}&quot;)"
+            replacement="&quot;package:${Pinardin.PACKAGE}&quot;.toUri()"
+            reformat="value"
+            imports="androidx.core.net.toUri"
+            priority="0">
+            <range
+                file="${:app*debug*MAIN*sourceProvider*0*javaDir*0}/com/sentra/helper/OemLauncher.kt"
+                startOffset="3400"
+                endOffset="3440"/>
+        </fix-replace>
+        <location
+            file="${:app*debug*MAIN*sourceProvider*0*javaDir*0}/com/sentra/helper/OemLauncher.kt"
+            line="81"
+            column="22"
+            startOffset="3400"
+            endLine="81"
+            endColumn="62"
+            endOffset="3440"/>
+    </incident>
+
+    <incident
+        id="UseKtx"
+        severity="warning"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?">
+        <fix-composite
+            description="Replace with the edit extension function"
+            family="Replace with the edit extension function"
+            robot="true"
+            independent="true">
+            <fix-replace
+                description="Replace with edit"
+                robot="true"
+                independent="true"
+                oldString="edit("
+                replacement="edit"
+                reformat="value"
+                imports="androidx.core.content.edit"
+                priority="0">
+                <range
+                    file="${:app*debug*MAIN*sourceProvider*0*javaDir*0}/com/sentra/helper/SafeStore.kt"
+                    startOffset="1256"
+                    endOffset="1261"/>
+            </fix-replace>
+            <fix-replace
+                description="Replace with  {"
+                robot="true"
+                independent="true"
+                oldString=")"
+                replacement=" {"
+                priority="0">
+                <range
+                    file="${:app*debug*MAIN*sourceProvider*0*javaDir*0}/com/sentra/helper/SafeStore.kt"
+                    startOffset="1261"
+                    endOffset="1262"/>
+            </fix-replace>
+            <fix-replace
+                description="Replace with }"
+                robot="true"
+                independent="true"
+                oldString="prefs(context)?.edit()?.putString(key, value)?.apply()"
+                replacement="}"
+                priority="0">
+                <range
+                    file="${:app*debug*MAIN*sourceProvider*0*javaDir*0}/com/sentra/helper/SafeStore.kt"
+                    startOffset="1240"
+                    endOffset="1294"/>
+            </fix-replace>
+        </fix-composite>
+        <location
+            file="${:app*debug*MAIN*sourceProvider*0*javaDir*0}/com/sentra/helper/SafeStore.kt"
+            line="35"
+            column="9"
+            startOffset="1240"
+            endLine="35"
+            endColumn="31"
+            endOffset="1262"/>
+    </incident>
+
+    <incident
+        id="UseKtx"
+        severity="warning"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?">
+        <fix-composite
+            description="Replace with the edit extension function"
+            family="Replace with the edit extension function"
+            robot="true"
+            independent="true">
+            <fix-replace
+                description="Replace with edit"
+                robot="true"
+                independent="true"
+                oldString="edit("
+                replacement="edit"
+                reformat="value"
+                imports="androidx.core.content.edit"
+                priority="0">
+                <range
+                    file="${:app*debug*MAIN*sourceProvider*0*javaDir*0}/com/sentra/helper/SafeStore.kt"
+                    startOffset="1859"
+                    endOffset="1864"/>
+            </fix-replace>
+            <fix-replace
+                description="Replace with  {"
+                robot="true"
+                independent="true"
+                oldString=")"
+                replacement=" {"
+                priority="0">
+                <range
+                    file="${:app*debug*MAIN*sourceProvider*0*javaDir*0}/com/sentra/helper/SafeStore.kt"
+                    startOffset="1864"
+                    endOffset="1865"/>
+            </fix-replace>
+            <fix-replace
+                description="Replace with }"
+                robot="true"
+                independent="true"
+                oldString="prefs(context)?.edit()?.putLong(key, value)?.apply()"
+                replacement="}"
+                priority="0">
+                <range
+                    file="${:app*debug*MAIN*sourceProvider*0*javaDir*0}/com/sentra/helper/SafeStore.kt"
+                    startOffset="1843"
+                    endOffset="1895"/>
+            </fix-replace>
+        </fix-composite>
+        <location
+            file="${:app*debug*MAIN*sourceProvider*0*javaDir*0}/com/sentra/helper/SafeStore.kt"
+            line="51"
+            column="9"
+            startOffset="1843"
+            endLine="51"
+            endColumn="31"
+            endOffset="1865"/>
+    </incident>
+
+    <incident
+        id="UseKtx"
+        severity="warning"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?">
+        <fix-composite
+            description="Replace with the edit extension function"
+            family="Replace with the edit extension function"
+            robot="true"
+            independent="true">
+            <fix-replace
+                description="Replace with edit"
+                robot="true"
+                independent="true"
+                oldString="edit("
+                replacement="edit"
+                reformat="value"
+                imports="androidx.core.content.edit"
+                priority="0">
+                <range
+                    file="${:app*debug*MAIN*sourceProvider*0*javaDir*0}/com/sentra/helper/SafeStore.kt"
+                    startOffset="2371"
+                    endOffset="2376"/>
+            </fix-replace>
+            <fix-replace
+                description="Replace with  {"
+                robot="true"
+                independent="true"
+                oldString=")"
+                replacement=" {"
+                priority="0">
+                <range
+                    file="${:app*debug*MAIN*sourceProvider*0*javaDir*0}/com/sentra/helper/SafeStore.kt"
+                    startOffset="2376"
+                    endOffset="2377"/>
+            </fix-replace>
+            <fix-replace
+                description="Replace with }"
+                robot="true"
+                independent="true"
+                oldString="prefs(context)?.edit()?.putBoolean(key, value)?.apply()"
+                replacement="}"
+                priority="0">
+                <range
+                    file="${:app*debug*MAIN*sourceProvider*0*javaDir*0}/com/sentra/helper/SafeStore.kt"
+                    startOffset="2355"
+                    endOffset="2410"/>
+            </fix-replace>
+        </fix-composite>
+        <location
+            file="${:app*debug*MAIN*sourceProvider*0*javaDir*0}/com/sentra/helper/SafeStore.kt"
+            line="65"
+            column="9"
+            startOffset="2355"
+            endLine="65"
+            endColumn="31"
+            endOffset="2377"/>
+    </incident>
+
+    <incident
+        id="UseKtx"
+        severity="warning"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?">
+        <fix-composite
+            description="Replace with the edit extension function"
+            family="Replace with the edit extension function"
+            robot="true"
+            independent="true">
+            <fix-replace
+                description="Replace with edit"
+                robot="true"
+                independent="true"
+                oldString="edit("
+                replacement="edit"
+                reformat="value"
+                imports="androidx.core.content.edit"
+                priority="0">
+                <range
+                    file="${:app*debug*MAIN*sourceProvider*0*javaDir*0}/com/sentra/helper/SafeStore.kt"
+                    startOffset="2836"
+                    endOffset="2841"/>
+            </fix-replace>
+            <fix-replace
+                description="Replace with (commit = true) {"
+                robot="true"
+                independent="true"
+                oldString=")"
+                replacement="(commit = true) {"
+                priority="0">
+                <range
+                    file="${:app*debug*MAIN*sourceProvider*0*javaDir*0}/com/sentra/helper/SafeStore.kt"
+                    startOffset="2841"
+                    endOffset="2842"/>
+            </fix-replace>
+            <fix-replace
+                description="Replace with }"
+                robot="true"
+                independent="true"
+                oldString="prefs(context)?.edit()?.putString(key, value)?.commit()"
+                replacement="}"
+                priority="0">
+                <range
+                    file="${:app*debug*MAIN*sourceProvider*0*javaDir*0}/com/sentra/helper/SafeStore.kt"
+                    startOffset="2820"
+                    endOffset="2875"/>
+            </fix-replace>
+        </fix-composite>
+        <location
+            file="${:app*debug*MAIN*sourceProvider*0*javaDir*0}/com/sentra/helper/SafeStore.kt"
+            line="77"
+            column="9"
+            startOffset="2820"
+            endLine="77"
+            endColumn="31"
+            endOffset="2842"/>
+    </incident>
+
+    <incident
+        id="SetTextI18n"
+        severity="warning"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders.">
+        <location
+            file="${:app*debug*MAIN*sourceProvider*0*javaDir*0}/com/sentra/helper/MainActivity.kt"
+            line="155"
+            column="19"
+            startOffset="6535"
+            endLine="155"
+            endColumn="48"
+            endOffset="6564"/>
+    </incident>
+
+    <incident
+        id="SetTextI18n"
+        severity="warning"
+        message="String literal in `setText` can not be translated. Use Android resources instead.">
+        <location
+            file="${:app*debug*MAIN*sourceProvider*0*javaDir*0}/com/sentra/helper/MainActivity.kt"
+            line="155"
+            column="20"
+            startOffset="6536"
+            endLine="155"
+            endColumn="34"
+            endOffset="6550"/>
+    </incident>
+
+</incidents>

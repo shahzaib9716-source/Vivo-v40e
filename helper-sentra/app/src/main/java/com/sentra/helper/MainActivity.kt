@@ -1,79 +1,254 @@
 package com.sentra.helper
 
+import android.Manifest
 import android.app.Activity
-import android.content.Intent
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.pm.PackageManager
+import android.graphics.Typeface
+import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
-import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 
 /**
- * Status dashboard for the device-owner helper. Every control is a 15-second setup step
- * performed once; after that EnforcementJob silently repairs Pinardin forever.
+ * Status console for the helper. Answers, without guesswork:
+ *   - which of the three tiers we are running on (and the exact adb line that upgrades it),
+ *   - the live state of every Pinardin piece the helper defends,
+ *   - which Vivo OEM screens actually resolve on THIS model,
+ *   - the last [RingLog.CAP] enforcement events and who triggered them.
  */
 class MainActivity : Activity() {
+
+    private lateinit var root: LinearLayout
+    private val pad by lazy { (18 * resources.displayMetrics.density).toInt() }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val pad = (18 * resources.displayMetrics.density).toInt()
-        val root = LinearLayout(this).apply {
+        Notifier.ensureChannels(this)
+        requestNotificationPermissionIfNeeded()
+        EnforcementJob.schedule(this)
+        EnforcementWorker.schedule(this)
+        render()
+    }
+
+    private fun render() {
+        root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad, pad, pad)
             setBackgroundColor(0xFF0B1220.toInt())
         }
-        fun addTitle(text: String) {
-            val tv = TextView(this)
-            tv.text = text
-            tv.textSize = 22f
-            tv.setTextColor(-1)
-            tv.setPadding(0, pad / 2, 0, pad / 2)
-            root.addView(tv)
-        }
-        fun addStatus(text: String, ok: Boolean) {
-            val tv = TextView(this)
-            tv.text = if (ok) "OK $text" else "X $text"
-            tv.textSize = 16f
-            tv.setTextColor(if (ok) -0xCB6721 else -0x99A5)
-            root.addView(tv)
-        }
-        fun addButton(text: String, onTap: () -> Unit) {
-            val b = Button(this)
-            b.text = text
-            b.setOnClickListener { onTap() }
-            root.addView(b)
-        }
 
+        val tier = Enforcer.tier(this)
         addTitle("Sentra Helper")
-        val owner = Enforcer.isDeviceOwner(this)
-        addStatus("Device owner granted", owner)
-        addStatus("Pinardin accessibility ON", Enforcer.isPinardinEnabled(this))
+        addBanner(tier)
 
-        if (!owner) {
-            val tv = TextView(this).apply {
-                text = "Become device owner by connecting this phone over USB/WiFi adb and running:\n\n" +
-                    "adb shell dpm set-device-owner com.sentra.helper/.DeviceOwnerReceiver\n\n" +
-                    "Remove all Google accounts first, then plug in."
-                textSize = 14f
-                setTextColor(0xFFCBD5E1.toInt())
-                gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(0, pad, 0, pad)
-            }
-            root.addView(tv)
-        } else {
-            EnforcementJob.schedule(this)
-            addStatus("15-min auto-repair scheduled", true)
-            addButton("Repair Pinardin NOW") {
-                if (Enforcer.enforce(this@MainActivity))
-                    android.widget.Toast.makeText(this@MainActivity, "Restored!", 1).show()
-                recreate()
-            }
-            addButton("Open Pinardin accessibility page") {
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        val health = Enforcer.health(this)
+        addStatus("Pinardin accessibility service ON", health.a11yServiceOn, critical = true)
+        addStatus("Accessibility master switch ON", health.a11yMasterOn, critical = true)
+        addStatus("Notification listener granted", health.notifListenerOn)
+        addStatus("Pinardin device-admin active", health.adminActive)
+        addStatus("Service component enabled", health.serviceComponentReachable)
+        addStatus("Battery optimisation ignored", health.batteryIgnored)
+        if (tier.isDeviceOwner) {
+            val blocked = Enforcer.isUninstallBlocked(this, Pinardin.PACKAGE)
+            addStatus("Child app uninstall blocked", blocked)
+            if (!blocked) {
+                // device-owner is live but the hardening pass has not landed yet — do it now
+                Enforcer.hardenIfDeviceOwner(this)
+                addStatus("Device-owner hardening applied", Enforcer.isUninstallBlocked(this, Pinardin.PACKAGE))
             }
         }
 
-        addButton("Refresh status") { recreate() }
-        setContentView(root)
+        addSection("Defense")
+        if (!tier.canWriteSecure) {
+            addNote(
+                "Tier 3 only — silent repair becomes possible with any one of these one-tap grants:\n" +
+                    "\n  ${TierPolicy.grantCommandFor(Tier.SECURE_SETTINGS)}\n\n  " +
+                    TierPolicy.grantCommandFor(Tier.DEVICE_OWNER)
+            )
+            addCopyButton(
+                "Copy the WRITE_SECURE_SETTINGS grant (recommended)",
+                TierPolicy.grantCommandFor(Tier.SECURE_SETTINGS).orEmpty()
+            )
+        }
+        addButton("Repair Pinardin NOW") {
+            val outcome = Remediation.run(this, "manual", force = true)
+            val msg = when {
+                outcome == null -> "debounced — try again in a second"
+                outcome.fixed -> "Restored ${outcome.changed.size} item(s)"
+                outcome.blocked.isEmpty() -> "Already healthy"
+                else -> "Blocked: ${outcome.blocked.first()}"
+            }
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+            render()
+        }
+        addButton("Start 2-minute watchdog (foreground)") {
+            WatcherService.start(this)
+            Toast.makeText(this, "Watchdog armed for 2 minutes", Toast.LENGTH_SHORT).show()
+        }
+        addButton("Open accessibility settings") { OemLauncher.launchAccessibility(this) }
+        addButton("Open notification-access settings") { OemLauncher.launchNotificationListener(this) }
+        if (!health.adminActive) {
+            addButton("Open child app (it re-registers its own admin)") {
+                try {
+                    val intent = packageManager.getLaunchIntentForPackage(Pinardin.PACKAGE)
+                    if (intent != null) {
+                        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        startActivity(intent)
+                    } else {
+                        OemLauncher.launchGeneric(this, OemScreens.VIVO_AUTOSTART.id)
+                    }
+                } catch (t: Throwable) {
+                    OemLauncher.launchGeneric(this, OemScreens.VIVO_AUTOSTART.id)
+                }
+            }
+        }
+
+        addSection("OEM screens that resolve on ${Build.MODEL}")
+        val screens = OemScreens.forDevice(Build.BRAND, Build.MANUFACTURER)
+        var anyResolved = false
+        for (screen in screens) {
+            val target = OemLauncher.bestTarget(this, screen)
+            if (target != null) {
+                anyResolved = true
+                addStatus("${screen.title} → ${target.flat}", true)
+                addButton("Open ${screen.title}") { OemLauncher.launchScreen(this, screen) }
+            } else {
+                addStatus("${screen.title} → none on this ROM", false)
+            }
+        }
+        if (!anyResolved) {
+            addNote("No OEM component resolved on this ROM — generic fallbacks below still work.")
+            addButton("Open app details (fallback)") {
+                OemLauncher.launchGeneric(this, OemScreens.VIVO_AUTOSTART.id)
+            }
+        }
+        addButton("Open battery optimisation screen") { OemLauncher.launchBattery(this) }
+
+        addSection("Enforcement log (last ${RingLog.CAP})")
+        val log = EventLog.list(this)
+        if (log.isEmpty()) {
+            addNote("No passes recorded yet.")
+        } else {
+            log.forEach { addLogLine(it) }
+        }
+        val lastRun = EventLog.lastRun(this)
+        addNote(
+            "Manual/automatic fixes so far: ${EventLog.fixCount(this)} · last pass: " +
+                (if (lastRun == 0L) "never" else RingLog.stamp(lastRun))
+        )
+
+        addButton("Refresh") { render() }
+
+        val scroll = ScrollView(this).apply { addView(root) }
+        setContentView(scroll)
+    }
+
+    // ------------------------------------------------------------------ widgets
+
+    private fun addBanner(tier: Tier) {
+        val tv = TextView(this)
+        tv.text = "Current tier: ${tier.label}"
+        tv.textSize = 17f
+        tv.setTextColor(-1)
+        tv.setBackgroundColor(
+            when (tier) {
+                Tier.DEVICE_OWNER -> 0xFF14532D.toInt()
+                Tier.SECURE_SETTINGS -> 0xFF1E3A5F.toInt()
+                Tier.NOTIFY_ONLY -> 0xFF7F1D1D.toInt()
+            }
+        )
+        tv.setPadding(pad / 2, pad / 3, pad / 2, pad / 3)
+        root.addView(tv)
+    }
+
+    private fun addTitle(text: String) {
+        val tv = TextView(this)
+        tv.text = text
+        tv.textSize = 22f
+        tv.setTextColor(-1)
+        tv.setPadding(0, pad / 2, 0, pad / 2)
+        root.addView(tv)
+    }
+
+    private fun addSection(text: String) {
+        val tv = TextView(this)
+        tv.text = text.uppercase()
+        tv.textSize = 13f
+        tv.setTextColor(0xFF64748B.toInt())
+        tv.setPadding(0, pad, 0, pad / 3)
+        root.addView(tv)
+    }
+
+    private fun addStatus(text: String, ok: Boolean, critical: Boolean = false) {
+        val tv = TextView(this)
+        tv.text = if (ok) "✓  $text" else "✗  $text"
+        tv.textSize = 15f
+        tv.setTextColor(
+            when {
+                ok -> 0xFF4ADE80.toInt()
+                critical -> 0xFFFCA5A5.toInt()
+                else -> 0xFFFDE68A.toInt()
+            }
+        )
+        tv.setPadding(0, pad / 4, 0, pad / 4)
+        root.addView(tv)
+    }
+
+    private fun addNote(text: String) {
+        val tv = TextView(this)
+        tv.text = text
+        tv.textSize = 13f
+        tv.setTextColor(0xFFCBD5E1.toInt())
+        tv.setPadding(0, pad / 3, 0, pad / 3)
+        root.addView(tv)
+    }
+
+    private fun addLogLine(text: String) {
+        val tv = TextView(this)
+        tv.text = text
+        tv.textSize = 11f
+        tv.typeface = Typeface.MONOSPACE
+        tv.setTextColor(0xFF94A3B8.toInt())
+        tv.setPadding(0, 2, 0, 2)
+        root.addView(tv)
+    }
+
+    private fun addButton(text: String, onTap: () -> Unit) {
+        val b = Button(this)
+        b.text = text
+        b.setOnClickListener { onTap() }
+        root.addView(b)
+    }
+
+    private fun addCopyButton(text: String, payload: String) {
+        val b = Button(this)
+        b.text = text
+        b.setOnClickListener {
+            try {
+                val cm = getSystemService(ClipboardManager::class.java)
+                cm?.setPrimaryClip(ClipData.newPlainText("sentra-grant", payload))
+                Toast.makeText(this, "Copied — paste it into an adb shell", Toast.LENGTH_LONG).show()
+            } catch (t: Throwable) {
+                Toast.makeText(this, payload, Toast.LENGTH_LONG).show()
+            }
+        }
+        root.addView(b)
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            try {
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4100)
+            } catch (t: Throwable) {
+                // OEM may refuse pre-T flow — alerts then degrade to in-app only
+            }
+        }
     }
 }

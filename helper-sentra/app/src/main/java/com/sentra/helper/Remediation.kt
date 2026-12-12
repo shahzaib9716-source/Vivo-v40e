@@ -1,0 +1,149 @@
+package com.sentra.helper
+
+import android.content.Context
+import android.util.Log
+
+/**
+ * The single funnel every trigger goes through — observers, boot receiver, unlock receiver,
+ * jobs, workers and the UI's "Repair now" button — so the fix logic can only ever be wrong
+ * in one place (and the log always tells the same story).
+ *
+ * Triggers seen in the wild on OriginOS: the OEM rewrites ENABLED_ACCESSIBILITY_SERVICES when it
+ * force-stops the child, flips the accessibility master switch, or disables the component itself.
+ */
+object Remediation {
+
+    private const val TAG = "SentraRemediation"
+
+    /** Debounce: several triggers usually land together (settings write + state callback). */
+    private const val MIN_GAP_MS = 1_500L
+
+    /** Do not pad the 10-line log with "nothing to do" every screen-on. */
+    private const val OK_LOG_THROTTLE_MS = 60_000L
+
+    private const val KEY_LAST_OK_LOG = "last_ok_log_ms"
+
+    private val lock = Any()
+
+    @Volatile
+    private var lastRunAt = 0L
+
+    /**
+     * @param source who called us — becomes the log's third column, e.g.
+     *   "observer:enabled_accessibility_services", "unlock", "boot", "job:41", "manual".
+     * @return the outcome, or null when the pass was debounced away.
+     */
+    fun run(context: Context, source: String, force: Boolean = false): EnforceOutcome? {
+        synchronized(lock) {
+            val now = System.currentTimeMillis()
+            if (!force && now - lastRunAt < MIN_GAP_MS) {
+                Log.d(TAG, "debounced ($source)")
+                return null
+            }
+            lastRunAt = now
+        }
+
+        val app = context.applicationContext
+        EventLog.noteRunStart(app, System.currentTimeMillis())
+        val before = try {
+            Enforcer.health(app)
+        } catch (t: Throwable) {
+            Log.w(TAG, "health probe failed", t)
+            return null
+        }
+
+        if (!before.criticalHealthy) {
+            Log.w(TAG, "repair needed ($source): $before")
+        }
+
+        val outcome = try {
+            Enforcer.enforce(app, before)
+        } catch (t: Throwable) {
+            // A watchdog that dies on a surprise is worse than one that skips a beat.
+            EventLog.push(app, RingLog.line(nowMs(), source, "PASS", t.javaClass.simpleName))
+            return null
+        }
+
+        val harden = if (outcome.tier.isDeviceOwner) {
+            try {
+                Enforcer.hardenIfDeviceOwner(app)
+            } catch (t: Throwable) {
+                Log.w(TAG, "harden failed", t)
+                emptyList()
+            }
+        } else emptyList()
+
+        val adminNote = if (!before.adminActive) {
+            try {
+                Enforcer.adminNote(app)
+            } catch (t: Throwable) {
+                "device-admin probe failed (${t.javaClass.simpleName})"
+            }
+        } else null
+
+        val after = try {
+            Enforcer.health(app)
+        } catch (t: Throwable) {
+            before
+        }
+
+        val summary = summarize(source, outcome, harden, adminNote, after)
+        val loud = outcome.changed.isNotEmpty() || adminNote != null
+        if (loud || shouldLogQuiet(app, nowMs())) {
+            EventLog.push(app, summary)
+        }
+
+        if (outcome.changed.isNotEmpty()) {
+            EventLog.bumpFixCount(app)
+            Notifier.cancelAlert(app)
+            Notifier.alert(
+                app,
+                "Pinardin restored",
+                "${outcome.changed.size} repair(s) — ${outcome.tier.label} · $source",
+                openSettings = false
+            )
+        } else if (!after.criticalHealthy) {
+            Notifier.alert(
+                app,
+                "Pinardin still disabled",
+                if (outcome.tier.canWriteSecure) "remediation ran but the OS refused — $source"
+                else "tap to open the accessibility page · ${outcome.tier.label} · $source",
+                openSettings = true
+            )
+        } else if (after.notifListenerOn || after.adminActive) {
+            Notifier.cancelAlert(app)
+        }
+
+        Log.i(TAG, summary)
+        return outcome
+    }
+
+    private fun summarize(
+        source: String,
+        outcome: EnforceOutcome,
+        harden: List<String>,
+        adminNote: String?,
+        after: Health
+    ): String {
+        val what = when {
+            outcome.fixed -> "FIXED ${outcome.changed.size} item(s)"
+            after.criticalHealthy -> "OK"
+            else -> "STILL BROKEN"
+        }
+        val extra = buildList {
+            addAll(harden)
+            if (adminNote != null) add(adminNote)
+            addAll(outcome.blocked)
+        }
+        val detail = extra.distinct().joinToString("; ")
+        return RingLog.line(nowMs(), source, what, detail.ifEmpty { null })
+    }
+
+    private fun nowMs(): Long = System.currentTimeMillis()
+
+    private fun shouldLogQuiet(context: Context, nowMs: Long): Boolean {
+        val lastOk = SafeStore.getLong(context, KEY_LAST_OK_LOG, 0L)
+        if (nowMs - lastOk < OK_LOG_THROTTLE_MS) return false
+        return SafeStore.putLong(context, KEY_LAST_OK_LOG, nowMs)
+    }
+}

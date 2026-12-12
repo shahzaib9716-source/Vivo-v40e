@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.sentra.helper.KnowledgeMapTest" tests="9" skipped="0" failures="0" errors="0" timestamp="2026-12-12T23:40:24.326Z" hostname="srv2237513" time="0.011">
+  <properties/>
+  <testcase name="pref key isolates model and screen" classname="com.sentra.helper.KnowledgeMapTest" time="0.005"/>
+  <testcase name="model key is normalised" classname="com.sentra.helper.KnowledgeMapTest" time="0.0"/>
+  <testcase name="vivo screens all carry at least one candidate" classname="com.sentra.helper.KnowledgeMapTest" time="0.0"/>
+  <testcase name="parseRemembered is tolerant" classname="com.sentra.helper.KnowledgeMapTest" time="0.0"/>
+  <testcase name="target ids are unique inside a screen" classname="com.sentra.helper.KnowledgeMapTest" time="0.0"/>
+  <testcase name="out of range memory is ignored" classname="com.sentra.helper.KnowledgeMapTest" time="0.003"/>
+  <testcase name="iqoo and bbk brands are recognised as vivo" classname="com.sentra.helper.KnowledgeMapTest" time="0.0"/>
+  <testcase name="remembered index jumps to the front exactly once" classname="com.sentra.helper.KnowledgeMapTest" time="0.0"/>
+  <testcase name="no memory returns declaration order" classname="com.sentra.helper.KnowledgeMapTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

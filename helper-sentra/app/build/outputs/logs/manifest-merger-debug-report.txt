@@ -1,9 +1,9 @@
 -- Merging decision tree log ---
 manifest
-ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:1:1-14:12
-INJECTED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:1:1-14:12
-INJECTED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:1:1-14:12
-INJECTED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:1:1-14:12
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:1:1-100:12
+INJECTED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:1:1-100:12
+INJECTED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:1:1-100:12
+INJECTED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:1:1-100:12
 MERGED from [androidx.appcompat:appcompat-resources:1.7.0] /home/hermes/.gradle/caches/9.4.1/transforms/5a6e57d3d245f344d8eae5001faa9ae1/transformed/appcompat-resources-1.7.0/AndroidManifest.xml:2:1-7:12
 MERGED from [androidx.appcompat:appcompat:1.7.0] /home/hermes/.gradle/caches/9.4.1/transforms/171a9c77ab8f09dac9843cc43c7b5669/transformed/appcompat-1.7.0/AndroidManifest.xml:2:1-7:12
 MERGED from [androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:17:1-145:12
@@ -45,23 +45,95 @@ MERGED from [androidx.core:core-viewtree:1.0.0] /home/hermes/.gradle/caches/9.4.
 		INJECTED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml
 	android:versionName
 		INJECTED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml
+	xmlns:tools
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:2:3-49
 	android:versionCode
 		INJECTED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml
 	xmlns:android
 		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:1:11-69
 uses-permission#android.permission.RECEIVE_BOOT_COMPLETED
-ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:2:3-78
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:8:3-78
 MERGED from [androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:25:5-81
 MERGED from [androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:25:5-81
 	android:name
-		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:2:20-76
-uses-permission#android.permission.QUERY_ALL_PACKAGES
-ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:3:3-74
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:8:20-76
+uses-permission#android.permission.WRITE_SECURE_SETTINGS
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:9:3-10:42
+	tools:ignore
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:10:5-40
 	android:name
-		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:3:20-72
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:9:20-75
+uses-permission#android.permission.FOREGROUND_SERVICE
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:11:3-74
+MERGED from [androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:26:5-77
+MERGED from [androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:26:5-77
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:11:20-72
+uses-permission#android.permission.FOREGROUND_SERVICE_SPECIAL_USE
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:12:3-86
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:12:20-84
+uses-permission#android.permission.POST_NOTIFICATIONS
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:13:3-74
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:13:20-72
+uses-permission#android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:14:3-92
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:14:20-90
+queries
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:20:3-39:13
+package#com.pinaidea.pinaguardian.child
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:21:5-62
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:21:14-60
+package#com.iqoo.secure
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:22:5-46
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:22:14-44
+package#com.vivo.permissionmanager
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:23:5-57
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:23:14-55
+package#com.android.settings
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:24:5-51
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:24:14-49
+package#com.bbk.settings
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:25:5-47
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:25:14-45
+package#com.vivo.settings
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:26:5-48
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:26:14-46
+intent#action:name:android.settings.ACCESSIBILITY_SETTINGS
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:27:5-29:14
+action#android.settings.ACCESSIBILITY_SETTINGS
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:28:7-71
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:28:15-69
+intent#action:name:android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:30:5-32:14
+action#android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:31:7-86
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:31:15-84
+intent#action:name:android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:33:5-35:14
+action#android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:34:7-85
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:34:15-83
+intent#action:name:android.settings.APPLICATION_DETAILS_SETTINGS
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:36:5-38:14
+action#android.settings.APPLICATION_DETAILS_SETTINGS
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:37:7-77
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:37:15-75
 application
-ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:4:3-13:17
-INJECTED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:4:3-13:17
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:41:3-99:17
+INJECTED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:41:3-99:17
 MERGED from [androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:28:5-143:19
 MERGED from [androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:28:5-143:19
 MERGED from [androidx.emoji2:emoji2:1.3.0] /home/hermes/.gradle/caches/9.4.1/transforms/bf57c1bae370bb20378492ec05ef0e3a/transformed/emoji2-1.3.0/AndroidManifest.xml:23:5-33:19
@@ -83,57 +155,121 @@ MERGED from [androidx.versionedparcelable:versionedparcelable:1.1.1] /home/herme
 	android:appComponentFactory
 		ADDED from [androidx.core:core:1.16.0] /home/hermes/.gradle/caches/9.4.1/transforms/40e8e8c0a510ad40cf563524b0b17c85/transformed/core-1.16.0/AndroidManifest.xml:28:18-86
 	android:label
-		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:4:16-45
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:41:16-45
 	android:icon
-		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:4:46-80
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:41:46-80
 activity#com.sentra.helper.MainActivity
-ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:5:5-6:144
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:43:5-48:16
 	android:exported
-		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:5:44-67
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:43:44-67
 	android:name
-		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:5:15-43
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:43:15-43
 intent-filter#action:name:android.intent.action.MAIN+category:name:android.intent.category.LAUNCHER
-ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:5:68-6:133
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:44:7-47:23
 action#android.intent.action.MAIN
-ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:6:7-58
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:45:9-60
 	android:name
-		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:6:15-56
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:45:17-58
 category#android.intent.category.LAUNCHER
-ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:6:58-117
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:46:9-68
 	android:name
-		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:6:68-115
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:46:19-66
 receiver#com.sentra.helper.DeviceOwnerReceiver
-ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:7:5-11:16
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:51:5-55:16
 	android:exported
-		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:7:51-74
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:51:51-74
 	android:permission
-		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:8:7-64
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:52:7-64
 	android:name
-		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:7:15-50
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:51:15-50
 meta-data#android.app.device_admin
-ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:9:7-96
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:53:7-96
 	android:resource
-		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:9:58-94
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:53:58-94
 	android:name
-		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:9:18-57
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:53:18-57
 intent-filter#action:name:android.app.action.DEVICE_ADMIN_ENABLED
-ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:10:7-102
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:54:7-102
 action#android.app.action.DEVICE_ADMIN_ENABLED
-ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:10:22-86
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:54:22-86
 	android:name
-		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:10:30-84
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:54:30-84
 receiver#com.sentra.helper.BootReceiver
-ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:12:3-170
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:58:5-65:16
 	android:exported
-		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:12:42-66
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:58:44-68
+	android:priority
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:58:69-91
 	android:name
-		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:12:13-41
-intent-filter#action:name:android.intent.action.BOOT_COMPLETED
-ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:12:67-159
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:58:15-43
+intent-filter#action:name:android.intent.action.BOOT_COMPLETED+action:name:android.intent.action.DATE_CHANGED+action:name:android.intent.action.MY_PACKAGE_REPLACED+action:name:android.intent.action.QUICKBOOT_POWERON
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:59:7-64:23
 action#android.intent.action.BOOT_COMPLETED
-ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:12:82-143
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:60:9-70
 	android:name
-		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:12:90-141
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:60:17-68
+action#android.intent.action.QUICKBOOT_POWERON
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:61:9-73
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:61:17-71
+action#android.intent.action.MY_PACKAGE_REPLACED
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:62:9-75
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:62:17-73
+action#android.intent.action.DATE_CHANGED
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:63:9-68
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:63:17-66
+receiver#com.sentra.helper.UnlockReceiver
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:70:5-75:16
+	android:exported
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:70:46-70
+	android:priority
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:70:71-93
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:70:15-45
+intent-filter#action:name:android.intent.action.SCREEN_ON+action:name:android.intent.action.USER_PRESENT
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:71:7-74:23
+action#android.intent.action.USER_PRESENT
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:72:9-68
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:72:17-66
+action#android.intent.action.SCREEN_ON
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:73:9-65
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:73:17-63
+service#com.sentra.helper.WatcherService
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:79:5-87:15
+	android:exported
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:81:7-31
+	android:stopWithTask
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:83:7-35
+	android:foregroundServiceType
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:82:7-49
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:80:7-37
+property#android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:84:7-86:156
+	android:value
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:86:9-154
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:85:9-68
+service#com.sentra.helper.EnforcementJob
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:91:5-94:65
+	android:exported
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:93:7-31
+	android:permission
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:94:7-63
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:92:7-37
+service#com.sentra.helper.ExpeditedCheckJob
+ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:95:5-98:65
+	android:exported
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:97:7-31
+	android:permission
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:98:7-63
+	android:name
+		ADDED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:96:7-40
 uses-sdk
 INJECTED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml reason: use-sdk injection requested
 INJECTED from /home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml
@@ -224,10 +360,6 @@ uses-permission#android.permission.ACCESS_NETWORK_STATE
 ADDED from [androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:24:5-79
 	android:name
 		ADDED from [androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:24:22-76
-uses-permission#android.permission.FOREGROUND_SERVICE
-ADDED from [androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:26:5-77
-	android:name
-		ADDED from [androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:26:22-74
 provider#androidx.startup.InitializationProvider
 ADDED from [androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:29:9-37:20
 MERGED from [androidx.emoji2:emoji2:1.3.0] /home/hermes/.gradle/caches/9.4.1/transforms/bf57c1bae370bb20378492ec05ef0e3a/transformed/emoji2-1.3.0/AndroidManifest.xml:24:9-32:20

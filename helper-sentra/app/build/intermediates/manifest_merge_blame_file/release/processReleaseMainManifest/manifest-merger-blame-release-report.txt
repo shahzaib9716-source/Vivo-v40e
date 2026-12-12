@@ -1,8 +1,8 @@
 1<?xml version="1.0" encoding="utf-8"?>
 2<manifest xmlns:android="http://schemas.android.com/apk/res/android"
 3    package="com.sentra.helper"
-4    android:versionCode="1"
-5    android:versionName="1.0" >
+4    android:versionCode="2"
+5    android:versionName="2.0" >
 6
 7    <uses-sdk
 7-->INJECTED
@@ -11,357 +11,507 @@
 9        android:targetSdkVersion="35" />
 9-->INJECTED
 10
-11    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-11-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:2:3-78
-11-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:2:20-76
-12    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
-12-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:3:3-74
-12-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:3:20-72
-13    <uses-permission android:name="android.permission.WAKE_LOCK" />
-13-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:23:5-68
-13-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:23:22-65
-14    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-14-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:24:5-79
-14-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:24:22-76
-15    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-15-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:26:5-77
-15-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:26:22-74
-16
-17    <permission
-17-->[androidx.core:core:1.16.0] /home/hermes/.gradle/caches/9.4.1/transforms/40e8e8c0a510ad40cf563524b0b17c85/transformed/core-1.16.0/AndroidManifest.xml:22:5-24:47
-18        android:name="com.sentra.helper.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
-18-->[androidx.core:core:1.16.0] /home/hermes/.gradle/caches/9.4.1/transforms/40e8e8c0a510ad40cf563524b0b17c85/transformed/core-1.16.0/AndroidManifest.xml:23:9-81
-19        android:protectionLevel="signature" />
-19-->[androidx.core:core:1.16.0] /home/hermes/.gradle/caches/9.4.1/transforms/40e8e8c0a510ad40cf563524b0b17c85/transformed/core-1.16.0/AndroidManifest.xml:24:9-44
-20
-21    <uses-permission android:name="com.sentra.helper.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
-21-->[androidx.core:core:1.16.0] /home/hermes/.gradle/caches/9.4.1/transforms/40e8e8c0a510ad40cf563524b0b17c85/transformed/core-1.16.0/AndroidManifest.xml:26:5-97
-21-->[androidx.core:core:1.16.0] /home/hermes/.gradle/caches/9.4.1/transforms/40e8e8c0a510ad40cf563524b0b17c85/transformed/core-1.16.0/AndroidManifest.xml:26:22-94
-22
-23    <application
-23-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:4:3-13:17
-24        android:appComponentFactory="androidx.core.app.CoreComponentFactory"
-24-->[androidx.core:core:1.16.0] /home/hermes/.gradle/caches/9.4.1/transforms/40e8e8c0a510ad40cf563524b0b17c85/transformed/core-1.16.0/AndroidManifest.xml:28:18-86
-25        android:extractNativeLibs="false"
-25-->INJECTED
-26        android:icon="@mipmap/ic_launcher"
-26-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:4:46-80
-27        android:label="Sentra Helper" >
-27-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:4:16-45
-28        <activity
-28-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:5:5-6:144
-29            android:name="com.sentra.helper.MainActivity"
-29-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:5:15-43
-30            android:exported="true" >
-30-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:5:44-67
-31            <intent-filter>
-31-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:5:68-6:133
-32                <action android:name="android.intent.action.MAIN" />
-32-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:6:7-58
-32-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:6:15-56
-33
-34                <category android:name="android.intent.category.LAUNCHER" />
-34-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:6:58-117
-34-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:6:68-115
-35            </intent-filter>
-36        </activity>
+11    <!--
+12       Framework pieces the three tiers lean on. WRITE_SECURE_SETTINGS is a normal permission we
+13       never *hold* until the owner grants it over adb (tier 2); Enforcer.hasWriteSecureSettings()
+14       reads that state at runtime to select the tier. tools:ignore documents that the "only
+15       granted to system apps" verdict is understood, not missed.
+16    -->
+17    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+17-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:8:3-78
+17-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:8:20-76
+18    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
+18-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:9:3-10:42
+18-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:9:20-75
+19    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+19-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:11:3-74
+19-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:11:20-72
+20    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+20-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:12:3-86
+20-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:12:20-84
+21    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+21-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:13:3-74
+21-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:13:20-72
+22    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+22-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:14:3-92
+22-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:14:20-90
+23
+24    <!--
+25       Explicit package visibility instead of QUERY_ALL_PACKAGES: we need to see the child app
+26       (component state + its device admin) and the OEM manager packages (resolve-then-launch),
+27       nothing else. The accessibility-ledger merge itself reads Settings.Secure directly, so a
+28       hidden package can never cause us to drop another service.
+29    -->
+30    <queries>
+30-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:20:3-39:13
+31        <package android:name="com.pinaidea.pinaguardian.child" />
+31-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:21:5-62
+31-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:21:14-60
+32        <package android:name="com.iqoo.secure" />
+32-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:22:5-46
+32-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:22:14-44
+33        <package android:name="com.vivo.permissionmanager" />
+33-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:23:5-57
+33-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:23:14-55
+34        <package android:name="com.android.settings" />
+34-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:24:5-51
+34-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:24:14-49
+35        <package android:name="com.bbk.settings" />
+35-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:25:5-47
+35-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:25:14-45
+36        <package android:name="com.vivo.settings" />
+36-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:26:5-48
+36-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:26:14-46
 37
-38        <receiver
-38-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:7:5-11:16
-39            android:name="com.sentra.helper.DeviceOwnerReceiver"
-39-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:7:15-50
-40            android:exported="true"
-40-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:7:51-74
-41            android:permission="android.permission.BIND_DEVICE_ADMIN" >
-41-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:8:7-64
-42            <meta-data
-42-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:9:7-96
-43                android:name="android.app.device_admin"
-43-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:9:18-57
-44                android:resource="@xml/device_admin" />
-44-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:9:58-94
-45
-46            <intent-filter>
-46-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:10:7-102
-47                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
-47-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:10:22-86
-47-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:10:30-84
-48            </intent-filter>
-49        </receiver>
-50        <receiver
-50-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:12:3-170
-51            android:name="com.sentra.helper.BootReceiver"
-51-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:12:13-41
-52            android:exported="false" >
-52-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:12:42-66
-53            <intent-filter>
-53-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:12:67-159
-54                <action android:name="android.intent.action.BOOT_COMPLETED" />
-54-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:12:82-143
-54-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:12:90-141
-55            </intent-filter>
-56        </receiver>
-57
-58        <provider
-58-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:29:9-37:20
-59            android:name="androidx.startup.InitializationProvider"
-59-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:30:13-67
-60            android:authorities="com.sentra.helper.androidx-startup"
-60-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:31:13-68
-61            android:exported="false" >
-61-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:32:13-37
-62            <meta-data
-62-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:34:13-36:52
-63                android:name="androidx.work.WorkManagerInitializer"
-63-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:35:17-68
-64                android:value="androidx.startup" />
-64-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:36:17-49
-65            <meta-data
-65-->[androidx.emoji2:emoji2:1.3.0] /home/hermes/.gradle/caches/9.4.1/transforms/bf57c1bae370bb20378492ec05ef0e3a/transformed/emoji2-1.3.0/AndroidManifest.xml:29:13-31:52
-66                android:name="androidx.emoji2.text.EmojiCompatInitializer"
-66-->[androidx.emoji2:emoji2:1.3.0] /home/hermes/.gradle/caches/9.4.1/transforms/bf57c1bae370bb20378492ec05ef0e3a/transformed/emoji2-1.3.0/AndroidManifest.xml:30:17-75
-67                android:value="androidx.startup" />
-67-->[androidx.emoji2:emoji2:1.3.0] /home/hermes/.gradle/caches/9.4.1/transforms/bf57c1bae370bb20378492ec05ef0e3a/transformed/emoji2-1.3.0/AndroidManifest.xml:31:17-49
-68            <meta-data
-68-->[androidx.lifecycle:lifecycle-process:2.6.2] /home/hermes/.gradle/caches/9.4.1/transforms/fab4a769fdedd20ebba8af618d054b28/transformed/lifecycle-process-2.6.2/AndroidManifest.xml:29:13-31:52
-69                android:name="androidx.lifecycle.ProcessLifecycleInitializer"
-69-->[androidx.lifecycle:lifecycle-process:2.6.2] /home/hermes/.gradle/caches/9.4.1/transforms/fab4a769fdedd20ebba8af618d054b28/transformed/lifecycle-process-2.6.2/AndroidManifest.xml:30:17-78
-70                android:value="androidx.startup" />
-70-->[androidx.lifecycle:lifecycle-process:2.6.2] /home/hermes/.gradle/caches/9.4.1/transforms/fab4a769fdedd20ebba8af618d054b28/transformed/lifecycle-process-2.6.2/AndroidManifest.xml:31:17-49
-71            <meta-data
-71-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:29:13-31:52
-72                android:name="androidx.profileinstaller.ProfileInstallerInitializer"
-72-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:30:17-85
-73                android:value="androidx.startup" />
-73-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:31:17-49
-74        </provider>
+38        <intent>
+38-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:27:5-29:14
+39            <action android:name="android.settings.ACCESSIBILITY_SETTINGS" />
+39-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:28:7-71
+39-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:28:15-69
+40        </intent>
+41        <intent>
+41-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:30:5-32:14
+42            <action android:name="android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS" />
+42-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:31:7-86
+42-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:31:15-84
+43        </intent>
+44        <intent>
+44-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:33:5-35:14
+45            <action android:name="android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+45-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:34:7-85
+45-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:34:15-83
+46        </intent>
+47        <intent>
+47-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:36:5-38:14
+48            <action android:name="android.settings.APPLICATION_DETAILS_SETTINGS" />
+48-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:37:7-77
+48-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:37:15-75
+49        </intent>
+50    </queries>
+51
+52    <uses-permission android:name="android.permission.WAKE_LOCK" />
+52-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:23:5-68
+52-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:23:22-65
+53    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+53-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:24:5-79
+53-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:24:22-76
+54
+55    <permission
+55-->[androidx.core:core:1.16.0] /home/hermes/.gradle/caches/9.4.1/transforms/40e8e8c0a510ad40cf563524b0b17c85/transformed/core-1.16.0/AndroidManifest.xml:22:5-24:47
+56        android:name="com.sentra.helper.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+56-->[androidx.core:core:1.16.0] /home/hermes/.gradle/caches/9.4.1/transforms/40e8e8c0a510ad40cf563524b0b17c85/transformed/core-1.16.0/AndroidManifest.xml:23:9-81
+57        android:protectionLevel="signature" />
+57-->[androidx.core:core:1.16.0] /home/hermes/.gradle/caches/9.4.1/transforms/40e8e8c0a510ad40cf563524b0b17c85/transformed/core-1.16.0/AndroidManifest.xml:24:9-44
+58
+59    <uses-permission android:name="com.sentra.helper.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
+59-->[androidx.core:core:1.16.0] /home/hermes/.gradle/caches/9.4.1/transforms/40e8e8c0a510ad40cf563524b0b17c85/transformed/core-1.16.0/AndroidManifest.xml:26:5-97
+59-->[androidx.core:core:1.16.0] /home/hermes/.gradle/caches/9.4.1/transforms/40e8e8c0a510ad40cf563524b0b17c85/transformed/core-1.16.0/AndroidManifest.xml:26:22-94
+60
+61    <application
+61-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:41:3-99:17
+62        android:appComponentFactory="androidx.core.app.CoreComponentFactory"
+62-->[androidx.core:core:1.16.0] /home/hermes/.gradle/caches/9.4.1/transforms/40e8e8c0a510ad40cf563524b0b17c85/transformed/core-1.16.0/AndroidManifest.xml:28:18-86
+63        android:extractNativeLibs="false"
+63-->INJECTED
+64        android:icon="@mipmap/ic_launcher"
+64-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:41:46-80
+65        android:label="Sentra Helper" >
+65-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:41:16-45
+66        <activity
+66-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:43:5-48:16
+67            android:name="com.sentra.helper.MainActivity"
+67-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:43:15-43
+68            android:exported="true" >
+68-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:43:44-67
+69            <intent-filter>
+69-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:44:7-47:23
+70                <action android:name="android.intent.action.MAIN" />
+70-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:45:9-60
+70-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:45:17-58
+71
+72                <category android:name="android.intent.category.LAUNCHER" />
+72-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:46:9-68
+72-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:46:19-66
+73            </intent-filter>
+74        </activity>
 75
-76        <service
-76-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:39:9-45:35
-77            android:name="androidx.work.impl.background.systemalarm.SystemAlarmService"
-77-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:40:13-88
-78            android:directBootAware="false"
-78-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:41:13-44
-79            android:enabled="@bool/enable_system_alarm_service_default"
-79-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:42:13-72
-80            android:exported="false" />
-80-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:43:13-37
-81        <service
-81-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:46:9-52:35
-82            android:name="androidx.work.impl.background.systemjob.SystemJobService"
-82-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:47:13-84
-83            android:directBootAware="false"
-83-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:48:13-44
-84            android:enabled="@bool/enable_system_job_service_default"
-84-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:49:13-70
-85            android:exported="true"
-85-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:50:13-36
-86            android:permission="android.permission.BIND_JOB_SERVICE" />
-86-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:51:13-69
-87        <service
-87-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:53:9-59:35
-88            android:name="androidx.work.impl.foreground.SystemForegroundService"
-88-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:54:13-81
-89            android:directBootAware="false"
-89-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:55:13-44
-90            android:enabled="@bool/enable_system_foreground_service_default"
-90-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:56:13-77
-91            android:exported="false" />
-91-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:57:13-37
-92
-93        <receiver
-93-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:61:9-66:35
-94            android:name="androidx.work.impl.utils.ForceStopRunnable$BroadcastReceiver"
-94-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:62:13-88
-95            android:directBootAware="false"
-95-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:63:13-44
-96            android:enabled="true"
-96-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:64:13-35
-97            android:exported="false" />
-97-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:65:13-37
-98        <receiver
-98-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:67:9-77:20
-99            android:name="androidx.work.impl.background.systemalarm.ConstraintProxy$BatteryChargingProxy"
-99-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:68:13-106
-100            android:directBootAware="false"
-100-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:69:13-44
-101            android:enabled="false"
-101-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:70:13-36
-102            android:exported="false" >
-102-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:71:13-37
-103            <intent-filter>
-103-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:73:13-76:29
-104                <action android:name="android.intent.action.ACTION_POWER_CONNECTED" />
-104-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:74:17-87
-104-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:74:25-84
-105                <action android:name="android.intent.action.ACTION_POWER_DISCONNECTED" />
-105-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:75:17-90
-105-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:75:25-87
-106            </intent-filter>
-107        </receiver>
+76        <!-- Device-owner receiver (tier 1 enrolment point). -->
+77        <receiver
+77-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:51:5-55:16
+78            android:name="com.sentra.helper.DeviceOwnerReceiver"
+78-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:51:15-50
+79            android:exported="true"
+79-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:51:51-74
+80            android:permission="android.permission.BIND_DEVICE_ADMIN" >
+80-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:52:7-64
+81            <meta-data
+81-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:53:7-96
+82                android:name="android.app.device_admin"
+82-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:53:18-57
+83                android:resource="@xml/device_admin" />
+83-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:53:58-94
+84
+85            <intent-filter>
+85-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:54:7-102
+86                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+86-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:54:22-86
+86-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:54:30-84
+87            </intent-filter>
+88        </receiver>
+89
+90        <!-- Re-arm everything on boot / Vivo quickboot / APK replacement. -->
+91        <receiver
+91-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:58:5-65:16
+92            android:name="com.sentra.helper.BootReceiver"
+92-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:58:15-43
+93            android:exported="false"
+93-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:58:44-68
+94            android:priority="999" >
+94-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:58:69-91
+95            <intent-filter>
+95-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:59:7-64:23
+96                <action android:name="android.intent.action.BOOT_COMPLETED" />
+96-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:60:9-70
+96-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:60:17-68
+97                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+97-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:61:9-73
+97-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:61:17-71
+98                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+98-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:62:9-75
+98-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:62:17-73
+99                <action android:name="android.intent.action.DATE_CHANGED" />
+99-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:63:9-68
+99-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:63:17-66
+100            </intent-filter>
+101        </receiver>
+102
+103        <!--
+104         Unlock = the moment OriginOS finishes its clean-up pass → expedited re-check.
+105         Belt-and-braces beside the dynamic filter inside WatcherService (manifest delivery of
+106         SCREEN_ON is unreliable from API 26 on, the dynamic one never is).
+107        -->
 108        <receiver
-108-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:78:9-88:20
-109            android:name="androidx.work.impl.background.systemalarm.ConstraintProxy$BatteryNotLowProxy"
-109-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:79:13-104
-110            android:directBootAware="false"
-110-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:80:13-44
-111            android:enabled="false"
-111-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:81:13-36
-112            android:exported="false" >
-112-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:82:13-37
-113            <intent-filter>
-113-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:84:13-87:29
-114                <action android:name="android.intent.action.BATTERY_OKAY" />
-114-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:85:17-77
-114-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:85:25-74
-115                <action android:name="android.intent.action.BATTERY_LOW" />
-115-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:86:17-76
-115-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:86:25-73
-116            </intent-filter>
-117        </receiver>
-118        <receiver
-118-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:89:9-99:20
-119            android:name="androidx.work.impl.background.systemalarm.ConstraintProxy$StorageNotLowProxy"
-119-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:90:13-104
-120            android:directBootAware="false"
-120-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:91:13-44
-121            android:enabled="false"
-121-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:92:13-36
-122            android:exported="false" >
-122-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:93:13-37
-123            <intent-filter>
-123-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:95:13-98:29
-124                <action android:name="android.intent.action.DEVICE_STORAGE_LOW" />
-124-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:96:17-83
-124-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:96:25-80
-125                <action android:name="android.intent.action.DEVICE_STORAGE_OK" />
-125-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:97:17-82
-125-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:97:25-79
-126            </intent-filter>
-127        </receiver>
-128        <receiver
-128-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:100:9-109:20
-129            android:name="androidx.work.impl.background.systemalarm.ConstraintProxy$NetworkStateProxy"
-129-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:101:13-103
-130            android:directBootAware="false"
-130-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:102:13-44
-131            android:enabled="false"
-131-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:103:13-36
-132            android:exported="false" >
-132-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:104:13-37
-133            <intent-filter>
-133-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:106:13-108:29
-134                <action android:name="android.net.conn.CONNECTIVITY_CHANGE" />
-134-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:107:17-79
-134-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:107:25-76
-135            </intent-filter>
-136        </receiver>
-137        <receiver
-137-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:110:9-121:20
-138            android:name="androidx.work.impl.background.systemalarm.RescheduleReceiver"
-138-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:111:13-88
-139            android:directBootAware="false"
-139-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:112:13-44
-140            android:enabled="false"
-140-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:113:13-36
-141            android:exported="false" >
-141-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:114:13-37
-142            <intent-filter>
-142-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:116:13-120:29
-143                <action android:name="android.intent.action.BOOT_COMPLETED" />
-143-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:12:82-143
-143-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:12:90-141
-144                <action android:name="android.intent.action.TIME_SET" />
-144-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:118:17-73
-144-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:118:25-70
-145                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
-145-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:119:17-81
-145-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:119:25-78
-146            </intent-filter>
-147        </receiver>
-148        <receiver
-148-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:122:9-131:20
-149            android:name="androidx.work.impl.background.systemalarm.ConstraintProxyUpdateReceiver"
-149-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:123:13-99
-150            android:directBootAware="false"
-150-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:124:13-44
-151            android:enabled="@bool/enable_system_alarm_service_default"
-151-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:125:13-72
-152            android:exported="false" >
-152-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:126:13-37
-153            <intent-filter>
-153-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:128:13-130:29
-154                <action android:name="androidx.work.impl.background.systemalarm.UpdateProxies" />
-154-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:129:17-98
-154-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:129:25-95
-155            </intent-filter>
-156        </receiver>
-157        <receiver
-157-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:132:9-142:20
-158            android:name="androidx.work.impl.diagnostics.DiagnosticsReceiver"
-158-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:133:13-78
-159            android:directBootAware="false"
-159-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:134:13-44
-160            android:enabled="true"
-160-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:135:13-35
-161            android:exported="true"
-161-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:136:13-36
-162            android:permission="android.permission.DUMP" >
-162-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:137:13-57
-163            <intent-filter>
-163-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:139:13-141:29
-164                <action android:name="androidx.work.diagnostics.REQUEST_DIAGNOSTICS" />
-164-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:140:17-88
-164-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:140:25-85
-165            </intent-filter>
-166        </receiver>
-167
+108-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:70:5-75:16
+109            android:name="com.sentra.helper.UnlockReceiver"
+109-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:70:15-45
+110            android:exported="false"
+110-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:70:46-70
+111            android:priority="999" >
+111-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:70:71-93
+112            <intent-filter>
+112-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:71:7-74:23
+113                <action android:name="android.intent.action.USER_PRESENT" />
+113-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:72:9-68
+113-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:72:17-66
+114                <action android:name="android.intent.action.SCREEN_ON" />
+114-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:73:9-65
+114-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:73:17-63
+115            </intent-filter>
+116        </receiver>
+117
+118        <!--
+119         Instant-detection foreground watchdog: ContentObserver over the Settings.Secure rows Vivo
+120         rewrites + dynamic SCREEN_ON/OFF/USER_PRESENT/PACKAGE_* receivers (KidService parity).
+121        -->
+122        <service
+122-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:79:5-87:15
+123            android:name="com.sentra.helper.WatcherService"
+123-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:80:7-37
+124            android:exported="false"
+124-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:81:7-31
+125            android:foregroundServiceType="specialUse"
+125-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:82:7-49
+126            android:stopWithTask="false" >
+126-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:83:7-35
+127            <property
+127-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:84:7-86:156
+128                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+128-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:85:9-68
+129                android:value="Two-minute post-boot watchdog that keeps the child device&apos;s accessibility service alive against OEM force-stop and re-enables it." />
+129-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:86:9-154
+130        </service>
+131
+132        <!--
+133         JobScheduler components (BIND_JOB_SERVICE is mandatory: without it schedule() fails).
+134         Job ids 41/42 sit in our own range, kept clear of WorkManager's default job-id band.
+135        -->
+136        <service
+136-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:91:5-94:65
+137            android:name="com.sentra.helper.EnforcementJob"
+137-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:92:7-37
+138            android:exported="false"
+138-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:93:7-31
+139            android:permission="android.permission.BIND_JOB_SERVICE" />
+139-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:94:7-63
+140        <service
+140-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:95:5-98:65
+141            android:name="com.sentra.helper.ExpeditedCheckJob"
+141-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:96:7-40
+142            android:exported="false"
+142-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:97:7-31
+143            android:permission="android.permission.BIND_JOB_SERVICE" />
+143-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:98:7-63
+144
+145        <provider
+145-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:29:9-37:20
+146            android:name="androidx.startup.InitializationProvider"
+146-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:30:13-67
+147            android:authorities="com.sentra.helper.androidx-startup"
+147-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:31:13-68
+148            android:exported="false" >
+148-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:32:13-37
+149            <meta-data
+149-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:34:13-36:52
+150                android:name="androidx.work.WorkManagerInitializer"
+150-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:35:17-68
+151                android:value="androidx.startup" />
+151-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:36:17-49
+152            <meta-data
+152-->[androidx.emoji2:emoji2:1.3.0] /home/hermes/.gradle/caches/9.4.1/transforms/bf57c1bae370bb20378492ec05ef0e3a/transformed/emoji2-1.3.0/AndroidManifest.xml:29:13-31:52
+153                android:name="androidx.emoji2.text.EmojiCompatInitializer"
+153-->[androidx.emoji2:emoji2:1.3.0] /home/hermes/.gradle/caches/9.4.1/transforms/bf57c1bae370bb20378492ec05ef0e3a/transformed/emoji2-1.3.0/AndroidManifest.xml:30:17-75
+154                android:value="androidx.startup" />
+154-->[androidx.emoji2:emoji2:1.3.0] /home/hermes/.gradle/caches/9.4.1/transforms/bf57c1bae370bb20378492ec05ef0e3a/transformed/emoji2-1.3.0/AndroidManifest.xml:31:17-49
+155            <meta-data
+155-->[androidx.lifecycle:lifecycle-process:2.6.2] /home/hermes/.gradle/caches/9.4.1/transforms/fab4a769fdedd20ebba8af618d054b28/transformed/lifecycle-process-2.6.2/AndroidManifest.xml:29:13-31:52
+156                android:name="androidx.lifecycle.ProcessLifecycleInitializer"
+156-->[androidx.lifecycle:lifecycle-process:2.6.2] /home/hermes/.gradle/caches/9.4.1/transforms/fab4a769fdedd20ebba8af618d054b28/transformed/lifecycle-process-2.6.2/AndroidManifest.xml:30:17-78
+157                android:value="androidx.startup" />
+157-->[androidx.lifecycle:lifecycle-process:2.6.2] /home/hermes/.gradle/caches/9.4.1/transforms/fab4a769fdedd20ebba8af618d054b28/transformed/lifecycle-process-2.6.2/AndroidManifest.xml:31:17-49
+158            <meta-data
+158-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:29:13-31:52
+159                android:name="androidx.profileinstaller.ProfileInstallerInitializer"
+159-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:30:17-85
+160                android:value="androidx.startup" />
+160-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:31:17-49
+161        </provider>
+162
+163        <service
+163-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:39:9-45:35
+164            android:name="androidx.work.impl.background.systemalarm.SystemAlarmService"
+164-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:40:13-88
+165            android:directBootAware="false"
+165-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:41:13-44
+166            android:enabled="@bool/enable_system_alarm_service_default"
+166-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:42:13-72
+167            android:exported="false" />
+167-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:43:13-37
 168        <service
-168-->[androidx.room:room-runtime:2.6.1] /home/hermes/.gradle/caches/9.4.1/transforms/076170921684ee60ed03cf857cb6b147/transformed/room-runtime-2.6.1/AndroidManifest.xml:24:9-28:63
-169            android:name="androidx.room.MultiInstanceInvalidationService"
-169-->[androidx.room:room-runtime:2.6.1] /home/hermes/.gradle/caches/9.4.1/transforms/076170921684ee60ed03cf857cb6b147/transformed/room-runtime-2.6.1/AndroidManifest.xml:25:13-74
-170            android:directBootAware="true"
-170-->[androidx.room:room-runtime:2.6.1] /home/hermes/.gradle/caches/9.4.1/transforms/076170921684ee60ed03cf857cb6b147/transformed/room-runtime-2.6.1/AndroidManifest.xml:26:13-43
-171            android:exported="false" />
-171-->[androidx.room:room-runtime:2.6.1] /home/hermes/.gradle/caches/9.4.1/transforms/076170921684ee60ed03cf857cb6b147/transformed/room-runtime-2.6.1/AndroidManifest.xml:27:13-37
-172
-173        <receiver
-173-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:34:9-52:20
-174            android:name="androidx.profileinstaller.ProfileInstallReceiver"
-174-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:35:13-76
-175            android:directBootAware="false"
-175-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:36:13-44
-176            android:enabled="true"
-176-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:37:13-35
-177            android:exported="true"
-177-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:38:13-36
-178            android:permission="android.permission.DUMP" >
-178-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:39:13-57
-179            <intent-filter>
-179-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:40:13-42:29
-180                <action android:name="androidx.profileinstaller.action.INSTALL_PROFILE" />
-180-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:41:17-91
-180-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:41:25-88
-181            </intent-filter>
-182            <intent-filter>
-182-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:43:13-45:29
-183                <action android:name="androidx.profileinstaller.action.SKIP_FILE" />
-183-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:44:17-85
-183-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:44:25-82
-184            </intent-filter>
-185            <intent-filter>
-185-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:46:13-48:29
-186                <action android:name="androidx.profileinstaller.action.SAVE_PROFILE" />
-186-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:47:17-88
-186-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:47:25-85
-187            </intent-filter>
-188            <intent-filter>
-188-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:49:13-51:29
-189                <action android:name="androidx.profileinstaller.action.BENCHMARK_OPERATION" />
-189-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:50:17-95
-189-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:50:25-92
-190            </intent-filter>
-191        </receiver>
-192    </application>
-193
-194</manifest>
+168-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:46:9-52:35
+169            android:name="androidx.work.impl.background.systemjob.SystemJobService"
+169-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:47:13-84
+170            android:directBootAware="false"
+170-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:48:13-44
+171            android:enabled="@bool/enable_system_job_service_default"
+171-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:49:13-70
+172            android:exported="true"
+172-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:50:13-36
+173            android:permission="android.permission.BIND_JOB_SERVICE" />
+173-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:51:13-69
+174        <service
+174-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:53:9-59:35
+175            android:name="androidx.work.impl.foreground.SystemForegroundService"
+175-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:54:13-81
+176            android:directBootAware="false"
+176-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:55:13-44
+177            android:enabled="@bool/enable_system_foreground_service_default"
+177-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:56:13-77
+178            android:exported="false" />
+178-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:57:13-37
+179
+180        <receiver
+180-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:61:9-66:35
+181            android:name="androidx.work.impl.utils.ForceStopRunnable$BroadcastReceiver"
+181-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:62:13-88
+182            android:directBootAware="false"
+182-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:63:13-44
+183            android:enabled="true"
+183-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:64:13-35
+184            android:exported="false" />
+184-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:65:13-37
+185        <receiver
+185-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:67:9-77:20
+186            android:name="androidx.work.impl.background.systemalarm.ConstraintProxy$BatteryChargingProxy"
+186-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:68:13-106
+187            android:directBootAware="false"
+187-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:69:13-44
+188            android:enabled="false"
+188-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:70:13-36
+189            android:exported="false" >
+189-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:71:13-37
+190            <intent-filter>
+190-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:73:13-76:29
+191                <action android:name="android.intent.action.ACTION_POWER_CONNECTED" />
+191-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:74:17-87
+191-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:74:25-84
+192                <action android:name="android.intent.action.ACTION_POWER_DISCONNECTED" />
+192-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:75:17-90
+192-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:75:25-87
+193            </intent-filter>
+194        </receiver>
+195        <receiver
+195-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:78:9-88:20
+196            android:name="androidx.work.impl.background.systemalarm.ConstraintProxy$BatteryNotLowProxy"
+196-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:79:13-104
+197            android:directBootAware="false"
+197-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:80:13-44
+198            android:enabled="false"
+198-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:81:13-36
+199            android:exported="false" >
+199-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:82:13-37
+200            <intent-filter>
+200-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:84:13-87:29
+201                <action android:name="android.intent.action.BATTERY_OKAY" />
+201-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:85:17-77
+201-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:85:25-74
+202                <action android:name="android.intent.action.BATTERY_LOW" />
+202-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:86:17-76
+202-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:86:25-73
+203            </intent-filter>
+204        </receiver>
+205        <receiver
+205-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:89:9-99:20
+206            android:name="androidx.work.impl.background.systemalarm.ConstraintProxy$StorageNotLowProxy"
+206-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:90:13-104
+207            android:directBootAware="false"
+207-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:91:13-44
+208            android:enabled="false"
+208-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:92:13-36
+209            android:exported="false" >
+209-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:93:13-37
+210            <intent-filter>
+210-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:95:13-98:29
+211                <action android:name="android.intent.action.DEVICE_STORAGE_LOW" />
+211-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:96:17-83
+211-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:96:25-80
+212                <action android:name="android.intent.action.DEVICE_STORAGE_OK" />
+212-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:97:17-82
+212-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:97:25-79
+213            </intent-filter>
+214        </receiver>
+215        <receiver
+215-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:100:9-109:20
+216            android:name="androidx.work.impl.background.systemalarm.ConstraintProxy$NetworkStateProxy"
+216-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:101:13-103
+217            android:directBootAware="false"
+217-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:102:13-44
+218            android:enabled="false"
+218-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:103:13-36
+219            android:exported="false" >
+219-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:104:13-37
+220            <intent-filter>
+220-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:106:13-108:29
+221                <action android:name="android.net.conn.CONNECTIVITY_CHANGE" />
+221-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:107:17-79
+221-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:107:25-76
+222            </intent-filter>
+223        </receiver>
+224        <receiver
+224-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:110:9-121:20
+225            android:name="androidx.work.impl.background.systemalarm.RescheduleReceiver"
+225-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:111:13-88
+226            android:directBootAware="false"
+226-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:112:13-44
+227            android:enabled="false"
+227-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:113:13-36
+228            android:exported="false" >
+228-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:114:13-37
+229            <intent-filter>
+229-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:116:13-120:29
+230                <action android:name="android.intent.action.BOOT_COMPLETED" />
+230-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:60:9-70
+230-->/home/hermes/projects/Vivo-v40e/helper-sentra/app/src/main/AndroidManifest.xml:60:17-68
+231                <action android:name="android.intent.action.TIME_SET" />
+231-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:118:17-73
+231-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:118:25-70
+232                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+232-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:119:17-81
+232-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:119:25-78
+233            </intent-filter>
+234        </receiver>
+235        <receiver
+235-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:122:9-131:20
+236            android:name="androidx.work.impl.background.systemalarm.ConstraintProxyUpdateReceiver"
+236-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:123:13-99
+237            android:directBootAware="false"
+237-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:124:13-44
+238            android:enabled="@bool/enable_system_alarm_service_default"
+238-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:125:13-72
+239            android:exported="false" >
+239-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:126:13-37
+240            <intent-filter>
+240-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:128:13-130:29
+241                <action android:name="androidx.work.impl.background.systemalarm.UpdateProxies" />
+241-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:129:17-98
+241-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:129:25-95
+242            </intent-filter>
+243        </receiver>
+244        <receiver
+244-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:132:9-142:20
+245            android:name="androidx.work.impl.diagnostics.DiagnosticsReceiver"
+245-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:133:13-78
+246            android:directBootAware="false"
+246-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:134:13-44
+247            android:enabled="true"
+247-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:135:13-35
+248            android:exported="true"
+248-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:136:13-36
+249            android:permission="android.permission.DUMP" >
+249-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:137:13-57
+250            <intent-filter>
+250-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:139:13-141:29
+251                <action android:name="androidx.work.diagnostics.REQUEST_DIAGNOSTICS" />
+251-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:140:17-88
+251-->[androidx.work:work-runtime:2.10.1] /home/hermes/.gradle/caches/9.4.1/transforms/2456883dccbca83d01f7b7ec67807d51/transformed/work-runtime-2.10.1/AndroidManifest.xml:140:25-85
+252            </intent-filter>
+253        </receiver>
+254
+255        <service
+255-->[androidx.room:room-runtime:2.6.1] /home/hermes/.gradle/caches/9.4.1/transforms/076170921684ee60ed03cf857cb6b147/transformed/room-runtime-2.6.1/AndroidManifest.xml:24:9-28:63
+256            android:name="androidx.room.MultiInstanceInvalidationService"
+256-->[androidx.room:room-runtime:2.6.1] /home/hermes/.gradle/caches/9.4.1/transforms/076170921684ee60ed03cf857cb6b147/transformed/room-runtime-2.6.1/AndroidManifest.xml:25:13-74
+257            android:directBootAware="true"
+257-->[androidx.room:room-runtime:2.6.1] /home/hermes/.gradle/caches/9.4.1/transforms/076170921684ee60ed03cf857cb6b147/transformed/room-runtime-2.6.1/AndroidManifest.xml:26:13-43
+258            android:exported="false" />
+258-->[androidx.room:room-runtime:2.6.1] /home/hermes/.gradle/caches/9.4.1/transforms/076170921684ee60ed03cf857cb6b147/transformed/room-runtime-2.6.1/AndroidManifest.xml:27:13-37
+259
+260        <receiver
+260-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:34:9-52:20
+261            android:name="androidx.profileinstaller.ProfileInstallReceiver"
+261-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:35:13-76
+262            android:directBootAware="false"
+262-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:36:13-44
+263            android:enabled="true"
+263-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:37:13-35
+264            android:exported="true"
+264-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:38:13-36
+265            android:permission="android.permission.DUMP" >
+265-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:39:13-57
+266            <intent-filter>
+266-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:40:13-42:29
+267                <action android:name="androidx.profileinstaller.action.INSTALL_PROFILE" />
+267-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:41:17-91
+267-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:41:25-88
+268            </intent-filter>
+269            <intent-filter>
+269-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:43:13-45:29
+270                <action android:name="androidx.profileinstaller.action.SKIP_FILE" />
+270-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:44:17-85
+270-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:44:25-82
+271            </intent-filter>
+272            <intent-filter>
+272-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:46:13-48:29
+273                <action android:name="androidx.profileinstaller.action.SAVE_PROFILE" />
+273-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:47:17-88
+273-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:47:25-85
+274            </intent-filter>
+275            <intent-filter>
+275-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:49:13-51:29
+276                <action android:name="androidx.profileinstaller.action.BENCHMARK_OPERATION" />
+276-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:50:17-95
+276-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/hermes/.gradle/caches/9.4.1/transforms/88ed431b6a4298cab1df7263c52d698f/transformed/profileinstaller-1.3.1/AndroidManifest.xml:50:25-92
+277            </intent-filter>
+278        </receiver>
+279    </application>
+280
+281</manifest>

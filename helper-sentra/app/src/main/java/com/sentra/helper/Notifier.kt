@@ -1,0 +1,115 @@
+package com.sentra.helper
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.provider.Settings
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import android.util.Log
+
+/**
+ * Two channels: a quiet "watchdog alive" one for the foreground service, and an alert one that
+ * fires when remediation actually had to do something (or when we are stuck at tier 3 and the
+ * owner has to tap it themselves).
+ */
+object Notifier {
+
+    private const val TAG = "SentraNotifier"
+    const val CHANNEL_WATCH = "sentra_watchdog"
+    const val CHANNEL_ALERTS = "sentra_alerts"
+    const val ONGOING_ID = 4101
+    const val ALERT_ID = 4102
+
+    fun ensureChannels(context: Context) {
+        try {
+            val nm = context.getSystemService(NotificationManager::class.java) ?: return
+            if (nm.getNotificationChannel(CHANNEL_WATCH) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(
+                        CHANNEL_WATCH, "Watchdog", NotificationManager.IMPORTANCE_MIN
+                    ).apply { description = "Sentra helper running" }
+                )
+            }
+            if (nm.getNotificationChannel(CHANNEL_ALERTS) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(
+                        CHANNEL_ALERTS, "Pinardin enforcement", NotificationManager.IMPORTANCE_DEFAULT
+                    ).apply { description = "Fires when Pinardin defence had to act" }
+                )
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "channel creation failed", t)
+        }
+    }
+
+    /** Notification shown while the helper is a foreground service. */
+    fun ongoing(context: Context, tierLabel: String): Notification {
+        ensureChannels(context)
+        val open = PendingIntent.getActivity(
+            context, 0, Intent(context, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        return NotificationCompat.Builder(context, CHANNEL_WATCH)
+            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setContentTitle("Sentra Helper · watchdog")
+            .setContentText("Defending Pinardin · $tierLabel")
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setContentIntent(open)
+            .setOngoing(true)
+            .setShowWhen(false)
+            .build()
+    }
+
+    /** One-shot notice. [openSettings] deep-links the exact page that fixes it. */
+    fun alert(context: Context, title: String, text: String, openSettings: Boolean = true) {
+        try {
+            ensureChannels(context)
+            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+                Log.i(TAG, "notifications disabled — alert only logged")
+                return
+            }
+            // explicit revocable-permission check (POST_NOTIFICATIONS is runtime on 33+)
+            if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                Log.i(TAG, "POST_NOTIFICATIONS not granted — alert only logged")
+                return
+            }
+            val intent = if (openSettings) Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            } else {
+                Intent(context, MainActivity::class.java).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+            }
+            val pi = PendingIntent.getActivity(
+                context, 1, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val n = NotificationCompat.Builder(context, CHANNEL_ALERTS)
+                .setSmallIcon(android.R.drawable.stat_sys_warning)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setContentIntent(pi)
+                .setAutoCancel(true)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .build()
+            NotificationManagerCompat.from(context).notify(ALERT_ID, n)
+        } catch (t: Throwable) {
+            Log.w(TAG, "alert failed", t)
+        }
+    }
+
+    fun cancelAlert(context: Context) {
+        try {
+            NotificationManagerCompat.from(context).cancel(ALERT_ID)
+        } catch (t: Throwable) {
+            Log.w(TAG, "cancel failed", t)
+        }
+    }
+}
