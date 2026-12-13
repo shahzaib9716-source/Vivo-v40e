@@ -46,3 +46,12 @@ tests/ui/shots/
 functions/.env
 firebase-debug.log
 firestore-debug.log
+
+# --- Gradle / Android build artifacts ---
+**/build/
+.gradle/
+.cxx/
+local.properties
+*.apk
+*.aab
+*.dex
