@@ -13,7 +13,15 @@ object Reporter {
 
     enum class Action { BUMP_AND_ALERT, ALERT_ONLY, CANCEL_AND_QUIET, ALERT_STILL_DOWN, LISTENER_DOWN, ADMIN_OFF, PACKAGE_SUSPENDED }
 
-    data class Decision(val action: Action, val title: String, val body: String)
+    data class Decision(
+        val action: Action,
+        val title: String,
+        val body: String,
+        /** r36: machine-readable classification, assigned IN the producing branch. */
+        val kind: Kind = Kind.OTHER,
+        /** r36: primary structured reason ('' when the title/body already express it). */
+        val reason: String = ""
+    )
 
     /**
      * The production reporting decision. Rules, in priority order:
@@ -36,48 +44,20 @@ object Reporter {
         return d
     }
 
-    /** r35: STRUCTURED classification derived from the DECISION SHAPE, not English titles. */
+    /** r36: Kind/reason assigned IN the producing branches; classify only adds the
+     *  independent suspension fact (suppressed when the primary already expresses it). */
     fun classify(finalized: EnforceOutcome, after: Health?, d: Decision): Pair<Kind, String> {
-         val currentNo = after?.packageSuspensionTri == Enforcer.Tri.NO
-         val episodeOpen = after != null && after.suspensionEpisode != "CLEAR"
-         // PRIMARY kind = what the decision is ABOUT (repair accounting / observed-down /
-         // status); suspension evidence travels as an INDEPENDENT appended fact.
-         val primary = when {
-             d.action == Action.CANCEL_AND_QUIET -> Kind.OK_HEALTHY
-             after == null || after.observationUnknown -> Kind.STATUS_UNKNOWN
-             d.action == Action.PACKAGE_SUSPENDED -> Kind.SUSPENDED_CURRENT
-             d.title.startsWith("Pinardin settings verified") -> Kind.SETTINGS_ONLY_VERIFIED
-             d.action == Action.ALERT_STILL_DOWN -> Kind.PROTECTION_OFF
-             d.action == Action.LISTENER_DOWN -> Kind.LISTENER_OFF
-             d.action == Action.ADMIN_OFF -> Kind.ADMIN_OFF
-             finalized.verifiedItems.isNotEmpty() && episodeOpen -> Kind.PARTIAL
-             finalized.verifiedItems.isNotEmpty() -> Kind.FIXED_VERIFIED
-             finalized.changed.isNotEmpty() -> Kind.SUBMITTED_INCONCLUSIVE
-             // r35: zero submissions + healthy settings + historic-CLEAR + unavailable probe:
-             // the ALERT says "status unknown" — the KIND must agree (never OTHER →
-             // NOTHING_TO_VERIFY in the persisted log).
-             d.title.startsWith("Pinardin status unknown") -> Kind.STATUS_UNKNOWN
-             episodeOpen -> Kind.SUSPENSION_UNCONFIRMED
-             else -> Kind.OTHER
-         }
-         // Independent suspension fact appended once (never replaces the primary diagnosis).
-         val suspensionFact = when {
-             currentNo -> "child app suspended (observed)"
-             episodeOpen -> "suspension state unconfirmed"
-             else -> ""
-         }
-         val primaryQual = when {
-             primary == Kind.PARTIAL &&
-                 finalized.contradictedItems.size + finalized.unclassifiedItems.size > 0 ->
-                 "${finalized.contradictedItems.size + finalized.unclassifiedItems.size} unresolved"
-             primary == Kind.PROTECTION_OFF || primary == Kind.LISTENER_OFF ||
-                 primary == Kind.ADMIN_OFF || primary == Kind.SUSPENDED_CURRENT -> ""
-             else -> ""
-         }
-         // Compose: primary qualifier + suspension fact (deduped, at most one each).
-         val quals = listOf(primaryQual, suspensionFact).filter { it.isNotBlank() }.distinct()
-         return primary to quals.joinToString(" · ")
-     }
+        val currentNo = after?.packageSuspensionTri == Enforcer.Tri.NO
+        val episodeOpen = after != null && after.suspensionEpisode != "CLEAR"
+        val suspensionFact = when {
+            d.kind == Kind.SUSPENDED_CURRENT || d.kind == Kind.SUSPENSION_UNCONFIRMED -> ""
+            currentNo -> "child app suspended (observed)"
+            episodeOpen -> "suspension state unconfirmed"
+            else -> ""
+        }
+        val quals = listOf(d.reason, suspensionFact).filter { it.isNotBlank() }.distinct()
+        return d.kind to quals.joinToString(" · ")
+    }
 
     fun decideInner(finalized: EnforceOutcome, after: Health?): Decision {
         val criticalDown = after != null && !after.criticalHealthy
@@ -92,12 +72,14 @@ object Reporter {
         // snapshot with an observed-inactive admin must NOT claim unknown (r17).
         if (after == null || after.observationUnknown) {
             return Decision(Action.ALERT_ONLY, "Pinardin status unknown",
-                "status could not be verified — open the dashboard to retry")
+                "status could not be verified — open the dashboard to retry",
+                Kind.STATUS_UNKNOWN, "")
         }
         // Defensive: postCheckUnknown without snapshot-unknown backing is still unverifiable.
         if (finalized.postCheckUnknown) {
             return Decision(Action.ALERT_ONLY, "Pinardin status unknown",
-                "status could not be verified — open the dashboard to retry")
+                "status could not be verified — open the dashboard to retry",
+                Kind.STATUS_UNKNOWN, "")
         }
 
         // r25/r27: suspension reporting — DISTINCT cases, not one collapsed flag:
@@ -128,34 +110,43 @@ object Reporter {
             return when {
                 criticalDown -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin partly restored (critical item down at final check)",
-                    "${finalized.verifiedCount} verified item(s) · a critical item is down at the final check")
+                    "${finalized.verifiedCount} verified item(s) · a critical item is down at the final check",
+                    Kind.PARTIAL, "a critical item is down at the final check")
                 // r32: present-tense suspension ONLY on an affirmative final NO; everything
                 // else open is neutral/unconfirmed.
                 currentNo -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin partly restored (child app suspended)",
-                    "${finalized.verifiedCount} verified · child app is suspended")
+                    "${finalized.verifiedCount} verified · child app is suspended",
+                    Kind.PARTIAL, "child app suspended (observed)")
                 packageSuspended -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin partly restored (suspension state unconfirmed)",
-                    "${finalized.verifiedCount} verified · suspension state could not be re-verified")
+                    "${finalized.verifiedCount} verified · suspension state could not be re-verified",
+                    Kind.PARTIAL, "suspension state unconfirmed")
                 unresolved > 0 -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin partly restored (some items unresolved)",
-                    "${finalized.verifiedCount} verified · $unresolved unresolved")
+                    "${finalized.verifiedCount} verified · $unresolved unresolved",
+                    Kind.PARTIAL, "$unresolved unresolved item(s)")
                 secondaryDown -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin partly restored (listener off at final check)",
-                    "${finalized.verifiedCount} verified · notification listener off at final check")
+                    "${finalized.verifiedCount} verified · notification listener off at final check",
+                    Kind.PARTIAL, "notification listener off at the final check")
                 adminObservedOff -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin partly restored (device admin off)",
-                    "${finalized.verifiedCount} verified · device-admin is inactive")
+                    "${finalized.verifiedCount} verified · device-admin is inactive",
+                    Kind.PARTIAL, "device-admin inactive (observed)")
                 // r33: historic-CLEAR + unavailable final suspension probe → the aggregate
                 // "restored (verified)" claim is scoped to WHAT WAS VERIFIED.
                 suspensionCertaintyUnknown -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin settings verified (overall status unconfirmed)",
-                    "${finalized.verifiedCount} verified · suspension state could not be re-verified")
+                    "${finalized.verifiedCount} verified · suspension state could not be re-verified",
+                    Kind.SETTINGS_ONLY_VERIFIED, "suspension state could not be re-verified")
                 after.affirmativelyHealthy -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin restored (verified)",
-                    "${finalized.verifiedCount} verified repair(s)")
+                    "${finalized.verifiedCount} verified repair(s)",
+                    Kind.FIXED_VERIFIED, "")
                 else -> Decision(Action.BUMP_AND_ALERT, "Pinardin partly restored",
-                    "${finalized.verifiedCount} verified · secondary checks pending")
+                    "${finalized.verifiedCount} verified · secondary checks pending",
+                    Kind.PARTIAL, "secondary checks pending")
             }
         }
 
@@ -164,22 +155,28 @@ object Reporter {
             return when {
                 criticalDown -> Decision(Action.ALERT_ONLY,
                     "Pinardin repair uncertain (critical item down at final check)",
-                    "changes submitted but unverified — check the dashboard")
+                    "changes submitted but unverified — check the dashboard",
+                    Kind.SUBMITTED_INCONCLUSIVE, "a critical item is down at the final check")
                 // r32: present-tense only with affirmative final NO; otherwise neutral.
                 currentNo -> Decision(Action.ALERT_ONLY,
                     "Pinardin repair uncertain (child app suspended)",
-                    "changes submitted but unverified — child app is suspended")
+                    "changes submitted but unverified — child app is suspended",
+                    Kind.SUBMITTED_INCONCLUSIVE, "child app suspended (observed)")
                 packageSuspended -> Decision(Action.ALERT_ONLY,
                     "Pinardin repair uncertain (suspension state unconfirmed)",
-                    "changes submitted but unverified — suspension state could not be re-verified")
+                    "changes submitted but unverified — suspension state could not be re-verified",
+                    Kind.SUBMITTED_INCONCLUSIVE, "suspension state unconfirmed")
                 secondaryDown -> Decision(Action.ALERT_ONLY,
                     "Pinardin repair uncertain (listener off at final check)",
-                    "changes submitted but unverified — check the dashboard")
+                    "changes submitted but unverified — check the dashboard",
+                    Kind.SUBMITTED_INCONCLUSIVE, "notification listener off at the final check")
                 adminObservedOff -> Decision(Action.ALERT_ONLY,
                     "Pinardin repair uncertain (device admin off)",
-                    "changes submitted but unverified — device-admin is inactive")
+                    "changes submitted but unverified — device-admin is inactive",
+                    Kind.SUBMITTED_INCONCLUSIVE, "device-admin inactive (observed)")
                 else -> Decision(Action.ALERT_ONLY, "Pinardin repair uncertain",
-                    "changes submitted but unverified — check the dashboard")
+                    "changes submitted but unverified — check the dashboard",
+                    Kind.SUBMITTED_INCONCLUSIVE, "")
             }
         }
 
@@ -193,17 +190,19 @@ object Reporter {
                 else -> "a required protection"
             }
             return Decision(Action.ALERT_STILL_DOWN, "Pinardin protection off",
-                "$which is off — check the dashboard")
+                "$which is off — check the dashboard", Kind.PROTECTION_OFF, "$which off (observed)")
         }
         // r16: listener-only failure gets its OWN diagnosis — the whole app is NOT disabled.
         if (secondaryDown) {
             return Decision(Action.LISTENER_DOWN, "Pinardin listener needs attention",
-                "the notification listener is off — check the dashboard")
+                "the notification listener is off — check the dashboard",
+                Kind.LISTENER_OFF, "notification listener off (observed)")
         }
         // r17: known-inactive admin (everything else healthy) is its OWN observed state too.
         if (adminObservedOff) {
             return Decision(Action.ADMIN_OFF, "Pinardin device-admin inactive",
-                "the device-admin component is off — check the dashboard")
+                "the device-admin component is off — check the dashboard",
+                Kind.ADMIN_OFF, "device-admin inactive (observed)")
         }
         // r25: OBSERVED child suspension — its own no-submission diagnosis; healthy settings
         // snapshot is NOT proof the suspension cleared. r26: UNCONFIRMED (follow-up probe
@@ -212,9 +211,11 @@ object Reporter {
             // r32: PACKAGE_SUSPENDED (present tense) only on affirmative final NO; otherwise
             // a neutral unconfirmed alert. Bodies never mention "previous suspension".
             return if (currentNo) Decision(Action.PACKAGE_SUSPENDED, "Pinardin child app suspended",
-                "the child app is suspended — check the dashboard")
+                "the child app is suspended — check the dashboard",
+                Kind.SUSPENDED_CURRENT, "child app suspended (observed)")
             else Decision(Action.ALERT_ONLY, "Pinardin status unknown (suspension state unconfirmed)",
-                "suspension state could not be re-verified — check the dashboard")
+                "suspension state could not be re-verified — check the dashboard",
+                Kind.SUSPENSION_UNCONFIRMED, "suspension state unconfirmed")
         }
 
         // 5. no submissions, affirmatively healthy
@@ -222,14 +223,17 @@ object Reporter {
             // r33: healthy-CANCEL also requires a certain suspension read.
             if (suspensionCertaintyUnknown) {
                 return Decision(Action.ALERT_ONLY, "Pinardin settings verified (overall status unconfirmed)",
-                    "suspension state could not be re-verified — check the dashboard")
+                    "suspension state could not be re-verified — check the dashboard",
+                    Kind.SETTINGS_ONLY_VERIFIED, "suspension state could not be re-verified")
             }
-            return Decision(Action.CANCEL_AND_QUIET, "Pinardin quiet", "")
+            return Decision(Action.CANCEL_AND_QUIET, "Pinardin quiet", "",
+                Kind.OK_HEALTHY, "")
         }
 
         // 6. no submissions, snapshot readable but unknown evidence.
         return Decision(Action.ALERT_ONLY, "Pinardin status unknown",
-            "some readings unverified — open the dashboard to retry")
+            "some readings unverified — open the dashboard to retry",
+            Kind.STATUS_UNKNOWN, "")
     }
 
     /**
