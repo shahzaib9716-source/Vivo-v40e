@@ -287,15 +287,6 @@ object Enforcer {
         false
     }
 
-    /**
-     * TRUE when any critical observation is UNAVAILABLE rather than affirmatively on/off.
-     * A pass where evidence is missing can never be announced "verified" — Remediation gates
-     * its celebration on this staying false.
-     */
-    fun hasUnknownObservation(context: Context): Boolean =
-        isMasterAccessibilityOnTri(context) == null ||
-            isPinardinServiceComponentEnabledTri(context) == null
-
     fun health(context: Context): Health {
         // ONE SNAPSHOT: every probe runs exactly once HERE, storing its TRI-STATE result so
         // an unavailable read is never worn as ON or OFF anywhere downstream.
