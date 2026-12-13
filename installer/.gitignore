@@ -1,5 +1,6 @@
 # Gradle / Android build output
-build/
+/build/
+/app/build/
 .gradle/
 local.properties
 *.iml
@@ -9,7 +10,17 @@ local.properties
 *.apk
 *.ap_
 *.aab
+*.apk.idsig
 
 # Signing material (debug.keystore is committed on purpose - see README)
 *.jks
+*.keystore
 !app/debug.keystore
+keystore.properties
+
+# Env/secrets
+.env
+.env.*
+!.env.example
+.secret.local
+!.secret.local.example

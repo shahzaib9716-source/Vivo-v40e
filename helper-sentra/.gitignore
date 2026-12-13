@@ -14,10 +14,9 @@ local.properties
 *.ap_
 *.apk.idsig
 
-# Signing material (debug.keystore is committed on purpose - see README)
+# Signing material
 *.jks
 *.keystore
-!app/debug.keystore
 keystore.properties
 
 # Env/secrets
@@ -25,3 +24,4 @@ keystore.properties
 .env.*
 !.env.example
 .secret.local
+!.secret.local.example

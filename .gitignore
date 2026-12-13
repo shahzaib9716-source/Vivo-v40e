@@ -36,6 +36,8 @@ yarn-error.*
 .env
 .env.*
 !.env.example
+.secret.local
+!.secret.local.example
 
 # typescript
 *.tsbuildinfo
@@ -47,9 +49,6 @@ example
 /android
 tests/ui/shots/
 
-functions/.env
-functions/.env.*
-functions/.secret.local
 firebase-debug.log
 firestore-debug.log
 
