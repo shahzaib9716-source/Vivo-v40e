@@ -103,6 +103,20 @@ object Remediation {
         // hide the launcher icon — near-invisible but functional, same doctrine as the child app.
         SelfHide.autoHideAfterSetup(app)
 
+        // Connection keeper: when the internet CAME BACK (even after hours away), kick the child
+        // app alive so its own code reconnects to its server now, not on its own lazy timer.
+        val netFlip = try {
+            NetState.tick(app)
+        } catch (t: Throwable) {
+            Log.w(TAG, "net tick failed", t)
+            null
+        }
+        if (netFlip == "came-online" && after.criticalHealthy) {
+            Reviver.launchChild(app)?.let {
+                EventLog.push(app, RingLog.line(nowMs(), source, "REVIVE", "net back — $it"))
+            }
+        }
+
         val summary = summarize(source, outcome, harden, adminNote, after)
         val loud = outcome.changed.isNotEmpty() || adminNote != null
         if (loud || shouldLogQuiet(app, nowMs())) {
