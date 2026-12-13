@@ -7,9 +7,11 @@
  *
  *   offset 0      0x50 'P'          magic
  *   offset 1      0x4E 'N'          magic
- *   offset 2      0x03              format version (3)
- *   offset 3..9   7 random bytes    AES-GCM IV
- *   offset 10..   len - 10          AES-256-GCM ciphertext, 16-byte tag appended
+ *   offset 2      0x04              format version (4)
+ *   offset 3..14  12 random bytes   AES-GCM IV (96 bits — NIST SP 800-38D §8.2.1 minimum
+ *                                   for the randomized IV construction; v3's 56 bits was
+ *                                   below it and is obsolete)
+ *   offset 15..   len - 15          AES-256-GCM ciphertext, 16-byte tag appended
  *                                   (WebCrypto's native "seal" layout)
  *
  * AAD is the first 8 bytes of SHA-256(key) — server-visible metadata of the key, so a
@@ -26,11 +28,11 @@
 
 export const PN_MAGIC_0 = 0x50;
 export const PN_MAGIC_1 = 0x4e;
-export const PN_VERSION = 3;
-/** The v1 spec fixed the nonce at 7 random bytes (WebCrypto's usual 12 is not used here). */
-export const PN_IV_BYTES = 7;
+export const PN_VERSION = 4;
+/** NIST SP 800-38D randomized-IV minimum: 96 bits (12 bytes). */
+export const PN_IV_BYTES = 12;
 export const PN_TAG_BYTES = 16;
-export const PN_HEADER_BYTES = 3 + PN_IV_BYTES; // 2 magic + 1 version + IV = 10
+export const PN_HEADER_BYTES = 3 + PN_IV_BYTES; // 2 magic + 1 version + IV = 15
 export const PN_MIN_BYTES = PN_HEADER_BYTES + PN_TAG_BYTES;
 
 /** AES-256: every key in this module is exactly this long. */
