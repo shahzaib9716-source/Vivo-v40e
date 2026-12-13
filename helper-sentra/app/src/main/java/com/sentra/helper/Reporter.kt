@@ -32,6 +32,39 @@ object Reporter {
      *  6. No submissions, unknown snapshot → status-unknown alert (never silent).
      */
     fun decide(finalized: EnforceOutcome, after: Health?): Decision {
+        val d = decideInner(finalized, after)
+        return d
+    }
+
+    /**
+     * r34: STRUCTURED classification derived alongside the decision. Frozen into the
+     * PassReport; the summary formatter switches on this — never on English titles.
+     */
+    fun classify(finalized: EnforceOutcome, after: Health?, d: Decision): Pair<Kind, String> {
+        val currentNo = after?.packageSuspensionTri == Enforcer.Tri.NO
+        val certaintyUnknown = after != null &&
+            after.packageSuspensionTri != Enforcer.Tri.YES &&
+            after.packageSuspensionTri != Enforcer.Tri.NO
+        val episodeOpen = after != null && after.suspensionEpisode != "CLEAR"
+        return when {
+            d.action == Action.CANCEL_AND_QUIET -> Kind.OK_HEALTHY to ""
+            after == null || after.observationUnknown -> Kind.STATUS_UNKNOWN to ""
+            currentNo -> Kind.SUSPENDED_CURRENT to "child app suspended (observed)"
+            episodeOpen -> Kind.SUSPENSION_UNCONFIRMED to "suspension state unconfirmed"
+            d.action == Action.BUMP_AND_ALERT && d.title.startsWith("Pinardin restored") ->
+                Kind.FIXED_VERIFIED to ""
+            d.title.contains("settings verified") -> Kind.SETTINGS_ONLY_VERIFIED to
+                "suspension state could not be re-verified"
+            d.action == Action.ALERT_STILL_DOWN -> Kind.PROTECTION_OFF to ""
+            d.action == Action.LISTENER_DOWN -> Kind.LISTENER_OFF to ""
+            d.action == Action.ADMIN_OFF -> Kind.ADMIN_OFF to ""
+            d.title.contains("partly restored") -> Kind.PARTIAL to ""
+            finalized.changed.isNotEmpty() -> Kind.SUBMITTED_INCONCLUSIVE to ""
+            else -> Kind.OTHER to ""
+        }
+    }
+
+    fun decideInner(finalized: EnforceOutcome, after: Health?): Decision {
         val criticalDown = after != null && !after.criticalHealthy
         // r14: secondary (listener) affirmatively down while the critical path is up is its
         // OWN honest state — not "unknown", not "healthy".
@@ -188,10 +221,30 @@ object Reporter {
      * r14: FREEZE the decision into an immutable, carried-with-the-pass report. Once frozen,
      * no later re-probe can change the words any surface shows for this pass.
      */
-    data class PassReport(val action: Action, val title: String, val body: String)
+    /**
+     * r32/r34: THE frozen report carries a STRUCTURED classification + suspension
+     * qualification. Consumers (summary/formatter) use these fields, never title substrings.
+     */
+    /** r34: machine-readable report classification for the summary formatter. */
+    enum class Kind {
+        OK_HEALTHY, FIXED_VERIFIED, SETTINGS_ONLY_VERIFIED, PARTIAL, SUSPENDED_CURRENT,
+        SUSPENSION_UNCONFIRMED, SUBMITTED_INCONCLUSIVE, STATUS_UNKNOWN, PROTECTION_OFF,
+        LISTENER_OFF, ADMIN_OFF, OTHER
+    }
+
+    data class PassReport(
+        val action: Action,
+        val title: String,
+        val body: String,
+        /** machine-readable classification for summary formatting. */
+        val kind: Kind = Kind.OTHER,
+        /** why-qualifier text for the persisted log ('' = none). */
+        val qualification: String = ""
+    )
 
     fun freeze(finalized: EnforceOutcome, after: Health?): PassReport {
         val d = decide(finalized, after)
-        return PassReport(d.action, d.title, d.body)
+        val (kind, qualification) = classify(finalized, after, d)
+        return PassReport(d.action, d.title, d.body, kind, qualification)
     }
 }

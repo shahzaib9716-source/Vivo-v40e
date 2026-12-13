@@ -26,7 +26,8 @@ class UnknownObservationTest {
         a11yServiceOn = a11yServiceOn, a11yMasterOn = a11yMasterOn,
         notifListenerOn = notifListenerOn, adminActive = adminActive,
         serviceComponentReachable = serviceComponentReachable, batteryIgnored = batteryIgnored,
-        observationUnknown = observationUnknown, unknownObservationFields = unknownFields
+        observationUnknown = observationUnknown, unknownObservationFields = unknownFields,
+        packageSuspensionTri = Enforcer.Tri.YES // r34 certain suspension read for fixtures
     )
 
     private fun verifiedOutcome(h: Health) = EnforceOutcome(

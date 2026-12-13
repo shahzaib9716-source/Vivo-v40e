@@ -93,14 +93,15 @@ data class Health(
 ) {
     val criticalHealthy: Boolean get() = a11yServiceOn && a11yMasterOn && serviceComponentReachable
     /**
-     * Affirmatively ALL GOOD, with no unknown evidence: the only basis for "healthy" claims.
-     * r12: listener inclusion is deliberate — the r11/r12 reviews showed criticalHealthy
-     * excluding notifListenerOn let contradicted listener repairs pass as healthy.
-     * r16: adminActive included — an unqualified "healthy" is a claim about the WHOLE app;
-     * an inactive admin contradicts it (fullyHealthy ≡ affirmativelyHealthy now).
+     * r34: TWO-TIER health. [affirmativelyHealthy] = WHOLE-app health INCLUDING a certain
+     * affirmative suspension read (YES); it drives every aggregate success/cancel decision.
+     * [settingsAffirmativelyHealthy] = the settings fields only (suspension state may be
+     * unverified) — NEVER grounds an aggregate claim or completed-setup action on its own.
      */
-    val affirmativelyHealthy: Boolean
+    val settingsAffirmativelyHealthy: Boolean
         get() = criticalHealthy && notifListenerOn && adminActive && !observationUnknown
+    val affirmativelyHealthy: Boolean
+        get() = settingsAffirmativelyHealthy && packageSuspensionTri == Enforcer.Tri.YES
     val fullyHealthy: Boolean get() = affirmativelyHealthy
 }
 

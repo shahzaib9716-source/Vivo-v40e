@@ -96,7 +96,8 @@ class RoundNineDecisionsTest {
             adminActive = true, serviceComponentReachable = true, batteryIgnored = true,
             observationUnknown = false, unknownObservationFields = emptyList(),
             serviceTriState = true, masterTriState = true, listenerTriState = true,
-            componentTriState = Enforcer.Tri.YES
+            componentTriState = Enforcer.Tri.YES,
+            packageSuspensionTri = Enforcer.Tri.YES // r34 certain suspension read
         )
         assertTrue(h.affirmativelyHealthy)
         assertTrue(verifiedFlag(h, changedNonEmpty = true))

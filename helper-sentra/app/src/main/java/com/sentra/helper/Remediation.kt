@@ -276,27 +276,31 @@ object Remediation {
         after: Health?,
         report: Reporter.PassReport
     ): String {
-        val what = when (report.action) {
-            Reporter.Action.BUMP_AND_ALERT ->
-                if (report.title.contains("partly"))
-                    "PARTIAL: ${outcome.verifiedCount} verified${qualifier(report.title)}"
-                else "FIXED+VERIFIED ${outcome.verifiedCount} item(s)"
-            Reporter.Action.ALERT_ONLY ->
-                if (report.title.contains("status unknown"))
-                    // r23: preserve the submission record in unknown-status summaries WITHOUT
-                    // implying success — the audit trail keeps the attempt visible.
-                    "STATUS UNKNOWN (cause not determined)" +
-                        (if (outcome.changed.isNotEmpty())
-                            " · ${outcome.changed.size} submission(s) pending evidence" else "")
-                // r20: preserve known-down qualifications on uncertain submissions too.
-                else "SUBMITTED, verification inconclusive${qualifier(report.title)}"
-            Reporter.Action.ALERT_STILL_DOWN -> "PROTECTION OFF — see dashboard"
-            Reporter.Action.LISTENER_DOWN -> "LISTENER OFF — see dashboard"
-            Reporter.Action.ADMIN_OFF -> "ADMIN INACTIVE — see dashboard"
-            // r25: observed child suspension gets its own log status.
-            Reporter.Action.PACKAGE_SUSPENDED -> "CHILD APP SUSPENDED — see dashboard"
-            Reporter.Action.CANCEL_AND_QUIET -> "OK (verified healthy)"
+        // r34: structured classification — NEVER title substrings. The frozen report's Kind
+        // decides the summary line; its qualification text is appended verbatim.
+        val what = when (report.kind) {
+            Reporter.Kind.OK_HEALTHY -> "OK (verified healthy)"
+            Reporter.Kind.FIXED_VERIFIED -> "FIXED+VERIFIED ${outcome.verifiedCount} item(s)"
+            Reporter.Kind.SETTINGS_ONLY_VERIFIED ->
+                "SETTINGS VERIFIED ${outcome.verifiedCount} item(s) — overall status unconfirmed"
+            Reporter.Kind.PARTIAL ->
+                "PARTIAL: ${outcome.verifiedCount} verified"
+            Reporter.Kind.SUSPENDED_CURRENT -> "CHILD APP SUSPENDED — see dashboard"
+            Reporter.Kind.SUSPENSION_UNCONFIRMED -> "SUSPENSION STATE UNCONFIRMED"
+            Reporter.Kind.SUBMITTED_INCONCLUSIVE ->
+                "SUBMITTED, verification inconclusive"
+            Reporter.Kind.STATUS_UNKNOWN ->
+                // r23: keep the attempt visible without implying success.
+                "STATUS UNKNOWN (cause not determined)" +
+                    (if (outcome.changed.isNotEmpty())
+                        " · ${outcome.changed.size} submission(s) pending evidence" else "")
+            Reporter.Kind.PROTECTION_OFF -> "PROTECTION OFF — see dashboard"
+            Reporter.Kind.LISTENER_OFF -> "LISTENER OFF — see dashboard"
+            Reporter.Kind.ADMIN_OFF -> "ADMIN INACTIVE — see dashboard"
+            Reporter.Kind.OTHER -> outcome.verdict
         }
+        // r34: append the report's own qualification (structural, not parsed).
+        val whatQualified = if (report.qualification.isNotBlank()) "$what · ${report.qualification}" else what
         // r20 STRUCTURAL FIX (the adminNote defect's twin): blocked/harden entries are
         // HISTORICAL ATTEMPT FACTS from mid-pass — never presented as current diagnoses.
         // Every entry is explicitly time-scoped so a healthy final snapshot can't sit next
@@ -307,7 +311,7 @@ object Remediation {
             addAll(outcome.blocked.map { "[mid-pass] $it" })
         }
         val detail = extra.distinct().joinToString("; ")
-        return RingLog.line(nowMs(), source, what, detail.ifEmpty { null })
+        return RingLog.line(nowMs(), source, whatQualified, detail.ifEmpty { null })
     }
 
     // r22: summarizeLegacyCompat (nullable-report fallback) DELETED — the formatter requires

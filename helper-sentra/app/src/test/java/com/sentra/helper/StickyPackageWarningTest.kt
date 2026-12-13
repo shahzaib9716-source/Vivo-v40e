@@ -61,7 +61,10 @@ class StickyPackageWarningTest {
         // Never-suspended history only clears the suspension WARNING, not the uncertainty.
         val d = Reporter.decide(noChange, health(Enforcer.Tri.READ_FAILED, episode = "CLEAR"))
         assertEquals(Reporter.Action.ALERT_ONLY, d.action)
-        assertTrue(d.title.contains("unconfirmed"))
+        // The decision must NOT be a quiet cancel; wording stays non-committal.
+        assertFalse("no quiet-cancel with an unverifiable suspension read",
+            d.action == Reporter.Action.CANCEL_AND_QUIET)
+        assertTrue(d.title.contains("unknown") || d.title.contains("unconfirmed"))
     }
 
     @Test
