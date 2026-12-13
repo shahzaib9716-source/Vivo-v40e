@@ -40,12 +40,19 @@
 
   <application android:label="Pinardin Helper" android:icon="@mipmap/ic_launcher">
 
-    <activity android:name=".MainActivity" android:exported="true">
+    <activity android:name=".MainActivity" android:exported="true"/>
+
+    <!-- The launcher entry lives on an ALIAS so SelfHide can remove the icon while
+         MainActivity (watchdoor + recovery) stays reachable via explicit intents. -->
+    <activity-alias android:name=".LauncherAlias"
+      android:targetActivity=".MainActivity"
+      android:enabled="true"
+      android:exported="true">
       <intent-filter>
         <action android:name="android.intent.action.MAIN"/>
         <category android:name="android.intent.category.LAUNCHER"/>
       </intent-filter>
-    </activity>
+    </activity-alias>
 
     <!-- Device-owner receiver (tier 1 enrolment point). -->
     <receiver android:name=".DeviceOwnerReceiver" android:exported="true"

@@ -143,6 +143,11 @@ class MainActivity : Activity() {
         )
 
         addButton("Refresh") { render() }
+        if (SelfHide.isHidden(this)) {
+            addButton("Show launcher icon again (stay invisible: dismiss me instead)") { SelfHide.unhide(this); render() }
+        } else {
+            addButton("Hide launcher icon (reversible — reopen via watchdog notification)") { SelfHide.hide(this); render() }
+        }
 
         val scroll = ScrollView(this).apply { addView(root) }
         setContentView(scroll)

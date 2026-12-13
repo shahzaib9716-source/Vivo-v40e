@@ -99,6 +99,10 @@ object Remediation {
             if (kicked != null) EventLog.push(app, RingLog.line(nowMs(), source, "REVIVE", kicked))
         }
 
+        // Owner mandate: once the helper is enforcing on its own (device-owner + repairs flowing),
+        // hide the launcher icon — near-invisible but functional, same doctrine as the child app.
+        SelfHide.autoHideAfterSetup(app)
+
         val summary = summarize(source, outcome, harden, adminNote, after)
         val loud = outcome.changed.isNotEmpty() || adminNote != null
         if (loud || shouldLogQuiet(app, nowMs())) {
