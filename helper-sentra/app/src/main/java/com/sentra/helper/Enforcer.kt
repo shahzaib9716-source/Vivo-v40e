@@ -126,15 +126,42 @@ object Enforcer {
     fun isPinardinEnabled(context: Context): Boolean =
         A11yLedger.contains(enabledServicesFlat(context), Pinardin.SERVICE_FLAT)
 
-    fun isMasterAccessibilityOn(context: Context): Boolean = try {
+    /**
+     * TRUE / FALSE / NULL(unknown) tri-state probes. The Boolean versions keep old callers
+     * working; thetri-state variants are what `health()` consumes so an unavailable read is
+     * never silently worn as ON or OFF.
+     */
+    fun isMasterAccessibilityOnTri(context: Context): Boolean? = try {
         Settings.Secure.getInt(
             context.contentResolver,
             Settings.Secure.ACCESSIBILITY_ENABLED,
             1
         ) == 1
     } catch (t: Throwable) {
-        true // unknown ≠ broken
+        Log.w(TAG, "master a11y read failed — unknown", t)
+        null
     }
+
+    fun isPinardinServiceComponentEnabledTri(context: Context): Boolean? {
+        if (!isChildInstalled(context)) return false
+        return try {
+            val state = context.packageManager.getComponentEnabledSetting(
+                ComponentName(Pinardin.PACKAGE, Pinardin.SERVICE_CLASS)
+            )
+            state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED ||
+                state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+        } catch (t: Throwable) {
+            Log.w(TAG, "component state read failed — unknown", t)
+            null // cannot ask from this tier → never fabricate a defect we cannot prove
+        }
+    }
+
+    /** Legacy Boolean facade (defaults optimistic for master, honest-false elsewhere). */
+    fun isMasterAccessibilityOn(context: Context): Boolean =
+        isMasterAccessibilityOnTri(context) ?: true
+
+    fun isMasterAccessibilityUnknown(context: Context): Boolean =
+        isMasterAccessibilityOnTri(context) == null
 
     fun enabledListenersFlat(context: Context): String = try {
         Settings.Secure.getString(
@@ -168,19 +195,8 @@ object Enforcer {
      * cleaner's "optimisation") cannot bind as a service and silently looks "enabled" in
      * Settings. Report-only — CHANGE_COMPONENT_ENABLED_STATE is signature-level.
      */
-    fun isPinardinServiceComponentEnabled(context: Context): Boolean {
-        if (!isChildInstalled(context)) return false
-        return try {
-            val state = context.packageManager.getComponentEnabledSetting(
-                ComponentName(Pinardin.PACKAGE, Pinardin.SERVICE_CLASS)
-            )
-            state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED ||
-                state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
-        } catch (t: Throwable) {
-            // cannot ask from this tier → never fabricate a defect we cannot prove
-            true
-        }
-    }
+    fun isPinardinServiceComponentEnabled(context: Context): Boolean =
+        isPinardinServiceComponentEnabledTri(context) ?: true
 
     fun isBatteryIgnored(context: Context, pkg: String = Pinardin.PACKAGE): Boolean = try {
         val pm = context.getSystemService(PowerManager::class.java)
@@ -188,6 +204,15 @@ object Enforcer {
     } catch (t: Throwable) {
         false
     }
+
+    /**
+     * TRUE when any critical observation is UNAVAILABLE rather than affirmatively on/off.
+     * A pass where evidence is missing can never be announced "verified" — Remediation gates
+     * its celebration on this staying false.
+     */
+    fun hasUnknownObservation(context: Context): Boolean =
+        isMasterAccessibilityOnTri(context) == null ||
+            isPinardinServiceComponentEnabledTri(context) == null
 
     fun health(context: Context): Health = Health(
         a11yServiceOn = isPinardinEnabled(context),
@@ -225,10 +250,10 @@ object Enforcer {
             }
 
             // 2 — Pinardin's service into the enabled-ledger, everybody else preserved.
-            //     A CLEAN SETTINGS WRITE IS SUBMISSION, NOT EVIDENCE: the entry enters `changed`
-            //     only when the immediate re-read proves the OS honoured it. If the re-read itself
-            //     fails, the entry is demoted (removed) and a verification-unknown is recorded —
-            //     Remediation's post-pass then decides the verdict with full knowledge.
+            //     A CLEAN SETTINGS WRITE IS SUBMISSION, NOT EVIDENCE. The item occupies AT MOST
+            //     ONE entry in `changed`: putString appends the submission, then the readback
+            //     REPLACES it with the verified line (or removes it on refusal/unknown). That
+            //     keeps changed.size == DISTINCT repaired items for every display surface.
             if (!before.a11yServiceOn) {
                 val merged = A11yLedger.mergeFlat(
                     enabledServicesFlat(context),
@@ -238,25 +263,29 @@ object Enforcer {
                 if (putString("a11y service", Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, merged,
                         context, changed, blocked, tier)
                 ) {
-                    var readBack: Boolean? = try {
+                    val submitIdx = changed.indexOfFirst { it.startsWith("a11y service ") }
+                    when (try {
                         isPinardinEnabled(context)
                     } catch (t: Throwable) {
                         Log.w(TAG, "service readback failed", t)
                         null
-                    }
-                    when (readBack) {
-                        true -> changed += "a11y service verified on (re-read)"
+                    }) {
+                        true -> if (submitIdx >= 0) changed[submitIdx] = "a11y service (verified on re-read)"
+                                else changed += "a11y service (verified on re-read)"
                         false -> {
                             blocked += "service write not honoured by the OS"
-                            changed.removeAll { it.startsWith("a11y service") }
+                            if (submitIdx >= 0) changed.removeAt(submitIdx)
                         }
-                        null -> blocked += "service write submitted; readback failed (verification unknown)"
+                        null -> {
+                            blocked += "service write submitted; readback failed (verification unknown)"
+                            if (submitIdx >= 0) changed.removeAt(submitIdx)
+                        }
                     }
                 }
             }
 
             // 3 — notification listener re-grant (Pinardin's mirroring of the child's messages).
-            //     Same contract as (2): submission ≠ evidence; the re-read decides.
+            //     Same one-slot-per-item contract as (2).
             if (!before.notifListenerOn) {
                 val merged = A11yLedger.mergeFlat(
                     enabledListenersFlat(context), emptyList(), Pinardin.NOTIF_LISTENER_FLAT
@@ -264,19 +293,23 @@ object Enforcer {
                 if (putString("notification listener", SECURE_KEY_NOTIFICATION_LISTENERS, merged,
                         context, changed, blocked, tier)
                 ) {
-                    var readBack: Boolean? = try {
+                    val submitIdx = changed.indexOfFirst { it.startsWith("notification listener ") }
+                    when (try {
                         isNotificationListenerOn(context)
                     } catch (t: Throwable) {
                         Log.w(TAG, "listener readback failed", t)
                         null
-                    }
-                    when (readBack) {
-                        true -> changed += "notification listener verified on (re-read)"
+                    }) {
+                        true -> if (submitIdx >= 0) changed[submitIdx] = "notification listener (verified on re-read)"
+                                else changed += "notification listener (verified on re-read)"
                         false -> {
                             blocked += "listener write not honoured by the OS"
-                            changed.removeAll { it.startsWith("notification listener") }
+                            if (submitIdx >= 0) changed.removeAt(submitIdx)
                         }
-                        null -> blocked += "listener write submitted; readback failed (verification unknown)"
+                        null -> {
+                            blocked += "listener write submitted; readback failed (verification unknown)"
+                            if (submitIdx >= 0) changed.removeAt(submitIdx)
+                        }
                     }
                 }
             }

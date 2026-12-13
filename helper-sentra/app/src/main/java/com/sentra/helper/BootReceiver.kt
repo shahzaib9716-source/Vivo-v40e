@@ -49,12 +49,16 @@ class BootReceiver : BroadcastReceiver() {
                 "boot:$label",
                 // SINGLE verdict source: same evidence rule as every other surface.
                 // null ⇒ debounced/skipped. Crashed/unknown passes carry their own verdicts.
-                when (outcome?.verdict) {
-                    null -> "boot check skipped (debounced)"
-                    "RESTORED_VERIFIED" -> "FIXED+VERIFIED on boot"
-                    "SUBMITTED_UNVERIFIED" -> "submitted on boot (unverified)"
-                    "STATUS_UNKNOWN" -> "boot check inconclusive (probe failed)"
-                    else -> "boot check done (no change needed)"
+                when {
+                    outcome == null -> "boot check skipped (debounced)"
+                    outcome.verdict == "RESTORED_VERIFIED" -> "FIXED+VERIFIED on boot"
+                    outcome.verdict == "SUBMITTED_UNVERIFIED" -> "submitted on boot (unverified)"
+                    outcome.verdict == "STATUS_UNKNOWN" -> "boot check inconclusive (probe failed)"
+                    // No change recorded BUT the post-pass says the child is still unhealthy —
+                    // a blocked/unwell state, never advertised as "done".
+                    outcome.changed.isEmpty() && outcome.blocked.isNotEmpty() ->
+                        "boot check: attention needed — ${outcome.blocked.first()}"
+                    else -> "boot check done (healthy)"
                 },
                 Enforcer.tier(app).label
             )

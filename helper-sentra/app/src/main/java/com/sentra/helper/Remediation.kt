@@ -84,6 +84,13 @@ object Remediation {
                 postCheckUnknown = true
             )
             EventLog.push(app, RingLog.line(nowMs(), source, crashed.verdict, crashed.blocked.first()))
+            // Same unknown-status surface as the pre-pass path: user sees the true state.
+            Notifier.alert(
+                app,
+                "Pinardin status unknown",
+                "repair pass crashed — open the dashboard to retry · $source",
+                openSettings = false
+            )
             return crashed
         }
 
@@ -113,9 +120,11 @@ object Remediation {
             null
         }
 
-        // Verification verdict: a repair counts ONLY when changed is non-empty AND the post-pass
-        // health read PROVES the critical path came up. Unknown/failed post-checks → "uncertain".
-        val verifiedRepair = after != null && outcome.changed.isNotEmpty() && after.criticalHealthy
+        // Verification verdict: a repair counts ONLY when changed is non-empty, the post-pass
+        // health read PROVES the critical path is up, AND no critical observation is unknown
+        // (a read failure wearing a default can never bless a "verified" claim).
+        val verifiedRepair = after != null && outcome.changed.isNotEmpty() &&
+            after.criticalHealthy && !Enforcer.hasUnknownObservation(app)
 
         // Owner mandate: after VERIFIED fixes only, submit a relaunch of the child app so it
         // re-registers its admin and reconnects its socket. Recorded as REQUESTED — whether it
@@ -171,7 +180,7 @@ object Remediation {
                 Notifier.cancelAlert(app)
                 Notifier.alert(
                     app,
-                    "Pinardin restored (verified)",
+                    notificationTitleFor(finalized, after),
                     "${finalized.changed.size} verified repair(s) — ${finalized.tier.label} · $source",
                     openSettings = false
                 )
@@ -181,7 +190,7 @@ object Remediation {
                 // lap, no counter bump — an honest "uncertain".
                 Notifier.alert(
                     app,
-                    "Pinardin repair uncertain",
+                    notificationTitleFor(finalized, after),
                     "changes submitted but unverified — check the dashboard · $source",
                     openSettings = false
                 )
@@ -190,7 +199,7 @@ object Remediation {
                 // Both probes failed: report honestly instead of wearing the old snapshot.
                 Notifier.alert(
                     app,
-                    "Pinardin status unknown",
+                    notificationTitleFor(finalized, after),
                     "health probes failed — open the dashboard to retry · $source",
                     openSettings = false
                 )
@@ -198,7 +207,7 @@ object Remediation {
             after != null && !after.criticalHealthy -> {
                 Notifier.alert(
                     app,
-                    "Pinardin still disabled",
+                    notificationTitleFor(finalized, after),
                     if (finalized.tier.canWriteSecure) "remediation ran but the OS refused — $source"
                     else "tap to open the accessibility page · ${finalized.tier.label} · $source",
                     openSettings = true
@@ -211,6 +220,15 @@ object Remediation {
 
         Log.i(TAG, summary)
         return finalized
+    }
+
+    /** Exposed for tests: the notification TITLE the production selector would emit. */
+    fun notificationTitleFor(finalized: EnforceOutcome, after: Health?): String = when {
+        finalized.verdict == "RESTORED_VERIFIED" -> "Pinardin restored (verified)"
+        finalized.verdict == "SUBMITTED_UNVERIFIED" -> "Pinardin repair uncertain"
+        finalized.verdict == "STATUS_UNKNOWN" -> "Pinardin status unknown"
+        after != null && !after.criticalHealthy -> "Pinardin still disabled"
+        else -> "Pinardin quiet"
     }
 
     private fun summarize(

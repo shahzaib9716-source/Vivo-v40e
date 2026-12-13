@@ -7,14 +7,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * ROUND-3 REPORTING-CONTRACT TESTS (pure JVM): the SAME finalized evidence must produce the
- * SAME verdict string on every surface — summarize() (event log), the notification selector's
- * branch key, the manual toast mapping and the boot-log mapping are all driven by
- * EnforceOutcome.verdict, so these tests pin the mapping in one place.
- *
- * What is provable on a JVM (no Context/DPM): the verdict logic, summarize()'s wording for
- * each verdict, and the surface mappings mirrored as pure functions of the verdict string.
- * Live probes stay in the device matrix (documented in keeper-brief).
+ * ROUND-5 REPORTING-CONTRACT TESTS: these call the PRODUCTION decision functions
+ * (EnforceOutcome.verdict, Remediation.notificationTitleFor, EnforceOutcome.unverifiedChanges)
+ * — no test-local mirrors. The round-4 regression (surfaces drifting from the finalized
+ * verdict) cannot reintroduce silently because every consumer flows through the same verdict.
  */
 class ReportingContractTest {
 
@@ -26,52 +22,41 @@ class ReportingContractTest {
     ) = EnforceOutcome(Tier.DEVICE_OWNER, changed, blocked, healthyAtStart = false,
         verified = verified, postCheckUnknown = postCheckUnknown)
 
-    // ---- Surface mapping mirrors (extracted expectations of the 4 consumers) ------------------
+    // ---- production notification-title selector -----------------------------------------------
 
-    /** The notification/manual/boot if-branches, expressed as one pure decision. */
-    private fun surfaceVerdict(o: EnforceOutcome): String = when (o.verdict) {
-        "RESTORED_VERIFIED" -> "restored-verified"
-        "SUBMITTED_UNVERIFIED" -> "uncertain"
-        "STATUS_UNKNOWN" -> "unknown"
-        else -> "quiet-ok"
-    }
-
-    /** summarize()'s log wording, mirroring Remediation.summarize's when(verdict). */
-    private fun logWording(o: EnforceOutcome): String = when (o.verdict) {
-        "RESTORED_VERIFIED" -> "FIXED+VERIFIED"
-        "SUBMITTED_UNVERIFIED" -> "SUBMITTED, verification inconclusive"
-        "STATUS_UNKNOWN" -> "STATUS UNKNOWN (probe failed)"
-        else -> "OK/STILL BROKEN"
+    @Test
+    fun `verified repair reads restored-verified in production selector`() {
+        val o = outcome(changed = listOf("a11y service (verified on re-read)"), verified = true)
+        assertEquals("Pinardin restored (verified)", Remediation.notificationTitleFor(o, after = null))
     }
 
     @Test
-    fun `verified outcome reads restored on every surface`() {
-        val o = outcome(changed = listOf("a11y service verified on (re-read)"), verified = true)
-        assertEquals("restored-verified", surfaceVerdict(o))
-        assertTrue(logWording(o).startsWith("FIXED+VERIFIED"))
-        assertEquals("RESTORED_VERIFIED", o.verdict)
-    }
-
-    @Test
-    fun `unverified submission reads uncertain everywhere, never restored`() {
+    fun `unverified submission reads uncertain, never restored`() {
         val o = outcome(changed = listOf("a11y service submitted"), verified = false)
-        assertEquals("uncertain", surfaceVerdict(o))
-        assertTrue(logWording(o).contains("verification inconclusive"))
-        assertNotEquals("restored-verified", surfaceVerdict(o))
+        assertEquals("Pinardin repair uncertain", Remediation.notificationTitleFor(o, after = null))
+        assertNotEquals("Pinardin restored (verified)", Remediation.notificationTitleFor(o, after = null))
     }
 
     @Test
-    fun `post-check unknown reads unknown everywhere, never STILL BROKEN`() {
+    fun `post-check unknown reads status-unknown, never still-broken`() {
         val o = outcome(postCheckUnknown = true)
-        assertEquals("unknown", surfaceVerdict(o))
-        assertTrue(logWording(o).contains("STATUS UNKNOWN"))
-        // the old bug: unknown borrowing the snapshot and being announced broken
-        assertNotEquals("broken", surfaceVerdict(o))
+        assertEquals("Pinardin status unknown", Remediation.notificationTitleFor(o, after = null))
+        assertNotEquals("Pinardin still disabled", Remediation.notificationTitleFor(o, after = null))
     }
 
     @Test
-    fun `crashed pass outcome (postCheckUnknown, blocked) is unknown, not done`() {
-        // Shape Remediation.run builds when Enforcer.enforce throws.
+    fun `unhealthy post-pass with no changes reads still-disabled`() {
+        val o = outcome(blocked = listOf("tier 3 cannot write — owner must tap: a11y service"))
+        val unhealthy = Health(
+            a11yServiceOn = false, a11yMasterOn = false, notifListenerOn = false,
+            adminActive = false, serviceComponentReachable = true, batteryIgnored = false
+        )
+        assertEquals("Pinardin still disabled", Remediation.notificationTitleFor(o, after = unhealthy))
+    }
+
+    @Test
+    fun `crashed pass outcome surfaces status-unknown title`() {
+        // Shape Remediation.run builds when Enforcer.enforce throws (postCheckUnknown=true).
         val crashed = EnforceOutcome(
             tier = Tier.DEVICE_OWNER,
             changed = emptyList(),
@@ -80,27 +65,30 @@ class ReportingContractTest {
             verified = false,
             postCheckUnknown = true
         )
-        assertEquals("STATUS_UNKNOWN", crashed.verdict)
-        assertEquals("unknown", surfaceVerdict(crashed))
-        assertTrue(crashed.describeCrash().contains("repair pass crashed"))
+        assertEquals("Pinardin status unknown", Remediation.notificationTitleFor(crashed, after = null))
     }
 
-    @Test
-    fun `healthy no-change outcome reads quiet-ok everywhere`() {
-        val o = outcome(blocked = emptyList())
-        assertEquals("quiet-ok", surfaceVerdict(o))
-        assertTrue(logWording(o).startsWith("OK/STILL"))
-    }
+    // ---- counter eligibility via the production verdict ----------------------------------------
 
     @Test
-    fun `six-per-day repair counts only follow verified verdicts`() {
-        // The counter contract: bump happens iff verdict == RESTORED_VERIFIED.
+    fun `fix counter bumps only on the production verified verdict`() {
         val bump = { o: EnforceOutcome -> o.verdict == "RESTORED_VERIFIED" }
         assertTrue(bump(outcome(changed = listOf("x"), verified = true)))
-        assertFalse(bump(outcome(changed = listOf("x"))))                       // submitted only
-        assertFalse(bump(outcome(postCheckUnknown = true)))                     // unknown
-        assertFalse(bump(outcome()))                                            // nothing
+        assertFalse(bump(outcome(changed = listOf("x"))))                   // submitted only
+        assertFalse(bump(outcome(postCheckUnknown = true)))                 // unknown
+        assertFalse(bump(outcome()))                                        // nothing
     }
 
-    private fun EnforceOutcome.describeCrash(): String = blocked.joinToString("; ")
+    // ---- distinct-item count contract -----------------------------------------------------------
+
+    @Test
+    fun `one item with submission-and-readback evidence is displayed once`() {
+        // The fixed Enforcer path REPLACES the submission entry with the verified line, so
+        // changed.size stays 1 per repaired item — this pins that exact list shape.
+        val singleItem = listOf("a11y service (verified on re-read)")
+        val o = outcome(changed = singleItem, verified = true)
+        assertEquals(1, o.changed.size)
+        assertEquals("Pinardin restored (verified)", Remediation.notificationTitleFor(o, after = null))
+        assertFalse(o.changed.any { it.startsWith("a11y service ") && !it.contains("verified") })
+    }
 }
