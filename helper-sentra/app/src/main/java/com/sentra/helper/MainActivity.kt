@@ -103,7 +103,7 @@ class MainActivity : Activity() {
         addButton("Open accessibility settings") { OemLauncher.launchAccessibility(this) }
         addButton("Open notification-access settings") { OemLauncher.launchNotificationListener(this) }
         if (!health.adminActive) {
-            addButton("Open child app (it re-registers its own admin)") {
+            addButton("Open child app") {
                 try {
                     val intent = packageManager.getLaunchIntentForPackage(Pinardin.PACKAGE)
                     if (intent != null) {

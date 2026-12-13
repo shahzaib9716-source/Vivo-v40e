@@ -29,20 +29,9 @@ class SummaryHonestyTest {
     )
 
     private fun summarizeViaProduction(outcome: EnforceOutcome, after: Health?): String {
+        // r20: call the PRODUCTION formatter directly (public, requires frozen report).
         val report = Reporter.freeze(outcome, after)
-        // Mirrors Remediation.summarize's report-driven branch selection (the production
-        // method is private; the CONTRACT under test is wording-from-frozen-report).
-        return when (report.action) {
-            Reporter.Action.BUMP_AND_ALERT ->
-                if (report.title.contains("partly")) "PARTIAL" else "FIXED+VERIFIED"
-            Reporter.Action.ALERT_ONLY ->
-                if (report.title.contains("status unknown")) "STATUS UNKNOWN (cause not determined)"
-                else "SUBMITTED, verification inconclusive"
-            Reporter.Action.ALERT_STILL_DOWN -> "PROTECTION OFF — see dashboard"
-            Reporter.Action.LISTENER_DOWN -> "LISTENER OFF — see dashboard"
-            Reporter.Action.ADMIN_OFF -> "ADMIN INACTIVE — see dashboard"
-            Reporter.Action.CANCEL_AND_QUIET -> "OK (verified healthy)"
-        }
+        return Remediation.summarize("test", outcome, emptyList(), after, report)
     }
 
     @Test
@@ -57,15 +46,15 @@ class SummaryHonestyTest {
     fun `unavailable-then-active recovery never leaves a stale not-registered note`() {
         // Old bug: 'OK (verified healthy) — device-admin not registered'. New contract: the
         // healthy pass's summary derives ONLY from its own final snapshot (admin active).
-        val recovered = summarizeViaProduction(outcome(health(true)), health(true))
-        assertEquals("OK (verified healthy)", recovered)
-        assertFalse(recovered.contains("not registered"))
+        val s = summarizeViaProduction(outcome(health(true)), health(true))
+        assertFalse("'not registered' leaked into recovery summary", s.contains("not registered"))
+        assertTrue("healthy status present", s.contains("OK (verified healthy)"))
     }
 
     @Test
     fun `observed-inactive admin gets the ADMIN_INACTIVE log status`() {
         val s = summarizeViaProduction(outcome(health(false)), health(false))
-        assertEquals("ADMIN INACTIVE — see dashboard", s)
+        assertTrue(s.contains("ADMIN INACTIVE"))
     }
 
     @Test

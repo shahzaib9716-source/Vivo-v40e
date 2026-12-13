@@ -76,7 +76,17 @@ object Remediation {
         }
 
         if (!before.criticalHealthy) {
-            Log.w(TAG, "repair needed ($source): $before")
+            // r20: pre-check diagnostic distinguishes observed-down from unverified, and never
+            // prints Boolean fallbacks (adminTriState=null etc.) as definite problems.
+            val unverifiedFields = before.unknownObservationFields
+            val observedDown = when {
+                before.serviceTriState == false -> "a11y service OFF (observed)"
+                before.masterTriState == false -> "a11y master OFF (observed)"
+                before.listenerTriState == false -> "notification listener OFF (observed)"
+                before.componentTriState == Enforcer.Tri.NO -> "service component disabled (observed)"
+                else -> "critical field down (see snapshot)"
+            }
+            Log.w(TAG, "pre-check: $observedDown; unverified: $unverifiedFields ($source)")
         }
 
         // Enforce pass blew up → record the exception as its own honest verdict.
@@ -222,6 +232,49 @@ object Remediation {
     fun notificationTitleFor(finalized: EnforceOutcome, after: Health?): String =
         Reporter.freeze(finalized, after).title
 
+    /** r20: PRODUCTION summary formatter, directly testable. Requires a frozen report. */
+    fun summarize(
+        source: String,
+        outcome: EnforceOutcome,
+        harden: List<String>,
+        after: Health?,
+        report: Reporter.PassReport
+    ): String {
+        val what = when (report.action) {
+            Reporter.Action.BUMP_AND_ALERT ->
+                if (report.title.contains("partly"))
+                    "PARTIAL: ${outcome.verifiedCount} verified${qualifier(report.title)}"
+                else "FIXED+VERIFIED ${outcome.verifiedCount} item(s)"
+            Reporter.Action.ALERT_ONLY ->
+                if (report.title.contains("status unknown")) "STATUS UNKNOWN (cause not determined)"
+                // r20: preserve known-down qualifications on uncertain submissions too.
+                else "SUBMITTED, verification inconclusive${qualifier(report.title)}"
+            Reporter.Action.ALERT_STILL_DOWN -> "PROTECTION OFF — see dashboard"
+            Reporter.Action.LISTENER_DOWN -> "LISTENER OFF — see dashboard"
+            Reporter.Action.ADMIN_OFF -> "ADMIN INACTIVE — see dashboard"
+            Reporter.Action.CANCEL_AND_QUIET -> "OK (verified healthy)"
+        }
+        // r20 STRUCTURAL FIX (the adminNote defect's twin): blocked/harden entries are
+        // HISTORICAL ATTEMPT FACTS from mid-pass — never presented as current diagnoses.
+        // Every entry is explicitly time-scoped so a healthy final snapshot can't sit next
+        // to an unscoped "component disabled" claim, and no unproven OS-cause survives.
+        val extra = buildList {
+            addAll(harden)
+            addAll(outcome.blocked.map { "[mid-pass] $it" })
+        }
+        val detail = extra.distinct().joinToString("; ")
+        return RingLog.line(nowMs(), source, what, detail.ifEmpty { null })
+    }
+
+    private fun summarizeLegacyCompat(
+        source: String,
+        outcome: EnforceOutcome,
+        harden: List<String>,
+        after: Health?,
+        report: Reporter.PassReport?
+    ): String = report?.let { summarize(source, outcome, harden, after, it) }
+        ?: RingLog.line(nowMs(), source, outcome.verdict, null)
+
     private fun summarize(
         source: String,
         outcome: EnforceOutcome,
@@ -229,42 +282,7 @@ object Remediation {
         adminNote: String?,
         after: Health?,
         report: Reporter.PassReport?
-    ): String {
-        // r15: the log wording comes from the FROZEN report when one exists — the same truth
-        // the notification showed. Falls back to the outcome verdict only for exotic paths.
-        val what = when {
-            report != null -> when (report.action) {
-                Reporter.Action.BUMP_AND_ALERT ->
-                    if (report.title.contains("partly"))
-                        "PARTIAL: ${outcome.verifiedCount} verified${qualifier(report.title)}"
-                    else "FIXED+VERIFIED ${outcome.verifiedCount} item(s)"
-                Reporter.Action.ALERT_ONLY ->
-                    if (report.title.contains("status unknown")) "STATUS UNKNOWN (cause not determined)"
-                    else "SUBMITTED, verification inconclusive"
-                Reporter.Action.ALERT_STILL_DOWN -> "PROTECTION OFF — see dashboard"
-                // r16: listener-only down is a SEPARATE log status — not "still disabled".
-                Reporter.Action.LISTENER_DOWN -> "LISTENER OFF — see dashboard"
-                // r17: observed-inactive admin is its OWN log status.
-                Reporter.Action.ADMIN_OFF -> "ADMIN INACTIVE — see dashboard"
-                Reporter.Action.CANCEL_AND_QUIET -> "OK (verified healthy)"
-            }
-            outcome.verdict == "RESTORED_VERIFIED" -> "FIXED+VERIFIED ${outcome.verifiedCount} item(s)"
-            outcome.verdict == "PARTIALLY_VERIFIED" -> "PARTIAL: ${outcome.verifiedCount} verified · " +
-                "${outcome.contradictedItems.size + outcome.unclassifiedItems.size} unresolved"
-            outcome.verdict == "SUBMITTED_UNVERIFIED" -> "SUBMITTED, verification inconclusive"
-            outcome.verdict == "STATUS_UNKNOWN" -> "STATUS UNKNOWN (cause not determined)"
-            else -> if (after?.affirmativelyHealthy == true) "OK (verified healthy)"
-                    else if (after != null) "STILL BROKEN"
-                    else "STATE UNKNOWN"
-        }
-        val extra = buildList {
-            addAll(harden)
-            if (adminNote != null) add(adminNote)
-            addAll(outcome.blocked)
-        }
-        val detail = extra.distinct().joinToString("; ")
-        return RingLog.line(nowMs(), source, what, detail.ifEmpty { null })
-    }
+    ): String = summarizeLegacyCompat(source, outcome, harden, after, report)
 
     private fun qualifier(title: String): String = when {
         title.contains("critical item still down") -> " · critical item STILL DOWN"

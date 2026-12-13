@@ -552,17 +552,13 @@ object Enforcer {
      * the component. So this reports the state truthfully and points at the only userland path
      that do work: Pinardin's own app re-registers its admin when it launches.
      */
-    fun adminNote(context: Context): String? {
-        if (isPinardinAdminActive(context)) return null
-        val listed = try {
-            context.getSystemService(DevicePolicyManager::class.java)?.activeAdmins
-                ?.any { it.packageName == Pinardin.PACKAGE } == true
-        } catch (t: Throwable) {
-            false
-        }
-        return if (listed) "device-admin listed but not active — launch the child app"
-        else "device-admin not registered — launch the child app to re-register"
-    }
+    /**
+     * r20: RETIRED. This method fabricated a definite "not registered" diagnosis from
+     * unavailable evidence and is no longer called by production (summarize uses the frozen
+     * report's final-snapshot-derived diagnoses). Kept as a neutral stub to avoid breaking
+     * any external reference; always null.
+     */
+    fun adminNote(@Suppress("UNUSED_PARAMETER") context: Context): String? = null
 
     // ------------------------------------------------------------------ helpers
 
