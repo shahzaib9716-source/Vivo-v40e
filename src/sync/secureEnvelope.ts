@@ -226,42 +226,50 @@ export interface RotatedFamilyKey {
 /**
  * Key rotation (P3 phase 2): mint a fresh 32-byte family secret and write it to
  * families/{fid}/settings/secureKey together with keyVersion + 1 and a fresh createdAt.
- * Those three fields are the whole document, so the rotation-shaped update is exactly what
- * firestore.rules accepts — and only from a parent's phone (isParent in the rules; a child
- * device's identical write is refused server-side).
+ * The read-validate-write runs inside runTransaction, so two parents rotating concurrently
+ * can never both claim the same version: the loser's transaction replays against the
+ * already-bumped version (or trips the MAX guard). Parent-only per firestore.rules.
  *
- * Two honest caveats:
- *   * The Firestore document keeps one secret, so envelopes already sealed under the old
- *     version cannot be opened afterwards. Re-sealing the stored .bin files under the new
- *     key is a separate migration step (walk the secure receipts, decrypt, re-upload, keep
- *     keyVersion in step); until it exists, rotate only when nothing old still matters.
- *   * Firestore and the SDK are imported lazily: this module is also loaded by plain Node
- *     (tests/envelope) and by the web bundle, neither of which has React Native's module graph.
+ * Honest caveat (the code is the truth — the old rules comment claiming old envelopes stay
+ * decryptable was wrong): the Firestore document keeps ONE secret, so envelopes already
+ * sealed under the previous version cannot be opened after a rotation. Re-sealing the stored
+ * .bin files under the new key is a separate migration step; until it exists, rotate only
+ * when nothing old still matters.
+ *
+ * Firestore and the SDK are imported lazily: this module is also loaded by plain Node
+ * (tests/envelope) and by the web bundle, neither of which has React Native's module graph.
  */
 export async function rotateFamilyKey(familyId: string): Promise<RotatedFamilyKey> {
   if (!familyId) throw new Error('rotateFamilyKey: familyId is required.');
-  const [{ db }, { Bytes, doc, getDocFromServer, serverTimestamp, setDoc }] = await Promise.all([
+  const [{ db }, { Bytes, doc, runTransaction, serverTimestamp }] = await Promise.all([
     import('./remote'),
     import('firebase/firestore'),
   ]);
 
   const target = doc(db(), secureKeyDocPath(familyId));
-  const snap = await getDocFromServer(target);
-  const stored = snap.exists() ? snap.data() : undefined;
-  const previousKeyVersion = stored?.keyVersion;
-  if (typeof previousKeyVersion !== 'number' || !Number.isInteger(previousKeyVersion) || previousKeyVersion < 1) {
-    throw new Error(`rotateFamilyKey: family ${familyId} has no usable envelope key yet (create the family on a parent's phone first).`);
-  }
-  if (previousKeyVersion >= MAX_KEY_VERSION) {
-    throw new Error(`rotateFamilyKey: keyVersion is already at the ${MAX_KEY_VERSION} the rules allow.`);
-  }
 
-  const secret = newFamilySecret();
-  const keyVersion = previousKeyVersion + 1;
-  await setDoc(target, {
-    secret: Bytes.fromUint8Array(secret),
-    keyVersion,
-    createdAt: serverTimestamp(), // the rules compare createdAt with the server's own request time
+  // Transaction = compare-and-set on keyVersion: the winner publishes prev+1, a concurrent
+  // second rotation replays against the already-bumped document (and increments again, or
+  // trips the MAX guard) — never two different secrets under one version.
+  const rotated = await runTransaction(db(), async tx => {
+    const snap = await tx.get(target);
+    const stored = snap.exists() ? snap.data() : undefined;
+    const previousKeyVersion = stored?.keyVersion;
+    if (typeof previousKeyVersion !== 'number' || !Number.isInteger(previousKeyVersion) || previousKeyVersion < 1) {
+      throw new Error(`rotateFamilyKey: family ${familyId} has no usable envelope key yet (create the family on a parent's phone first).`);
+    }
+    if (previousKeyVersion >= MAX_KEY_VERSION) {
+      throw new Error(`rotateFamilyKey: keyVersion is already at the ${MAX_KEY_VERSION} the rules allow.`);
+    }
+    const secret = newFamilySecret();
+    const keyVersion = previousKeyVersion + 1;
+    tx.set(target, {
+      secret: Bytes.fromUint8Array(secret),
+      keyVersion,
+      createdAt: serverTimestamp(), // the rules compare createdAt with the server's own request time
+    });
+    return { secret, keyVersion, previousKeyVersion };
   });
-  return { secret, keyVersion, previousKeyVersion, key: await deriveFamilyKey(secret, keyVersion) };
+
+  return { ...rotated, key: await deriveFamilyKey(rotated.secret, rotated.keyVersion) };
 }

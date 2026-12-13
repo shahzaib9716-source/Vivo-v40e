@@ -805,8 +805,9 @@ service cloud.firestore {
 
       // P3: the envelope secret every PN key is HKDF-derived from (src/sync/secureEnvelope.ts).
       // Written once with the family, readable by the family's own devices (each derives the
-      // same keys from it), swapped only by a parent together with a bumped keyVersion so old
-      // envelopes stay decryptable.
+      // same keys from it), rotated by a parent to a bumped keyVersion. ONE secret is kept:
+      // envelopes sealed under a PREVIOUS version are NOT decryptable after a rotation (the
+      // old claim otherwise was wrong) — re-sealing old blobs is a separate migration.
       match /settings/secureKey {
         function secureKeyShape(data) {
           return data.keys().hasOnly(['secret', 'keyVersion', 'createdAt'])
