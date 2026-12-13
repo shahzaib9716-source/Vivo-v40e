@@ -55,9 +55,7 @@ firestore-debug.log
 # --- Gradle / Android build artifacts ---
 # scoped to actual Gradle output locations, so source dirs named "build" stay visible
 /build/
-.helper-sentra/build/
-helper-sentra/app/build/
-helper-senta/build/
+helper-sentra/build/
 modules/*/android/build/
 .gradle/
 .cxx/
