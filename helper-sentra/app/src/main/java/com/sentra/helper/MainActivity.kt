@@ -82,15 +82,18 @@ class MainActivity : Activity() {
                 // null now means ONLY "debounced" (skipped). Failed/crashed passes return a
                 // real outcome with an honest verdict — never dressed up as a skip.
                 outcome == null -> "Skipped (another repair ran just now) — try again in a second"
-                // SINGLE verdict source: same evidence rule as notification/counter/boot log.
-                outcome.verdict == "RESTORED_VERIFIED" -> "Restored ${outcome.verifiedCount} item(s) (verified)"
-                outcome.verdict == "PARTIALLY_VERIFIED" ->
-                    "Partly restored: ${outcome.verifiedCount} verified · " +
-                        "${outcome.contradictedItems.size + outcome.unclassifiedItems.size} unresolved"
-                outcome.verdict == "SUBMITTED_UNVERIFIED" -> "Submitted ${outcome.changed.size}; verification inconclusive"
-                outcome.verdict == "STATUS_UNKNOWN" -> "Couldn't verify — probes failed, try again shortly"
-                outcome.blocked.isEmpty() -> "No changes recorded" // not a health claim
-                else -> "Needs attention: ${outcome.blocked.first()}"
+                // SINGLE decision source: Reporter.decide — same as notification/boot/summary.
+                else -> {
+                    val d = Reporter.decide(outcome, CurrentHealth.healthIfKnown(this))
+                    when (d.action) {
+                        Reporter.Action.BUMP_AND_ALERT ->
+                            if (d.title.contains("partly")) "${d.title.substringAfter("Pinardin ")} — ${d.body}"
+                            else "Restored ${outcome.verifiedCount} item(s) (verified)"
+                        Reporter.Action.ALERT_ONLY -> d.body.substringBefore(" — ")
+                        Reporter.Action.ALERT_STILL_DOWN -> d.body.substringBefore(" — ")
+                        Reporter.Action.CANCEL_AND_QUIET -> "No changes recorded" // not a health claim
+                    }
+                }
             }
             Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
             render()

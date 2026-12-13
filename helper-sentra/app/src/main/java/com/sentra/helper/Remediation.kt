@@ -191,84 +191,19 @@ object Remediation {
             EventLog.push(app, summary)
         }
 
-        // r12: outstanding critical failure REWORDS every success title into a partial claim —
-        // "restored" is reserved for snapshots that affirmatively show the critical path UP.
-        val finalTitle = if (outstandingCriticalFailure && finalized.verifiedCount > 0)
-            "Pinardin partly restored (critical item still down)"
-        else notificationTitleFor(finalized, after)
-
-        when {
-            // Counted/delivered as a repair ONLY when ≥1 item is per-item verified.
-            finalized.verdict == "RESTORED_VERIFIED" || finalized.verdict == "PARTIALLY_VERIFIED" -> {
+        // r13: THE single exhaustive reporting decision (Reporter.decide) — notification
+        // dispatch, cancellation and wording all come from ONE function; no local overrides.
+        val d = Reporter.decide(finalized, after)
+        when (d.action) {
+            Reporter.Action.BUMP_AND_ALERT -> {
                 EventLog.bumpFixCount(app)
-                if (finalized.contradictedItems.isEmpty() && !outstandingCriticalFailure)
-                    Notifier.cancelAlert(app)
-                Notifier.alert(
-                    app,
-                    finalTitle,
-                    if (outstandingCriticalFailure)
-                        "${finalized.verifiedCount} verified item(s) · a critical item is still down" +
-                            " — ${finalized.tier.label} · $source"
-                    else
-                        "${finalized.verifiedCount} verified repair(s) — ${finalized.tier.label} · $source",
-                    openSettings = false
-                )
+                Notifier.alert(app, d.title, "${d.body} · $source", openSettings = false)
             }
-            finalized.verdict == "PARTIALLY_VERIFIED" -> {
-                // Some items verified, others contradicted/unclassified: truthful mixed result.
-                // The counter measures passes, so a partial still records; the TEXT is honest.
-                EventLog.bumpFixCount(app)
-                Notifier.alert(
-                    app,
-                    notificationTitleFor(finalized, after),
-                    "${finalized.verifiedCount} verified · " +
-                        "${finalized.contradictedItems.size + finalized.unclassifiedItems.size} unresolved" +
-                        " — ${finalized.tier.label} · $source",
-                    openSettings = false
-                )
-            }
-            finalized.verdict == "SUBMITTED_UNVERIFIED" -> {
-                // Writes went in but the post-check disagrees or could not read back: no victory
-                // lap, no counter bump — an honest "uncertain". Observable state stays visible.
-                Notifier.alert(
-                    app,
-                    if (outstandingCriticalFailure) "Pinardin partly restored (critical item still down)"
-                    else notificationTitleFor(finalized, after),
-                    "changes submitted but unverified — check the dashboard · $source",
-                    openSettings = false
-                )
-            }
-            finalized.verdict == "STATUS_UNKNOWN" -> {
-                // Both probes failed: report honestly instead of wearing the old snapshot.
-                Notifier.alert(
-                    app,
-                    notificationTitleFor(finalized, after),
-                    "health probes failed — open the dashboard to retry · $source",
-                    openSettings = false
-                )
-            }
-            after != null && !after.criticalHealthy -> {
-                Notifier.alert(
-                    app,
-                    notificationTitleFor(finalized, after),
-                    // No refusal claim without refusal evidence — describe the OBSERVED state.
-                    "child still not fully enabled after the pass — check the dashboard · $source",
-                    openSettings = true
-                )
-            }
-            // r12: cancel ONLY on affirmative evidence that the pass ended healthy; an unknown
-            // or broken snapshot keeps/refreshes its warning rather than silently clearing.
-            after?.affirmativelyHealthy == true -> {
-                Notifier.cancelAlert(app)
-            }
-            after != null && !after.criticalHealthy -> {
-                Notifier.alert(
-                    app,
-                    "Pinardin still disabled",
-                    "unresolved items remain after this pass — check the dashboard · $source",
-                    openSettings = true
-                )
-            }
+            Reporter.Action.ALERT_ONLY ->
+                Notifier.alert(app, d.title, "${d.body} · $source", openSettings = false)
+            Reporter.Action.ALERT_STILL_DOWN ->
+                Notifier.alert(app, d.title, "${d.body} · $source", openSettings = true)
+            Reporter.Action.CANCEL_AND_QUIET -> Notifier.cancelAlert(app)
         }
 
         Log.i(TAG, summary)

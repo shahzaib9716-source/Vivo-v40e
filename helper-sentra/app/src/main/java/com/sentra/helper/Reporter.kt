@@ -1,0 +1,87 @@
+package com.sentra.helper
+
+/**
+ * R13: THE single exhaustive reporting decision. Every surface (notification dispatch,
+ * cancellation, manual toast, boot log, event-log summary) MUST call these functions —
+ * no local title overrides, no overlapping when-branches.
+ *
+ * Inputs are the finalized outcome (with per-item partitions) and the post-pass snapshot.
+ * The decision is total: every (outcome, after) pair maps to exactly one
+ * [ReportingDecision.Action], one title and one body.
+ */
+object Reporter {
+
+    enum class Action { BUMP_AND_ALERT, ALERT_ONLY, CANCEL_AND_QUIET, ALERT_STILL_DOWN }
+
+    data class Decision(val action: Action, val title: String, val body: String)
+
+    /**
+     * The production reporting decision. Rules, in priority order:
+     *  1. postCheckUnknown / null snapshot → STATUS_UNKNOWN alert (never a success claim).
+     *  2. Verified items exist:
+     *     - a critical field affirmatively DOWN in the final snapshot → "partly restored
+     *       (critical item still down)" + bump (item-level progress is real, aggregate isn't).
+     *     - clean sweep AND affirmativelyHealthy → "restored (verified)" + bump + cancel.
+     *     - verified items but unaffirmed aggregate (unknowns already excluded upstream; here
+     *       it means listener/admin not affirmatively up) → "partly restored".
+     *  3. SUBMITTED_UNVERIFIED → "repair uncertain" alert; if a critical field is affirmatively
+     *     down the title qualifies — with zero verified items "partly restored" is impossible,
+     *     so the title stays honest ("repair uncertain").
+     *  4. No submissions, known-unhealthy snapshot → still-disabled alert (refreshes warnings).
+     *  5. No submissions, affirmatively healthy → cancel + quiet.
+     *  6. No submissions, unknown snapshot → status-unknown alert (never silent).
+     */
+    fun decide(finalized: EnforceOutcome, after: Health?): Decision {
+        val criticalDown = after != null && !after.criticalHealthy
+
+        // 1. verification impossible
+        if (finalized.postCheckUnknown || after == null) {
+            return Decision(Action.ALERT_ONLY, "Pinardin status unknown",
+                "health probes failed — open the dashboard to retry")
+        }
+
+        // 2. at least one item verified by final evidence
+        if (finalized.verifiedItems.isNotEmpty()) {
+            val unresolved = finalized.contradictedItems.size + finalized.unclassifiedItems.size
+            return when {
+                criticalDown -> Decision(Action.BUMP_AND_ALERT,
+                    "Pinardin partly restored (critical item still down)",
+                    "${finalized.verifiedCount} verified item(s) · a critical item is still down")
+                unresolved > 0 -> Decision(Action.BUMP_AND_ALERT,
+                    "Pinardin partly restored",
+                    "${finalized.verifiedCount} verified · $unresolved unresolved")
+                after.affirmativelyHealthy -> Decision(Action.BUMP_AND_ALERT,
+                    "Pinardin restored (verified)",
+                    "${finalized.verifiedCount} verified repair(s)")
+                else -> // listener/admin not affirmatively up despite verified items
+                    Decision(Action.BUMP_AND_ALERT, "Pinardin partly restored",
+                        "${finalized.verifiedCount} verified · secondary checks pending")
+            }
+        }
+
+        // 3. submissions exist but none verified
+        if (finalized.changed.isNotEmpty()) {
+            return if (criticalDown) Decision(Action.ALERT_ONLY,
+                "Pinardin repair uncertain (critical item still down)",
+                "changes submitted but unverified — check the dashboard")
+            else Decision(Action.ALERT_ONLY, "Pinardin repair uncertain",
+                "changes submitted but unverified — check the dashboard")
+        }
+
+        // 4. no submissions, known unhealthy
+        if (criticalDown) {
+            return Decision(Action.ALERT_STILL_DOWN, "Pinardin still disabled",
+                "unresolved items remain after this pass — check the dashboard")
+        }
+
+        // 5. no submissions, affirmatively healthy
+        if (after.affirmativelyHealthy) {
+            return Decision(Action.CANCEL_AND_QUIET, "Pinardin quiet", "")
+        }
+
+        // 6. no submissions, snapshot readable but unknown evidence (shouldn't reach here via
+        //    production finalize, but the decision must stay total).
+        return Decision(Action.ALERT_ONLY, "Pinardin status unknown",
+            "some readings unverified — open the dashboard to retry")
+    }
+}
