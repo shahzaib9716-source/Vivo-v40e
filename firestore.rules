@@ -574,7 +574,7 @@ service cloud.firestore {
               && request.resource.data.keys().hasAll(['keyVersion', 'size', 'hash'])
               && request.resource.data.keyVersion is int && request.resource.data.keyVersion >= 1
               && request.resource.data.size is int && request.resource.data.size >= 0
-              && request.resource.data.size <= 268435456
+              && request.resource.data.size <= 5242880
               && request.resource.data.hash is string && request.resource.data.hash.matches('^[0-9a-f]{64}$');
           }
           allow get, list: if isParent(fid) || isChildOf(fid, cid);

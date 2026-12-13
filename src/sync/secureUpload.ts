@@ -98,6 +98,16 @@ export async function encryptThenUpload(
   if (!SECURE_KINDS.includes(kind)) throw new Error(`secureUpload: unknown kind "${String(kind)}" (use ${SECURE_KINDS.join(', ')}).`);
   if (!uid) throw new Error('secureUpload: uid is required.');
 
+  // Fail BEFORE any media processing when this build has nowhere to put the bytes: writing a
+  // receipt without the envelope it describes is a lie (the old TODO path did exactly that).
+  const bucket = FIREBASE_CONFIG?.storageBucket;
+  if (!bucket) {
+    throw new Error(
+      'secureUpload: no storageBucket in firebase.config.json — refusing to encrypt or ' +
+        'write a receipt without uploading the envelope first.',
+    );
+  }
+
   const plaintext = base64ToBytes(blobBase64);
   const { key, keyVersion } = await readFamilyKey(familyId);
   const envelope = await encrypt(key, plaintext);
@@ -106,18 +116,11 @@ export async function encryptThenUpload(
   const id = target.id;
   const binPath = secureBinPath(familyId, childId, id);
 
-  const bucket = FIREBASE_CONFIG?.storageBucket;
-  if (bucket) {
-    const destination = storageRef(getStorage(firebaseApp(), `gs://${bucket}`), binPath);
-    await uploadBytes(destination, envelope, {
-      contentType: 'application/octet-stream',
-      customMetadata: { kind, familyId, childId, uploadedBy: uid, keyVersion: String(keyVersion) },
-    });
-  } else {
-    // TODO(P3): this build has no storageBucket in firebase.config.json — store the
-    // envelope at `binPath` as soon as one is configured; the receipt below still records
-    // what the envelope was.
-  }
+  const destination = storageRef(getStorage(firebaseApp(), `gs://${bucket}`), binPath);
+  await uploadBytes(destination, envelope, {
+    contentType: 'application/octet-stream',
+    customMetadata: { kind, familyId, childId, uploadedBy: uid, keyVersion: String(keyVersion) },
+  });
 
   await setDoc(target, {
     keyVersion,
