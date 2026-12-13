@@ -240,11 +240,18 @@ object Enforcer {
             }
         }
 
-        // 4 — component/package knocked out: device-owner un-hide + un-suspend (REAL levers),
-        //     then relaunch so the app re-registers itself. Component-level ENABLED-state
-        //     writes need a signature permission — reported, never faked.
+        // 4 — component/package knocked out: device-owner un-hide + un-suspend (REAL levers,
+        //     post-condition verified). Component-level ENABLED-state writes need a signature
+        //     permission — reported honestly, never faked.
         if (!before.serviceComponentReachable || !before.criticalHealthy) {
-            Reviver.reviveChildPackage(context)?.let { changed += it }
+            val revival = Reviver.reviveChildPackage(context)
+            changed += revival.confirmed
+            blocked += revival.refused
+            blocked += revival.failed
+            if (revival.confirmed.isEmpty() && revival.refused.isEmpty() && revival.failed.isEmpty() &&
+                !isChildInstalled(context)) {
+                blocked += "child app not installed"
+            }
             if (!before.serviceComponentReachable && !isPinardinServiceComponentEnabled(context)) {
                 blocked += "component disabled at the PackageManager level — needs a manual Enable on the app's details page"
             }

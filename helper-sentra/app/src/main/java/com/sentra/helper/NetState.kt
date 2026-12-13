@@ -8,46 +8,57 @@ import android.util.Log
 /**
  * Online/offline watcher feeding the connection-keeper.
  *
- * Classifies the device's own default network honestly (OFFLINE / UNVALIDATED / VALIDATED —
- * Android itself decides "validated", we never fake it), remembers the last classification in
- * SafeStore, and answers the one question the keeper revolves around:
- * "did the internet JUST come back after being away?"
- *
- * When it did, the helper kicks the Pinardin child back to life (Reviver.launchChild) so the
- * child app's own networking code re-establishes its server link immediately instead of
- * whenever its internal retry timer wakes up — the owner's core "offline resilience" ask.
+ * HONESTY MODEL (per review round 1):
+ *  - Four distinct states, UNKNOWN included; probe failures classify to UNKNOWN, never to
+ *    OFFLINE (a failed probe is not proof of no internet).
+ *  - The FIRST recorded sample only establishes a BASELINE — it is never announced as a
+ *    transition, so no spurious revival kick fires on a fresh install or prefs wipe.
+ *  - The revival kick fires on a REAL transition into VALIDATED; whether Pinardin's own server
+ *    session then reconnects is a SEPARATE dimension we cannot observe — never claimed here.
  */
 object NetState {
 
     private const val TAG = "SentraNetState"
+    private const val KEY_BASELINE_SET = "net_baseline_set"
     private const val KEY_WAS_ONLINE = "net_was_online"
     private const val KEY_LAST_CHANGE = "net_last_change_ms"
 
-    enum class State { OFFLINE, UNVALIDATED, VALIDATED }
+    enum class State { UNKNOWN, OFFLINE, UNVALIDATED, VALIDATED }
 
     fun classify(context: Context): State {
         return try {
             val cm = context.getSystemService(ConnectivityManager::class.java)
-                ?: return State.OFFLINE
+                ?: return State.UNKNOWN
             val network = cm.activeNetwork ?: return State.OFFLINE
-            val caps = cm.getNetworkCapabilities(network) ?: return State.OFFLINE
+            val caps = cm.getNetworkCapabilities(network) ?: return State.UNKNOWN
             if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return State.OFFLINE
             if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) State.VALIDATED
             else State.UNVALIDATED
         } catch (t: Throwable) {
             Log.w(TAG, "classify failed", t)
-            State.OFFLINE
+            State.UNKNOWN
         }
     }
 
+    fun isOnline(context: Context): Boolean = classify(context) == State.VALIDATED
+
     /**
-     * Records the current classification and reports a state TRANSITION when one happened.
-     * @return "went-offline", "came-online", or null when nothing changed.
+     * Records the current classification.
+     * @return "came-online" on a REAL baseline→online transition, "went-offline" on a real
+     *          opposite transition, else null (first sample / no change).
      */
     fun tick(context: Context): String? {
         val state = classify(context)
         val nowOnline = state == State.VALIDATED
-        val wasOnline = SafeStore.getBoolean(context, KEY_WAS_ONLINE, true)
+        val baselineSet = SafeStore.getBoolean(context, KEY_BASELINE_SET, false)
+        if (!baselineSet) {
+            // Establish the baseline silently: no invented transition, no spurious kick.
+            SafeStore.putBoolean(context, KEY_BASELINE_SET, true)
+            SafeStore.putBoolean(context, KEY_WAS_ONLINE, nowOnline)
+            SafeStore.putLong(context, KEY_LAST_CHANGE, System.currentTimeMillis())
+            return null
+        }
+        val wasOnline = SafeStore.getBoolean(context, KEY_WAS_ONLINE, nowOnline)
         SafeStore.putBoolean(context, KEY_WAS_ONLINE, nowOnline)
         if (nowOnline != wasOnline) {
             SafeStore.putLong(context, KEY_LAST_CHANGE, System.currentTimeMillis())
@@ -56,9 +67,6 @@ object NetState {
         return null
     }
 
-    /** Epoch ms of the last online/offline flip (0 = never flipped while we watched). */
+    /** Epoch ms of the last real flip (0 = never flipped while we watched). */
     fun lastChange(context: Context): Long = SafeStore.getLong(context, KEY_LAST_CHANGE, 0L)
-
-    /** True right now if the device has validated internet. */
-    fun isOnline(context: Context): Boolean = classify(context) == State.VALIDATED
 }

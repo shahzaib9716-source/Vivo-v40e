@@ -32,7 +32,8 @@ object SafeStore {
     }
 
     fun putString(context: Context, key: String, value: String?): Boolean = try {
-        prefs(context)?.edit()?.putString(key, value)?.apply()
+        val editor = prefs(context)?.edit() ?: return false.also { Log.w(TAG, "put($key): prefs unavailable") }
+        editor.putString(key, value).apply()
         true
     } catch (t: Throwable) {
         Log.w(TAG, "put($key) failed", t)
@@ -48,7 +49,8 @@ object SafeStore {
     }
 
     fun putLong(context: Context, key: String, value: Long): Boolean = try {
-        prefs(context)?.edit()?.putLong(key, value)?.apply()
+        val editor = prefs(context)?.edit() ?: return false.also { Log.w(TAG, "putLong($key): prefs unavailable") }
+        editor.putLong(key, value).apply()
         true
     } catch (t: Throwable) {
         Log.w(TAG, "putLong($key) failed", t)
@@ -62,7 +64,8 @@ object SafeStore {
     }
 
     fun putBoolean(context: Context, key: String, value: Boolean): Boolean = try {
-        prefs(context)?.edit()?.putBoolean(key, value)?.apply()
+        val editor = prefs(context)?.edit() ?: return false.also { Log.w(TAG, "putBoolean($key): prefs unavailable") }
+        editor.putBoolean(key, value).apply()
         true
     } catch (t: Throwable) {
         Log.w(TAG, "putBoolean($key) failed", t)

@@ -33,8 +33,13 @@ object Notifier {
                 nm.createNotificationChannel(
                     NotificationChannel(
                         CHANNEL_WATCH, "Watchdog", NotificationManager.IMPORTANCE_MIN
-                    ).apply { description = "Sentra helper running" }
+                    ).apply { description = "Pinardin Helper watchdog running" }
                 )
+            } else {
+                // Metadata (name/description) is refreshed safely on existing installs; the
+                // stable channel ID preserves user-controlled importance/settings.
+                nm.getNotificationChannel(CHANNEL_WATCH)?.description =
+                    "Pinardin Helper watchdog running"
             }
             if (nm.getNotificationChannel(CHANNEL_ALERTS) == null) {
                 nm.createNotificationChannel(

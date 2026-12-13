@@ -87,32 +87,36 @@ object Remediation {
             before
         }
 
-        // Owner mandate: after a real fix, kick the child app alive so it re-registers its
-        // device-admin and reconnects its own socket — no human tap in the loop.
+        // Owner mandate: after VERIFIED fixes only, submit a relaunch of the child app so it
+        // re-registers its admin and reconnects its socket. Recorded as REQUESTED — whether it
+        // actually did is unknown to us, and the log says so.
         if (outcome.changed.isNotEmpty()) {
             val kicked = try {
-                Reviver.launchChild(app)
+                Reviver.launchChildRequest(app)
             } catch (t: Throwable) {
                 Log.w(TAG, "auto-launch failed", t)
                 null
             }
-            if (kicked != null) EventLog.push(app, RingLog.line(nowMs(), source, "REVIVE", kicked))
+            EventLog.push(app, RingLog.line(nowMs(), source, "REVIVE",
+                kicked ?: "no launchable entry — child app start not possible"))
         }
 
         // Owner mandate: once the helper is enforcing on its own (device-owner + repairs flowing),
         // hide the launcher icon — near-invisible but functional, same doctrine as the child app.
         SelfHide.autoHideAfterSetup(app)
 
-        // Connection keeper: when the internet CAME BACK (even after hours away), kick the child
-        // app alive so its own code reconnects to its server now, not on its own lazy timer.
+        // Connection keeper: when the internet came back (real transition into VALIDATED),
+        // kick the child app alive so its own code reconnects now, not on its lazy timer.
+        // UNKNOWN/UNVALIDATED are not proof of an outage end — no kick on those.
         val netFlip = try {
             NetState.tick(app)
         } catch (t: Throwable) {
             Log.w(TAG, "net tick failed", t)
             null
         }
-        if (netFlip == "came-online" && after.criticalHealthy) {
-            Reviver.launchChild(app)?.let {
+        if (netFlip == "came-online" && NetState.classify(app) == NetState.State.VALIDATED &&
+            after.criticalHealthy) {
+            Reviver.launchChildRequest(app)?.let {
                 EventLog.push(app, RingLog.line(nowMs(), source, "REVIVE", "net back — $it"))
             }
         }
@@ -123,13 +127,22 @@ object Remediation {
             EventLog.push(app, summary)
         }
 
-        if (outcome.changed.isNotEmpty()) {
+        if (outcome.changed.isNotEmpty() && after.criticalHealthy) {
+            // Counted/delivered as a repair ONLY when the post-pass health read agrees.
             EventLog.bumpFixCount(app)
             Notifier.cancelAlert(app)
             Notifier.alert(
                 app,
-                "Pinardin restored",
-                "${outcome.changed.size} repair(s) — ${outcome.tier.label} · $source",
+                "Pinardin restored (verified)",
+                "${outcome.changed.size} verified repair(s) — ${outcome.tier.label} · $source",
+                openSettings = false
+            )
+        } else if (outcome.changed.isNotEmpty()) {
+            // Writes went in but the post-check disagrees or could not read back: no victory lap.
+            Notifier.alert(
+                app,
+                "Pinardin repair uncertain",
+                "changes submitted but unverified — check the dashboard · $source",
                 openSettings = false
             )
         } else if (!after.criticalHealthy) {
@@ -156,7 +169,8 @@ object Remediation {
         after: Health
     ): String {
         val what = when {
-            outcome.fixed -> "FIXED ${outcome.changed.size} item(s)"
+            outcome.fixed && after.criticalHealthy -> "FIXED+VERIFIED ${outcome.changed.size} item(s)"
+            outcome.fixed -> "SUBMITTED ${outcome.changed.size}, verification inconclusive"
             after.criticalHealthy -> "OK"
             else -> "STILL BROKEN"
         }
