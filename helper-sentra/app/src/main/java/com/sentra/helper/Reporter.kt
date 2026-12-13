@@ -243,7 +243,7 @@ object Reporter {
                 Kind.SUSPENDED_CURRENT, "child app suspended (observed)")
             else Decision(Action.ALERT_ONLY, "Pinardin status unknown (suspension state unconfirmed)",
                 "suspension state could not be re-verified — check the dashboard",
-                Kind.SUSPENSION_UNCONFIRMED, "suspension state unconfirmed")
+                Kind.SUSPENSION_UNCONFIRMED, "") // r40: headline already says it — no repeat
         }
 
         // 5. no submissions, affirmatively healthy

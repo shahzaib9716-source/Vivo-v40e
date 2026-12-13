@@ -543,12 +543,21 @@ object Enforcer {
                 else -> {} // affirmed ON
             }
             } else {
+            // r40: tri-state aware. Unreadable fields are NOT definite problems — they're
+            // listed separately as unverified; 'owner must tap' reserves for affirmed-off.
             val missing = mutableListOf<String>()
-            if (!before.a11yServiceOn) missing += "a11y service"
-            if (!before.a11yMasterOn) missing += "a11y master switch"
-            if (!before.notifListenerOn) missing += "notification listener"
+            val unverified = mutableListOf<String>()
+            if (before.serviceTriState == false) missing += "a11y service"
+            else if (before.serviceTriState == null) unverified += "a11y service"
+            if (before.masterTriState == false) missing += "a11y master switch"
+            else if (before.masterTriState == null) unverified += "a11y master switch"
+            if (before.listenerTriState == false) missing += "notification listener"
+            else if (before.listenerTriState == null) unverified += "notification listener"
             if (missing.isNotEmpty()) {
-                blocked += "tier 3 cannot write — owner must tap: ${missing.joinToString(", ")}"
+                blocked += "tier 3 cannot write — owner tap needed for observed-off: ${missing.joinToString(", ")}"
+            }
+            if (unverified.isNotEmpty()) {
+                blocked += "tier 3 observed these as unverified (reads unavailable): ${unverified.joinToString(", ")}"
             }
         }
 
