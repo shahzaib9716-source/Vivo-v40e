@@ -151,7 +151,9 @@ object Remediation {
         // actually did is unknown to us, and the log says so.
         // r23: gate on reconciled.hasVerified (per-item final evidence), NOT changed.isNotEmpty()
         // — an unresolved/contradicted-only pass must not independently LAUNCH another app.
-        if (reconciled.hasVerified) {
+        // r27: ALSO suppress while a suspension episode is open (suspected OR unconfirmed) —
+        // the report says "suspended"/"unconfirmed"; silently launching contradicts it.
+        if (reconciled.hasVerified && after?.suspensionEpisode == "CLEAR") {
             val kicked = try {
                 Reviver.launchChildRequest(app)
             } catch (t: Throwable) {

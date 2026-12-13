@@ -52,11 +52,15 @@ object Reporter {
                 "status could not be verified — open the dashboard to retry")
         }
 
-        // r25/r26: OBSERVED child-package suspension is a REAL unresolved problem. Stickiness:
-        // an OPEN episode (suspected or unconfirmed) blocks every unqualified success title
-        // and quiet cancellation; only affirmative Tri.YES (episode CLEAR) lets them through.
-        val episodeOpen = after != null && after.suspensionEpisode != "CLEAR"
-        val packageSuspended = episodeOpen
+        // r25/r27: suspension reporting — DISTINCT cases, not one collapsed flag:
+        //  OPEN_SUSPECTED  = affirmative NO observed (current or most recent solid evidence)
+        //  OPEN_UNCONFIRMED= episode open but latest probe unavailable (do NOT assert current
+        //                    suspension; say "unconfirmed")
+        //  CLEAR           = affirmative YES or never-suspended.
+        val episodeName = after?.suspensionEpisode ?: "CLEAR"
+        val suspected = episodeName == "OPEN_SUSPECTED"
+        val unconfirmed = episodeName == "OPEN_UNCONFIRMED"
+        val packageSuspended = suspected || unconfirmed
 
         // 2. at least one item verified by final evidence
         if (finalized.verifiedItems.isNotEmpty()) {
@@ -65,7 +69,11 @@ object Reporter {
                 criticalDown -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin partly restored (critical item still down)",
                     "${finalized.verifiedCount} verified item(s) · a critical item is still down")
-                packageSuspended -> Decision(Action.BUMP_AND_ALERT,
+                // r27: UNCONFIRMED must not wear a current-suspension assertion even here.
+                unconfirmed -> Decision(Action.BUMP_AND_ALERT,
+                    "Pinardin partly restored (suspension unconfirmed)",
+                    "${finalized.verifiedCount} verified · previous suspension unconfirmed by latest probe")
+                suspected -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin partly restored (child app suspended)",
                     "${finalized.verifiedCount} verified · child app is suspended")
                 unresolved > 0 -> Decision(Action.BUMP_AND_ALERT,
@@ -87,17 +95,26 @@ object Reporter {
 
         // 3. submissions exist but none verified
         if (finalized.changed.isNotEmpty()) {
-            return if (criticalDown) Decision(Action.ALERT_ONLY,
-                "Pinardin repair uncertain (critical item still down)",
-                "changes submitted but unverified — check the dashboard")
-            else if (secondaryDown) Decision(Action.ALERT_ONLY,
-                "Pinardin repair uncertain (listener still off)",
-                "changes submitted but unverified — check the dashboard")
-            else if (adminObservedOff) Decision(Action.ALERT_ONLY,
-                "Pinardin repair uncertain (device admin off)",
-                "changes submitted but unverified — device-admin is inactive")
-            else Decision(Action.ALERT_ONLY, "Pinardin repair uncertain",
-                "changes submitted but unverified — check the dashboard")
+            return when {
+                criticalDown -> Decision(Action.ALERT_ONLY,
+                    "Pinardin repair uncertain (critical item still down)",
+                    "changes submitted but unverified — check the dashboard")
+                // r27: unconfirmed/suspected carry their own qualifications here too.
+                suspected -> Decision(Action.ALERT_ONLY,
+                    "Pinardin repair uncertain (child app suspended)",
+                    "changes submitted but unverified — child app is suspended")
+                unconfirmed -> Decision(Action.ALERT_ONLY,
+                    "Pinardin repair uncertain (suspension unconfirmed)",
+                    "changes submitted but unverified — previous suspension unconfirmed")
+                secondaryDown -> Decision(Action.ALERT_ONLY,
+                    "Pinardin repair uncertain (listener still off)",
+                    "changes submitted but unverified — check the dashboard")
+                adminObservedOff -> Decision(Action.ALERT_ONLY,
+                    "Pinardin repair uncertain (device admin off)",
+                    "changes submitted but unverified — device-admin is inactive")
+                else -> Decision(Action.ALERT_ONLY, "Pinardin repair uncertain",
+                    "changes submitted but unverified — check the dashboard")
+            }
         }
 
         // 4. no submissions, affirmed-down field — title SCOPED to the observed protection

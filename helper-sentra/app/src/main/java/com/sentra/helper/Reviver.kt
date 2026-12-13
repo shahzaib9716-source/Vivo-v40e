@@ -31,29 +31,38 @@ object Reviver {
      * episode OPEN but is reported as UNCONFIRMED — not re-asserted suspension. Survives
      * passes via SafeStore (reporting-level state, not device state).
      */
-    const val KEY_SUSPENSION_EPISODE = "suspension_episode_open"
-    const val KEY_SUSPENSION_CONFIRMED_AT_LEAST_ONCE = "suspension_seen_no"
+    /**
+     * r27 ATOMIC EPISODE STATE: ONE key holding "CLEAR"/"OPEN"|"SEEN_NO". Two async booleans
+     * could tear (process death between writes), making READ_FAILED re-assert suspension
+     * (open, never-seen) or falsely clear. Single-key state cannot tear.
+     */
+    const val KEY_SUSPENSION_EPISODE_STATE = "suspension_episode_state"
 
     /** Episode status consumed by Reporter + gates. */
     enum class Episode { CLEAR, OPEN_SUSPECTED, OPEN_UNCONFIRMED }
 
     fun episodeStatus(context: android.content.Context, nowTri: Enforcer.Tri?): Episode {
-        val openedBefore = SafeStore.getBoolean(context, KEY_SUSPENSION_CONFIRMED_AT_LEAST_ONCE)
-        val open = SafeStore.getBoolean(context, KEY_SUSPENSION_EPISODE)
+        // Stored grammar: "<open:0|1>|<seenNo:0|1>"
+        val stored = SafeStore.getString(context, KEY_SUSPENSION_EPISODE_STATE, "0|0")
+        val parts = stored.split("|")
+        val open = parts.getOrNull(0) == "1"
+        val seenNo = parts.getOrNull(1) == "1"
         return when {
             nowTri == Enforcer.Tri.NO -> {
-                SafeStore.putBoolean(context, KEY_SUSPENSION_EPISODE, true)
-                SafeStore.putBoolean(context, KEY_SUSPENSION_CONFIRMED_AT_LEAST_ONCE, true)
+                // ONE atomic write carries both facts.
+                SafeStore.putString(context, KEY_SUSPENSION_EPISODE_STATE, "1|1")
                 Episode.OPEN_SUSPECTED
             }
             nowTri == Enforcer.Tri.YES -> {
-                SafeStore.putBoolean(context, KEY_SUSPENSION_EPISODE, false)
+                SafeStore.putString(context, KEY_SUSPENSION_EPISODE_STATE, "0|1")
                 Episode.CLEAR
             }
-            // Observation unavailable NOW:
-            open && openedBefore -> Episode.OPEN_UNCONFIRMED // stays open, unconfirmed
+            open && seenNo -> Episode.OPEN_UNCONFIRMED
             open -> Episode.OPEN_SUSPECTED
-            else -> Episode.CLEAR // never observed suspended
+            // Unreadable/corrupt history: treat as UNKNOWN→ do NOT assert clearance (reporter
+            // treats CLEAR cautiously; gates stay shut via the caller-side check below).
+            stored.isEmpty() -> Episode.OPEN_UNCONFIRMED
+            else -> Episode.CLEAR
         }
     }
 
@@ -155,6 +164,11 @@ object Reviver {
             } catch (t: Throwable) {
                 Log.w(TAG, "isPackageSuspended probe failed", t)
                 false // unknown → skip rather than invent a need
+            }
+            // r27: an AFFIRMATIVE mid-pass NO is real suspension evidence — open the episode
+            // RIGHT HERE so it survives even if the final snapshot probe is unavailable.
+            if (wasSuspended) {
+                SafeStore.putString(context, KEY_SUSPENSION_EPISODE_STATE, "1|1")
             }
             if (wasSuspended) {
                 var opFailed: String? = null
