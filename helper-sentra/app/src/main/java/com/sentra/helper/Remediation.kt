@@ -62,6 +62,13 @@ object Remediation {
                 postCheckUnknown = true
             )
             EventLog.push(app, RingLog.line(nowMs(), source, unknown.verdict, unknown.blocked.first()))
+            // Replace any stale success banner: the latest honest state is "unknown".
+            Notifier.alert(
+                app,
+                "Pinardin status unknown",
+                "pre-pass probe failed — open the dashboard to retry · $source",
+                openSettings = false
+            )
             return unknown
         }
 
@@ -84,7 +91,8 @@ object Remediation {
                 postCheckUnknown = true
             )
             EventLog.push(app, RingLog.line(nowMs(), source, crashed.verdict, crashed.blocked.first()))
-            // Same unknown-status surface as the pre-pass path: user sees the true state.
+            // Same unknown-status surface as the pre-pass path (comment fixed: both are
+            // "early exit with an honest unknown"), user sees the true state.
             Notifier.alert(
                 app,
                 "Pinardin status unknown",
@@ -120,11 +128,12 @@ object Remediation {
             null
         }
 
-        // Verification verdict: a repair counts ONLY when changed is non-empty, the post-pass
-        // health read PROVES the critical path is up, AND no critical observation is unknown
-        // (a read failure wearing a default can never bless a "verified" claim).
+        // Verification verdict: a repair counts ONLY when changed is non-empty AND THE SAME
+        // post-pass SNAPSHOT that reported health affirmatively proves it — with ZERO unknown
+        // observations inside that snapshot. hasUnknownObservation()'s second fresh read is
+        // gone: unknown evidence now lives INSIDE `after` and travels with it.
         val verifiedRepair = after != null && outcome.changed.isNotEmpty() &&
-            after.criticalHealthy && !Enforcer.hasUnknownObservation(app)
+            after.criticalHealthy && !after.observationUnknown
 
         // Owner mandate: after VERIFIED fixes only, submit a relaunch of the child app so it
         // re-registers its admin and reconnects its socket. Recorded as REQUESTED — whether it
@@ -162,9 +171,11 @@ object Remediation {
 
         // ONE finalized verdict first; EVERY surface below (summary/log, notification,
         // counter, returned object) consumes it. No pre/post verification divergence.
+        // postCheckUnknown covers BOTH: the aggregate health call failing AND individual
+        // critical reads inside the snapshot coming back unknown.
         val finalized = outcome.copy(
             verified = verifiedRepair,
-            postCheckUnknown = after == null
+            postCheckUnknown = after == null || after.observationUnknown
         )
 
         val summary = summarize(source, finalized, harden, adminNote, after)

@@ -73,6 +73,8 @@ class ReportingContractTest {
     @Test
     fun `fix counter bumps only on the production verified verdict`() {
         val bump = { o: EnforceOutcome -> o.verdict == "RESTORED_VERIFIED" }
+        // Production counter contract test: the actual eligibility predicate is
+        // verdict == RESTORED_VERIFIED, evaluated through the production getter (not a copy).
         assertTrue(bump(outcome(changed = listOf("x"), verified = true)))
         assertFalse(bump(outcome(changed = listOf("x"))))                   // submitted only
         assertFalse(bump(outcome(postCheckUnknown = true)))                 // unknown

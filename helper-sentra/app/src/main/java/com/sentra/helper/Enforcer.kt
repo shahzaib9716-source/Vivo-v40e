@@ -47,9 +47,15 @@ data class Health(
     val notifListenerOn: Boolean,
     val adminActive: Boolean,
     val serviceComponentReachable: Boolean,
-    val batteryIgnored: Boolean
+    val batteryIgnored: Boolean,
+    /** TRUE when any critical read was UNAVAILABLE (its tri-state was null). */
+    val observationUnknown: Boolean = false,
+    /** Which fields were unreadable — empty when observationUnknown is false. */
+    val unknownObservationFields: List<String> = emptyList()
 ) {
     val criticalHealthy: Boolean get() = a11yServiceOn && a11yMasterOn && serviceComponentReachable
+    /** Affirmatively ALL GOOD, with no unknown evidence: the only basis for "healthy" claims. */
+    val affirmativelyHealthy: Boolean get() = criticalHealthy && !observationUnknown
     val fullyHealthy: Boolean get() = criticalHealthy && notifListenerOn && adminActive
 }
 
@@ -214,14 +220,28 @@ object Enforcer {
         isMasterAccessibilityOnTri(context) == null ||
             isPinardinServiceComponentEnabledTri(context) == null
 
-    fun health(context: Context): Health = Health(
-        a11yServiceOn = isPinardinEnabled(context),
-        a11yMasterOn = isMasterAccessibilityOn(context),
-        notifListenerOn = isNotificationListenerOn(context),
-        adminActive = isPinardinAdminActive(context),
-        serviceComponentReachable = isPinardinServiceComponentEnabled(context),
-        batteryIgnored = isBatteryIgnored(context)
-    )
+    fun health(context: Context): Health {
+        // ONE SNAPSHOT: every probe runs exactly once HERE and its tri-state result is both
+        // stored and surfaced, so Remediation verifies from the same evidence it displays —
+        // no second fresh read later that could disagree with the snapshot.
+        val masterTri = isMasterAccessibilityOnTri(context)
+        val componentTri = isPinardinServiceComponentEnabledTri(context)
+        val hasUnknown = masterTri == null || componentTri == null
+        val unknownFields = buildList {
+            if (masterTri == null) add("accessibility master switch")
+            if (componentTri == null) add("service component state")
+        }
+        return Health(
+            a11yServiceOn = isPinardinEnabled(context),
+            a11yMasterOn = masterTri ?: true,        // legacy facade value
+            notifListenerOn = isNotificationListenerOn(context),
+            adminActive = isPinardinAdminActive(context),
+            serviceComponentReachable = componentTri ?: true,
+            batteryIgnored = isBatteryIgnored(context),
+            observationUnknown = hasUnknown,
+            unknownObservationFields = unknownFields
+        )
+    }
 
     /** TRUE when a repair pass is worth running (pre-check so observers never thrash Settings). */
     fun needsRepair(context: Context): Boolean {

@@ -85,7 +85,7 @@ class MainActivity : Activity() {
                 outcome.verdict == "RESTORED_VERIFIED" -> "Restored ${outcome.changed.size} item(s) (verified)"
                 outcome.verdict == "SUBMITTED_UNVERIFIED" -> "Submitted ${outcome.changed.size}; verifying…"
                 outcome.verdict == "STATUS_UNKNOWN" -> "Couldn't verify — probes failed, try again shortly"
-                outcome.blocked.isEmpty() -> "Already healthy"
+                outcome.blocked.isEmpty() -> "No changes needed" // health NOT implied — no affirmative claim
                 else -> "Blocked: ${outcome.blocked.first()}"
             }
             Toast.makeText(this, msg, Toast.LENGTH_LONG).show()

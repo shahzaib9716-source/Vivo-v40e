@@ -58,7 +58,7 @@ class BootReceiver : BroadcastReceiver() {
                     // a blocked/unwell state, never advertised as "done".
                     outcome.changed.isEmpty() && outcome.blocked.isNotEmpty() ->
                         "boot check: attention needed — ${outcome.blocked.first()}"
-                    else -> "boot check done (healthy)"
+                    else -> "boot check done"
                 },
                 Enforcer.tier(app).label
             )
