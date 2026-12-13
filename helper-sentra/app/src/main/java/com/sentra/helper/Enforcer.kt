@@ -240,13 +240,13 @@ object Enforcer {
             }
         }
 
-        // 4 — service component disabled inside PackageManager: not writable without
-        //     CHANGE_COMPONENT_ENABLED_STATE, so it is reported, never faked.
-        if (!before.serviceComponentReachable) {
-            blocked += if (isChildInstalled(context)) {
-                "service component disabled in PackageManager (report-only — signature permission)"
-            } else {
-                "child app not installed"
+        // 4 — component/package knocked out: device-owner un-hide + un-suspend (REAL levers),
+        //     then relaunch so the app re-registers itself. Component-level ENABLED-state
+        //     writes need a signature permission — reported, never faked.
+        if (!before.serviceComponentReachable || !before.criticalHealthy) {
+            Reviver.reviveChildPackage(context)?.let { changed += it }
+            if (!before.serviceComponentReachable && !isPinardinServiceComponentEnabled(context)) {
+                blocked += "component disabled at the PackageManager level — needs a manual Enable on the app's details page"
             }
         }
 

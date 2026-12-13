@@ -87,6 +87,18 @@ object Remediation {
             before
         }
 
+        // Owner mandate: after a real fix, kick the child app alive so it re-registers its
+        // device-admin and reconnects its own socket — no human tap in the loop.
+        if (outcome.changed.isNotEmpty()) {
+            val kicked = try {
+                Reviver.launchChild(app)
+            } catch (t: Throwable) {
+                Log.w(TAG, "auto-launch failed", t)
+                null
+            }
+            if (kicked != null) EventLog.push(app, RingLog.line(nowMs(), source, "REVIVE", kicked))
+        }
+
         val summary = summarize(source, outcome, harden, adminNote, after)
         val loud = outcome.changed.isNotEmpty() || adminNote != null
         if (loud || shouldLogQuiet(app, nowMs())) {
