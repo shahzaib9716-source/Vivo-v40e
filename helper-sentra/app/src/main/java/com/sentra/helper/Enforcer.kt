@@ -569,8 +569,10 @@ object Enforcer {
             // refused/failed = the attempt ALREADY RESOLVED negatively → blocked (historical
             // fact). Neither can earn verification credit; their DIFFERENT meanings survive.
             changed += revival.confirmed
+            // r37: requested = unresolved submission (includes accepted-but-contradictory
+            // post-reads). Entry text already self-describes; no extra suffix needed here.
             for (req in revival.requested)
-                changed += "$req (submitted; unverified)"
+                changed += req
             for (ref in revival.refused)
                 blocked += "$ref (attempted; not changed per DPM result)"
             for (fail in revival.failed)

@@ -194,7 +194,9 @@ object Reviver {
                         null
                     }) {
                         false -> confirmed += "child app un-hidden (verified)"
-                        true -> refused += "un-hide command accepted but the app still reads hidden"
+                        // r37: accepted command + negative post-read = unresolved submission.
+                        true -> requested +=
+                            "un-hide request accepted; immediate post-read reads hidden (unresolved)"
                         null -> requested += "un-hide submitted (post-state unverified)"
                     }
                 }
@@ -250,8 +252,13 @@ object Reviver {
                             null
                         }
                         when (verified) {
-                            true -> confirmed += "child app un-suspended (verified)"
-                            false -> refused += "un-suspend command accepted but the app still reads suspended"
+                            true -> confirmed += "child app un-suspend verified (post-read agrees)"
+                            // r37: accepted command + NEGATIVE post-read is NOT an explicit
+                            // refusal — the request WAS accepted; the observation contradicts
+                            // it. Classified as an unresolved submission (requested), with
+                            // the observation stated, no cause invented.
+                            false -> requested +=
+                                "un-suspend request accepted; immediate post-read reads suspended (unresolved)"
                             null -> requested += "un-suspend submitted (post-state unverified)"
                         }
                     }
