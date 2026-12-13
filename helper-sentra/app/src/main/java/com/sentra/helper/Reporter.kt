@@ -36,33 +36,48 @@ object Reporter {
         return d
     }
 
-    /**
-     * r34: STRUCTURED classification derived alongside the decision. Frozen into the
-     * PassReport; the summary formatter switches on this — never on English titles.
-     */
+    /** r35: STRUCTURED classification derived from the DECISION SHAPE, not English titles. */
     fun classify(finalized: EnforceOutcome, after: Health?, d: Decision): Pair<Kind, String> {
-        val currentNo = after?.packageSuspensionTri == Enforcer.Tri.NO
-        val certaintyUnknown = after != null &&
-            after.packageSuspensionTri != Enforcer.Tri.YES &&
-            after.packageSuspensionTri != Enforcer.Tri.NO
-        val episodeOpen = after != null && after.suspensionEpisode != "CLEAR"
-        return when {
-            d.action == Action.CANCEL_AND_QUIET -> Kind.OK_HEALTHY to ""
-            after == null || after.observationUnknown -> Kind.STATUS_UNKNOWN to ""
-            currentNo -> Kind.SUSPENDED_CURRENT to "child app suspended (observed)"
-            episodeOpen -> Kind.SUSPENSION_UNCONFIRMED to "suspension state unconfirmed"
-            d.action == Action.BUMP_AND_ALERT && d.title.startsWith("Pinardin restored") ->
-                Kind.FIXED_VERIFIED to ""
-            d.title.contains("settings verified") -> Kind.SETTINGS_ONLY_VERIFIED to
-                "suspension state could not be re-verified"
-            d.action == Action.ALERT_STILL_DOWN -> Kind.PROTECTION_OFF to ""
-            d.action == Action.LISTENER_DOWN -> Kind.LISTENER_OFF to ""
-            d.action == Action.ADMIN_OFF -> Kind.ADMIN_OFF to ""
-            d.title.contains("partly restored") -> Kind.PARTIAL to ""
-            finalized.changed.isNotEmpty() -> Kind.SUBMITTED_INCONCLUSIVE to ""
-            else -> Kind.OTHER to ""
-        }
-    }
+         val currentNo = after?.packageSuspensionTri == Enforcer.Tri.NO
+         val episodeOpen = after != null && after.suspensionEpisode != "CLEAR"
+         // PRIMARY kind = what the decision is ABOUT (repair accounting / observed-down /
+         // status); suspension evidence travels as an INDEPENDENT appended fact.
+         val primary = when {
+             d.action == Action.CANCEL_AND_QUIET -> Kind.OK_HEALTHY
+             after == null || after.observationUnknown -> Kind.STATUS_UNKNOWN
+             d.action == Action.PACKAGE_SUSPENDED -> Kind.SUSPENDED_CURRENT
+             d.title.startsWith("Pinardin settings verified") -> Kind.SETTINGS_ONLY_VERIFIED
+             d.action == Action.ALERT_STILL_DOWN -> Kind.PROTECTION_OFF
+             d.action == Action.LISTENER_DOWN -> Kind.LISTENER_OFF
+             d.action == Action.ADMIN_OFF -> Kind.ADMIN_OFF
+             finalized.verifiedItems.isNotEmpty() && episodeOpen -> Kind.PARTIAL
+             finalized.verifiedItems.isNotEmpty() -> Kind.FIXED_VERIFIED
+             finalized.changed.isNotEmpty() -> Kind.SUBMITTED_INCONCLUSIVE
+             // r35: zero submissions + healthy settings + historic-CLEAR + unavailable probe:
+             // the ALERT says "status unknown" — the KIND must agree (never OTHER →
+             // NOTHING_TO_VERIFY in the persisted log).
+             d.title.startsWith("Pinardin status unknown") -> Kind.STATUS_UNKNOWN
+             episodeOpen -> Kind.SUSPENSION_UNCONFIRMED
+             else -> Kind.OTHER
+         }
+         // Independent suspension fact appended once (never replaces the primary diagnosis).
+         val suspensionFact = when {
+             currentNo -> "child app suspended (observed)"
+             episodeOpen -> "suspension state unconfirmed"
+             else -> ""
+         }
+         val primaryQual = when {
+             primary == Kind.PARTIAL &&
+                 finalized.contradictedItems.size + finalized.unclassifiedItems.size > 0 ->
+                 "${finalized.contradictedItems.size + finalized.unclassifiedItems.size} unresolved"
+             primary == Kind.PROTECTION_OFF || primary == Kind.LISTENER_OFF ||
+                 primary == Kind.ADMIN_OFF || primary == Kind.SUSPENDED_CURRENT -> ""
+             else -> ""
+         }
+         // Compose: primary qualifier + suspension fact (deduped, at most one each).
+         val quals = listOf(primaryQual, suspensionFact).filter { it.isNotBlank() }.distinct()
+         return primary to quals.joinToString(" · ")
+     }
 
     fun decideInner(finalized: EnforceOutcome, after: Health?): Decision {
         val criticalDown = after != null && !after.criticalHealthy
