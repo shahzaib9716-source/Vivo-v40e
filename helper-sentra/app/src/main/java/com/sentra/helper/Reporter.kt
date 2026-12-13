@@ -11,7 +11,7 @@ package com.sentra.helper
  */
 object Reporter {
 
-    enum class Action { BUMP_AND_ALERT, ALERT_ONLY, CANCEL_AND_QUIET, ALERT_STILL_DOWN }
+    enum class Action { BUMP_AND_ALERT, ALERT_ONLY, CANCEL_AND_QUIET, ALERT_STILL_DOWN, LISTENER_DOWN }
 
     data class Decision(val action: Action, val title: String, val body: String)
 
@@ -37,10 +37,11 @@ object Reporter {
         // OWN honest state — not "unknown", not "healthy".
         val secondaryDown = after != null && after.criticalHealthy && !after.notifListenerOn
 
-        // 1. verification impossible
+        // 1. verification impossible. Cause-neutral wording: "probes failed" would assert a
+        //     probe ran and failed — crashes/manifest-defaults may never have probed (r16).
         if (finalized.postCheckUnknown || after == null) {
             return Decision(Action.ALERT_ONLY, "Pinardin status unknown",
-                "health probes failed — open the dashboard to retry")
+                "status could not be verified — open the dashboard to retry")
         }
 
         // 2. at least one item verified by final evidence
@@ -76,10 +77,17 @@ object Reporter {
                 "changes submitted but unverified — check the dashboard")
         }
 
-        // 4. no submissions, ANY affirmed-down field (critical OR secondary)
-        if (criticalDown || secondaryDown) {
+        // 4. no submissions, affirmed-down field
+        if (criticalDown) {
             return Decision(Action.ALERT_STILL_DOWN, "Pinardin still disabled",
-                "unresolved items remain after this pass — check the dashboard")
+                "a required protection is off — check the dashboard")
+        }
+        // r16: listener-only failure gets its OWN diagnosis — the whole app is NOT disabled;
+        // notification destination matches the text (opens accessibility/notification-listen
+        // settings, not the generic dashboard tap-through).
+        if (secondaryDown) {
+            return Decision(Action.LISTENER_DOWN, "Pinardin listener needs attention",
+                "the notification listener is off — open Settings to re-enable it")
         }
 
         // 5. no submissions, affirmatively healthy

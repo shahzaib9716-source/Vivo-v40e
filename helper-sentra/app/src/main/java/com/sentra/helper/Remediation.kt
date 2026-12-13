@@ -189,7 +189,11 @@ object Remediation {
         lastPassReport = passReport
 
         val summary = summarize(source, finalized, harden, adminNote, after, passReport)
-        val loud = finalized.changed.isNotEmpty() || adminNote != null
+        // r16: quiet-throttle ONLY genuinely quiet healthy reports. Status transitions INTO
+        // unknown/uncertain/down ALWAYS persist — a suppressed failure next to a fresh OK
+        // stamp is exactly the stale-success lie this reporter exists to prevent.
+        val quietHealthy = passReport.action == Reporter.Action.CANCEL_AND_QUIET
+        val loud = !quietHealthy || finalized.changed.isNotEmpty() || adminNote != null
         if (loud || shouldLogQuiet(app, nowMs())) {
             EventLog.push(app, summary)
         }
@@ -202,6 +206,9 @@ object Remediation {
             Reporter.Action.ALERT_ONLY ->
                 Notifier.alert(app, passReport.title, "${passReport.body} · $source", openSettings = false)
             Reporter.Action.ALERT_STILL_DOWN ->
+                Notifier.alert(app, passReport.title, "${passReport.body} · $source", openSettings = true)
+            // r16: listener-only diagnosis matches its text — opens notification-listen settings.
+            Reporter.Action.LISTENER_DOWN ->
                 Notifier.alert(app, passReport.title, "${passReport.body} · $source", openSettings = true)
             Reporter.Action.CANCEL_AND_QUIET -> Notifier.cancelAlert(app)
         }
@@ -234,6 +241,8 @@ object Remediation {
                     if (report.title.contains("status unknown")) "STATUS UNKNOWN (probe failed)"
                     else "SUBMITTED, verification inconclusive"
                 Reporter.Action.ALERT_STILL_DOWN -> "STILL DOWN — unresolved items remain"
+                // r16: listener-only down is a SEPARATE log status — not "still disabled".
+                Reporter.Action.LISTENER_DOWN -> "LISTENER OFF — needs re-enabling"
                 Reporter.Action.CANCEL_AND_QUIET -> "OK (verified healthy)"
             }
             outcome.verdict == "RESTORED_VERIFIED" -> "FIXED+VERIFIED ${outcome.verifiedCount} item(s)"

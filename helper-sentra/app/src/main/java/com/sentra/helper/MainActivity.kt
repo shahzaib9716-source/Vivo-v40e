@@ -87,7 +87,7 @@ class MainActivity : Activity() {
                 // failure report replaces any stale success.
                 else -> when (result.second.action) {
                     Reporter.Action.BUMP_AND_ALERT, Reporter.Action.ALERT_ONLY,
-                    Reporter.Action.ALERT_STILL_DOWN ->
+                    Reporter.Action.ALERT_STILL_DOWN, Reporter.Action.LISTENER_DOWN ->
                         result.second.title.substringAfter("Pinardin ")
                     Reporter.Action.CANCEL_AND_QUIET -> "No changes recorded" // not a health claim
                 }

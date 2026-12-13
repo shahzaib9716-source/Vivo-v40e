@@ -76,10 +76,12 @@ data class Health(
      * Affirmatively ALL GOOD, with no unknown evidence: the only basis for "healthy" claims.
      * r12: listener inclusion is deliberate — the r11/r12 reviews showed criticalHealthy
      * excluding notifListenerOn let contradicted listener repairs pass as healthy.
+     * r16: adminActive included — an unqualified "healthy" is a claim about the WHOLE app;
+     * an inactive admin contradicts it (fullyHealthy ≡ affirmativelyHealthy now).
      */
     val affirmativelyHealthy: Boolean
-        get() = criticalHealthy && notifListenerOn && !observationUnknown
-    val fullyHealthy: Boolean get() = criticalHealthy && notifListenerOn && adminActive
+        get() = criticalHealthy && notifListenerOn && adminActive && !observationUnknown
+    val fullyHealthy: Boolean get() = affirmativelyHealthy
 }
 
 /**
