@@ -495,14 +495,18 @@ object Enforcer {
         //     permission — reported honestly, never faked.
         if (!before.serviceComponentReachable || !before.criticalHealthy) {
             val revival = Reviver.reviveChildPackage(context)
+            // r24: package-operation evidence JOINS the accounting stream as changed entries
+            // (confirmed = '(verified on re-read)' per Reviver's own post-read; refused/
+            // failed/requested = '(submitted; ...)' unresolved entries). Once in changed,
+            // ItemVerifier partitions them conservatively — a package op can no longer sit
+            // invisibly in blocked prose next to an aggregate success claim.
             changed += revival.confirmed
-            blocked += revival.refused
-            blocked += revival.failed
-            // Requested-but-unverified operations surface in the report WITHOUT counting as
-            // confirmed changes — a submission is evidence of an attempt, never of success.
-            if (revival.requested.isNotEmpty()) {
-                blocked += "submitted but unverified: ${revival.requested.joinToString("; ")}"
-            }
+            for (req in revival.requested)
+                changed += "$req (submitted; unverified)"
+            for (ref in revival.refused)
+                changed += "$ref (submitted; refused by policy)"
+            for (fail in revival.failed)
+                changed += "$fail (submitted; operation failed)"
             // Installation labelling distinguishes confirmed absence from unavailable evidence.
             when (isChildInstalledConfirmed(context)) {
                 false -> blocked += "child package not found by this lookup; installation status unconfirmed"

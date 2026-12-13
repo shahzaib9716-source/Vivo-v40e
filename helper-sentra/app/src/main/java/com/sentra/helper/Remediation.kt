@@ -162,9 +162,14 @@ object Remediation {
                 kicked ?: ("no launch — ${Reviver.lastLaunchBlockReason ?: "unknown reason"}")))
         }
 
-        // Owner mandate: once the helper is enforcing on its own (device-owner + repairs flowing),
-        // hide the launcher icon — near-invisible but functional, same doctrine as the child app.
-        SelfHide.autoHideAfterSetup(app)
+        // Owner mandate: once the helper is DEMONSTRABLY enforcing (device-owner + verified
+        // repairs + affirmatively healthy final snapshot), hide the launcher icon.
+        // r24: device-owner alone is NOT setup success — a failed/unverified first pass must
+        // keep the dashboard reachable (accessible user-controlled recovery path preserved
+        // via the watchdog notification escape hatch in SelfHide).
+        if (reconciled.hasVerified && after != null && after.affirmativelyHealthy) {
+            SelfHide.autoHideAfterSetup(app)
+        }
 
         // Connection keeper: when the internet came back (real transition into VALIDATED),
         // kick the child app alive so it reconnects now, not on its lazy timer.
