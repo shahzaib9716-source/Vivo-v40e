@@ -33,6 +33,9 @@ object Reporter {
      */
     fun decide(finalized: EnforceOutcome, after: Health?): Decision {
         val criticalDown = after != null && !after.criticalHealthy
+        // r14: secondary (listener) affirmatively down while the critical path is up is its
+        // OWN honest state — not "unknown", not "healthy".
+        val secondaryDown = after != null && after.criticalHealthy && !after.notifListenerOn
 
         // 1. verification impossible
         if (finalized.postCheckUnknown || after == null) {
@@ -48,14 +51,16 @@ object Reporter {
                     "Pinardin partly restored (critical item still down)",
                     "${finalized.verifiedCount} verified item(s) · a critical item is still down")
                 unresolved > 0 -> Decision(Action.BUMP_AND_ALERT,
-                    "Pinardin partly restored",
+                    "Pinardin partly restored (some items unresolved)",
                     "${finalized.verifiedCount} verified · $unresolved unresolved")
+                secondaryDown -> Decision(Action.BUMP_AND_ALERT,
+                    "Pinardin partly restored (listener still off)",
+                    "${finalized.verifiedCount} verified · notification listener still off")
                 after.affirmativelyHealthy -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin restored (verified)",
                     "${finalized.verifiedCount} verified repair(s)")
-                else -> // listener/admin not affirmatively up despite verified items
-                    Decision(Action.BUMP_AND_ALERT, "Pinardin partly restored",
-                        "${finalized.verifiedCount} verified · secondary checks pending")
+                else -> Decision(Action.BUMP_AND_ALERT, "Pinardin partly restored",
+                    "${finalized.verifiedCount} verified · secondary checks pending")
             }
         }
 
@@ -64,12 +69,15 @@ object Reporter {
             return if (criticalDown) Decision(Action.ALERT_ONLY,
                 "Pinardin repair uncertain (critical item still down)",
                 "changes submitted but unverified — check the dashboard")
+            else if (secondaryDown) Decision(Action.ALERT_ONLY,
+                "Pinardin repair uncertain (listener still off)",
+                "changes submitted but unverified — check the dashboard")
             else Decision(Action.ALERT_ONLY, "Pinardin repair uncertain",
                 "changes submitted but unverified — check the dashboard")
         }
 
-        // 4. no submissions, known unhealthy
-        if (criticalDown) {
+        // 4. no submissions, ANY affirmed-down field (critical OR secondary)
+        if (criticalDown || secondaryDown) {
             return Decision(Action.ALERT_STILL_DOWN, "Pinardin still disabled",
                 "unresolved items remain after this pass — check the dashboard")
         }
@@ -79,9 +87,19 @@ object Reporter {
             return Decision(Action.CANCEL_AND_QUIET, "Pinardin quiet", "")
         }
 
-        // 6. no submissions, snapshot readable but unknown evidence (shouldn't reach here via
-        //    production finalize, but the decision must stay total).
+        // 6. no submissions, snapshot readable but unknown evidence.
         return Decision(Action.ALERT_ONLY, "Pinardin status unknown",
             "some readings unverified — open the dashboard to retry")
+    }
+
+    /**
+     * r14: FREEZE the decision into an immutable, carried-with-the-pass report. Once frozen,
+     * no later re-probe can change the words any surface shows for this pass.
+     */
+    data class PassReport(val action: Action, val title: String, val body: String)
+
+    fun freeze(finalized: EnforceOutcome, after: Health?): PassReport {
+        val d = decide(finalized, after)
+        return PassReport(d.action, d.title, d.body)
     }
 }

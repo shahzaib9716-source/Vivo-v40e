@@ -51,17 +51,15 @@ class BootReceiver : BroadcastReceiver() {
                 // null ⇒ debounced/skipped. Crashed/unknown passes carry their own verdicts.
                 when {
                     outcome == null -> "boot check skipped (debounced)"
-                    outcome.verdict == "RESTORED_VERIFIED" -> "FIXED+VERIFIED on boot (${outcome.verifiedCount} item(s))"
-                    outcome.verdict == "PARTIALLY_VERIFIED" ->
-                        "PARTIAL on boot: ${outcome.verifiedCount} verified · " +
-                            "${outcome.contradictedItems.size + outcome.unclassifiedItems.size} unresolved"
-                    outcome.verdict == "SUBMITTED_UNVERIFIED" -> "submitted on boot (unverified)"
-                    outcome.verdict == "STATUS_UNKNOWN" -> "boot check inconclusive (probe failed)"
-                    // No change recorded BUT the post-pass says the child is still unhealthy —
-                    // a blocked/unwell state, never advertised as "done".
-                    outcome.changed.isEmpty() && outcome.blocked.isNotEmpty() ->
-                        "boot check: attention needed — ${outcome.blocked.first()}"
-                    else -> "boot check done"
+                    // r14: render the FROZEN PassReport — identical words to notification/toast.
+                    else -> Remediation.lastPassReport?.let { report ->
+                        when (report.action) {
+                            Reporter.Action.BUMP_AND_ALERT -> "boot: ${report.title} (${outcome.verifiedCount} item(s))"
+                            Reporter.Action.ALERT_ONLY -> "boot: ${report.title}"
+                            Reporter.Action.ALERT_STILL_DOWN -> "boot: ${report.title}"
+                            Reporter.Action.CANCEL_AND_QUIET -> "boot check done (healthy)"
+                        }
+                    } ?: "boot check skipped (no frozen report)"
                 },
                 Enforcer.tier(app).label
             )

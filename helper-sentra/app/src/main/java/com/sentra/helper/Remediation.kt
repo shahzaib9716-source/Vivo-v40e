@@ -15,6 +15,16 @@ object Remediation {
 
     private const val TAG = "SentraRemediation"
 
+    /** r14: the latest pass's frozen reporting decision, rendered verbatim by the toast/boot. */
+    @Volatile
+    var lastPassReport: Reporter.PassReport? = null
+        private set
+
+    /** Internal write-once bridge used inside run(); UI reads [lastPassReport]. */
+    private object summaryHolder {
+        @Volatile var report: Reporter.PassReport? = null
+    }
+
     /** Debounce: several triggers usually land together (settings write + state callback). */
     private const val MIN_GAP_MS = 1_500L
 
@@ -191,18 +201,21 @@ object Remediation {
             EventLog.push(app, summary)
         }
 
-        // r13: THE single exhaustive reporting decision (Reporter.decide) — notification
-        // dispatch, cancellation and wording all come from ONE function; no local overrides.
-        val d = Reporter.decide(finalized, after)
-        when (d.action) {
+        // r14: FREEZE the reporting decision into an immutable PassReport that CARRIES the
+        // finalized evidence; notification dispatch uses it, and it is returned with the
+        // outcome so the manual toast and boot log render THE SAME words without re-probing.
+        val passReport = Reporter.freeze(finalized, after)
+        lastPassReport = passReport
+
+        when (passReport.action) {
             Reporter.Action.BUMP_AND_ALERT -> {
                 EventLog.bumpFixCount(app)
-                Notifier.alert(app, d.title, "${d.body} · $source", openSettings = false)
+                Notifier.alert(app, passReport.title, "${passReport.body} · $source", openSettings = false)
             }
             Reporter.Action.ALERT_ONLY ->
-                Notifier.alert(app, d.title, "${d.body} · $source", openSettings = false)
+                Notifier.alert(app, passReport.title, "${passReport.body} · $source", openSettings = false)
             Reporter.Action.ALERT_STILL_DOWN ->
-                Notifier.alert(app, d.title, "${d.body} · $source", openSettings = true)
+                Notifier.alert(app, passReport.title, "${passReport.body} · $source", openSettings = true)
             Reporter.Action.CANCEL_AND_QUIET -> Notifier.cancelAlert(app)
         }
 

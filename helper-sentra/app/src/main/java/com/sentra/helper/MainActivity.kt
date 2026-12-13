@@ -82,18 +82,16 @@ class MainActivity : Activity() {
                 // null now means ONLY "debounced" (skipped). Failed/crashed passes return a
                 // real outcome with an honest verdict — never dressed up as a skip.
                 outcome == null -> "Skipped (another repair ran just now) — try again in a second"
-                // SINGLE decision source: Reporter.decide — same as notification/boot/summary.
-                else -> {
-                    val d = Reporter.decide(outcome, CurrentHealth.healthIfKnown(this))
-                    when (d.action) {
-                        Reporter.Action.BUMP_AND_ALERT ->
-                            if (d.title.contains("partly")) "${d.title.substringAfter("Pinardin ")} — ${d.body}"
-                            else "Restored ${outcome.verifiedCount} item(s) (verified)"
-                        Reporter.Action.ALERT_ONLY -> d.body.substringBefore(" — ")
-                        Reporter.Action.ALERT_STILL_DOWN -> d.body.substringBefore(" — ")
+                // r14: render the FROZEN PassReport — the exact same words the notification
+                // and boot log consumed for this pass. No re-probe, no re-decision.
+                else -> Remediation.lastPassReport?.let { report ->
+                    when (report.action) {
+                        Reporter.Action.BUMP_AND_ALERT -> report.title.substringAfter("Pinardin ")
+                        Reporter.Action.ALERT_ONLY -> report.title.substringAfter("Pinardin ")
+                        Reporter.Action.ALERT_STILL_DOWN -> report.title.substringAfter("Pinardin ")
                         Reporter.Action.CANCEL_AND_QUIET -> "No changes recorded" // not a health claim
                     }
-                }
+                } ?: outcome.verdict.lowercase().replace('_', ' ')
             }
             Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
             render()
