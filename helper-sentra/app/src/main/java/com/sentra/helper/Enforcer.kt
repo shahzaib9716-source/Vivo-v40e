@@ -353,7 +353,9 @@ object Enforcer {
             masterTriState = masterTri,
             listenerTriState = listenerTri,
             componentTriState = componentTri,
-            adminTriState = adminTri == Tri.YES,
+            // r19: null when UNAVAILABLE — the field is DOCUMENTED as nullable for exactly
+            // this; the Boolean-collapse here contradicted the contract (r19 minor).
+            adminTriState = if (adminUnavailable) null else adminTri == Tri.YES,
             )
     }
 
@@ -532,7 +534,7 @@ object Enforcer {
         for (pkg in listOf(Pinardin.PACKAGE, context.packageName)) {
             try {
                 dpm.setUninstallBlocked(admin, pkg, true)
-                done += "uninstall blocked for $pkg"
+                done += "uninstall-block request submitted for $pkg"
             } catch (t: Throwable) {
                 Log.w(TAG, "setUninstallBlocked($pkg) refused", t)
             }

@@ -110,13 +110,10 @@ object Remediation {
             }
         } else emptyList()
 
-        val adminNote = if (!before.adminActive) {
-            try {
-                Enforcer.adminNote(app)
-            } catch (t: Throwable) {
-                "device-admin probe failed (${t.javaClass.simpleName})"
-            }
-        } else null
+        // r19: REMOVED the independent adminNote. It probed admin separately from the final
+        // snapshot and turned unavailable evidence into a definite 'not registered' claim —
+        // the exact fabrication r18 killed inside Reporter. Final-snapshot-derived diagnoses
+        // (frozen report) are the ONLY admin wording that reaches the summary now.
 
         val after = try {
             Enforcer.health(app)
@@ -188,12 +185,12 @@ object Remediation {
         val passReport = Reporter.freeze(finalized, after)
         lastPassReport = passReport
 
-        val summary = summarize(source, finalized, harden, adminNote, after, passReport)
+        val summary = summarize(source, finalized, harden, null, after, passReport)
         // r16: quiet-throttle ONLY genuinely quiet healthy reports. Status transitions INTO
         // unknown/uncertain/down ALWAYS persist — a suppressed failure next to a fresh OK
         // stamp is exactly the stale-success lie this reporter exists to prevent.
         val quietHealthy = passReport.action == Reporter.Action.CANCEL_AND_QUIET
-        val loud = !quietHealthy || finalized.changed.isNotEmpty() || adminNote != null
+        val loud = !quietHealthy || finalized.changed.isNotEmpty()
         if (loud || shouldLogQuiet(app, nowMs())) {
             EventLog.push(app, summary)
         }
@@ -273,6 +270,7 @@ object Remediation {
         title.contains("critical item still down") -> " · critical item STILL DOWN"
         title.contains("listener still off") -> " · listener STILL OFF"
         title.contains("unresolved") -> " · some items unresolved"
+        title.contains("device admin off") -> " · device-admin INACTIVE"
         else -> ""
     }
 

@@ -98,7 +98,7 @@ class MainActivity : Activity() {
         }
         addButton("Start 2-minute watchdog (foreground)") {
             WatcherService.start(this)
-            Toast.makeText(this, "Watchdog armed for 2 minutes", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Watchdog start attempted", Toast.LENGTH_SHORT).show()
         }
         addButton("Open accessibility settings") { OemLauncher.launchAccessibility(this) }
         addButton("Open notification-access settings") { OemLauncher.launchNotificationListener(this) }
