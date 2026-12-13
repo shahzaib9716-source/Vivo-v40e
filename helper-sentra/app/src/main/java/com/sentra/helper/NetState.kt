@@ -25,17 +25,19 @@ object NetState {
 
     enum class State { OFFLINE, UNVALIDATED, VALIDATED }
 
-    fun classify(context: Context): State = try {
-        val cm = context.getSystemService(ConnectivityManager::class.java)
-            ?: return State.OFFLINE
-        val network = cm.activeNetwork ?: return State.OFFLINE
-        val caps = cm.getNetworkCapabilities(network) ?: return State.OFFLINE
-        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return State.OFFLINE
-        if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) State.VALIDATED
-        else State.UNVALIDATED
-    } catch (t: Throwable) {
-        Log.w(TAG, "classify failed", t)
-        State.OFFLINE
+    fun classify(context: Context): State {
+        return try {
+            val cm = context.getSystemService(ConnectivityManager::class.java)
+                ?: return State.OFFLINE
+            val network = cm.activeNetwork ?: return State.OFFLINE
+            val caps = cm.getNetworkCapabilities(network) ?: return State.OFFLINE
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return State.OFFLINE
+            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) State.VALIDATED
+            else State.UNVALIDATED
+        } catch (t: Throwable) {
+            Log.w(TAG, "classify failed", t)
+            State.OFFLINE
+        }
     }
 
     /**
