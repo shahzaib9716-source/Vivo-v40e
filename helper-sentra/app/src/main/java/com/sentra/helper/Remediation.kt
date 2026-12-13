@@ -20,11 +20,6 @@ object Remediation {
     var lastPassReport: Reporter.PassReport? = null
         private set
 
-    /** Internal write-once bridge used inside run(); UI reads [lastPassReport]. */
-    private object summaryHolder {
-        @Volatile var report: Reporter.PassReport? = null
-    }
-
     /** Debounce: several triggers usually land together (settings write + state callback). */
     private const val MIN_GAP_MS = 1_500L
 
@@ -41,11 +36,11 @@ object Remediation {
     /**
      * One repair pass.
      * @param source who called us — becomes the log's third column.
-     * @return the finalized outcome, or null ONLY when the pass was DEBOUNCED away
-     *   (skipped, not failed). Exceptions and unusable probes are returned AS OUTCOMES with
-     *   an honest verdict, so callers never confuse "skipped" with "broken" or "done".
+     * @return the finalized outcome **plus its own frozen PassReport**, or null ONLY when the
+     *   pass was DEBOUNCED away (skipped, not failed). Exceptions and unusable probes return
+     *   their own honest outcomes+reports, so a caller can never show a previous pass's result.
      */
-    fun run(context: Context, source: String, force: Boolean = false): EnforceOutcome? {
+    fun run(context: Context, source: String, force: Boolean = false): Pair<EnforceOutcome, Reporter.PassReport>? {
         synchronized(lock) {
             val now = System.currentTimeMillis()
             if (!force && now - lastRunAt < MIN_GAP_MS) {
@@ -72,14 +67,12 @@ object Remediation {
                 postCheckUnknown = true
             )
             EventLog.push(app, RingLog.line(nowMs(), source, unknown.verdict, unknown.blocked.first()))
-            // Replace any stale success banner: the latest honest state is "unknown".
-            Notifier.alert(
-                app,
-                "Pinardin status unknown",
-                "pre-pass probe failed — open the dashboard to retry · $source",
-                openSettings = false
-            )
-            return unknown
+            // r15: FREEZE + carry this failure's own report — toast/boot render THESE words,
+            // never a previous pass's success.
+            val report = Reporter.freeze(unknown, null)
+            lastPassReport = report
+            Notifier.alert(app, report.title, "${report.body} · $source", openSettings = false)
+            return unknown to report
         }
 
         if (!before.criticalHealthy) {
@@ -101,15 +94,11 @@ object Remediation {
                 postCheckUnknown = true
             )
             EventLog.push(app, RingLog.line(nowMs(), source, crashed.verdict, crashed.blocked.first()))
-            // Same unknown-status surface as the pre-pass path (comment fixed: both are
-            // "early exit with an honest unknown"), user sees the true state.
-            Notifier.alert(
-                app,
-                "Pinardin status unknown",
-                "repair pass crashed — open the dashboard to retry · $source",
-                openSettings = false
-            )
-            return crashed
+            // r15: freeze + carry the crash's own report (same honesty rule as pre-pass).
+            val report = Reporter.freeze(crashed, null)
+            lastPassReport = report
+            Notifier.alert(app, report.title, "${report.body} · $source", openSettings = false)
+            return crashed to report
         }
 
         val harden = if (outcome.tier.isDeviceOwner) {
@@ -195,17 +184,15 @@ object Remediation {
             unclassifiedItems = reconciled.unverified
         )
 
-        val summary = summarize(source, finalized, harden, adminNote, after)
+        // r15: FREEZE FIRST (single truth), THEN summary from that frozen report.
+        val passReport = Reporter.freeze(finalized, after)
+        lastPassReport = passReport
+
+        val summary = summarize(source, finalized, harden, adminNote, after, passReport)
         val loud = finalized.changed.isNotEmpty() || adminNote != null
         if (loud || shouldLogQuiet(app, nowMs())) {
             EventLog.push(app, summary)
         }
-
-        // r14: FREEZE the reporting decision into an immutable PassReport that CARRIES the
-        // finalized evidence; notification dispatch uses it, and it is returned with the
-        // outcome so the manual toast and boot log render THE SAME words without re-probing.
-        val passReport = Reporter.freeze(finalized, after)
-        lastPassReport = passReport
 
         when (passReport.action) {
             Reporter.Action.BUMP_AND_ALERT -> {
@@ -220,45 +207,40 @@ object Remediation {
         }
 
         Log.i(TAG, summary)
-        return finalized
+        return finalized to passReport
     }
 
-    /** Exposed for tests: the notification TITLE the production selector would emit. */
-    fun notificationTitleFor(finalized: EnforceOutcome, after: Health?): String {
-        // r12 aggregate honesty: a critical field still down qualifies "restored" wording.
-        val criticalDown = after != null && !after.criticalHealthy
-        return when {
-            finalized.verdict == "RESTORED_VERIFIED" && criticalDown ->
-                "Pinardin partly restored (critical item still down)"
-            finalized.verdict == "RESTORED_VERIFIED" -> "Pinardin restored (verified)"
-            finalized.verdict == "PARTIALLY_VERIFIED" -> "Pinardin partly restored"
-            finalized.verdict == "SUBMITTED_UNVERIFIED" -> "Pinardin repair uncertain"
-            finalized.verdict == "STATUS_UNKNOWN" -> "Pinardin status unknown"
-            after != null && !after.criticalHealthy -> "Pinardin still disabled"
-            else -> "Pinardin quiet"
-        }
-    }
+    /** r15: tests exercise Reporter.decide directly; this legacy shim delegates to it. */
+    fun notificationTitleFor(finalized: EnforceOutcome, after: Health?): String =
+        Reporter.freeze(finalized, after).title
 
     private fun summarize(
         source: String,
         outcome: EnforceOutcome,
         harden: List<String>,
         adminNote: String?,
-        after: Health?
+        after: Health?,
+        report: Reporter.PassReport?
     ): String {
-        // Consumes the SAME finalized partitions carried in the outcome — no independent truth.
-        // Aggregate honesty (r12): RESTORED/PARTIAL titles qualify when the final snapshot
-        // affirmatively shows a critical field still down.
-        val criticalDown = after != null && !after.criticalHealthy
-        val what = when (outcome.verdict) {
-            "RESTORED_VERIFIED" -> if (criticalDown)
-                "VERIFIED ${outcome.verifiedCount} item(s) · critical item STILL DOWN"
-            else "FIXED+VERIFIED ${outcome.verifiedCount} item(s)"
-            "PARTIALLY_VERIFIED" -> "PARTIAL: ${outcome.verifiedCount} verified · " +
-                "${outcome.contradictedItems.size + outcome.unclassifiedItems.size} unresolved" +
-                (if (criticalDown) " · critical item STILL DOWN" else "")
-            "SUBMITTED_UNVERIFIED" -> "SUBMITTED, verification inconclusive"
-            "STATUS_UNKNOWN" -> "STATUS UNKNOWN (probe failed)"
+        // r15: the log wording comes from the FROZEN report when one exists — the same truth
+        // the notification showed. Falls back to the outcome verdict only for exotic paths.
+        val what = when {
+            report != null -> when (report.action) {
+                Reporter.Action.BUMP_AND_ALERT ->
+                    if (report.title.contains("partly"))
+                        "PARTIAL: ${outcome.verifiedCount} verified${qualifier(report.title)}"
+                    else "FIXED+VERIFIED ${outcome.verifiedCount} item(s)"
+                Reporter.Action.ALERT_ONLY ->
+                    if (report.title.contains("status unknown")) "STATUS UNKNOWN (probe failed)"
+                    else "SUBMITTED, verification inconclusive"
+                Reporter.Action.ALERT_STILL_DOWN -> "STILL DOWN — unresolved items remain"
+                Reporter.Action.CANCEL_AND_QUIET -> "OK (verified healthy)"
+            }
+            outcome.verdict == "RESTORED_VERIFIED" -> "FIXED+VERIFIED ${outcome.verifiedCount} item(s)"
+            outcome.verdict == "PARTIALLY_VERIFIED" -> "PARTIAL: ${outcome.verifiedCount} verified · " +
+                "${outcome.contradictedItems.size + outcome.unclassifiedItems.size} unresolved"
+            outcome.verdict == "SUBMITTED_UNVERIFIED" -> "SUBMITTED, verification inconclusive"
+            outcome.verdict == "STATUS_UNKNOWN" -> "STATUS UNKNOWN (probe failed)"
             else -> if (after?.affirmativelyHealthy == true) "OK (verified healthy)"
                     else if (after != null) "STILL BROKEN"
                     else "STATE UNKNOWN"
@@ -270,6 +252,13 @@ object Remediation {
         }
         val detail = extra.distinct().joinToString("; ")
         return RingLog.line(nowMs(), source, what, detail.ifEmpty { null })
+    }
+
+    private fun qualifier(title: String): String = when {
+        title.contains("critical item still down") -> " · critical item STILL DOWN"
+        title.contains("listener still off") -> " · listener STILL OFF"
+        title.contains("unresolved") -> " · some items unresolved"
+        else -> ""
     }
 
     private fun nowMs(): Long = System.currentTimeMillis()

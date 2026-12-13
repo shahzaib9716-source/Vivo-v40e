@@ -41,7 +41,7 @@ class BootReceiver : BroadcastReceiver() {
             Enforcer.hardenIfDeviceOwner(app)                         // rebuild DO hardening after reboot
         }
 
-        val outcome = Remediation.run(app, "boot:$label", force = true)
+        val result = Remediation.run(app, "boot:$label", force = true)
         EventLog.push(
             app,
             RingLog.line(
@@ -50,16 +50,16 @@ class BootReceiver : BroadcastReceiver() {
                 // SINGLE verdict source: same evidence rule as every other surface.
                 // null ⇒ debounced/skipped. Crashed/unknown passes carry their own verdicts.
                 when {
-                    outcome == null -> "boot check skipped (debounced)"
-                    // r14: render the FROZEN PassReport — identical words to notification/toast.
-                    else -> Remediation.lastPassReport?.let { report ->
-                        when (report.action) {
-                            Reporter.Action.BUMP_AND_ALERT -> "boot: ${report.title} (${outcome.verifiedCount} item(s))"
-                            Reporter.Action.ALERT_ONLY -> "boot: ${report.title}"
-                            Reporter.Action.ALERT_STILL_DOWN -> "boot: ${report.title}"
-                            Reporter.Action.CANCEL_AND_QUIET -> "boot check done (healthy)"
-                        }
-                    } ?: "boot check skipped (no frozen report)"
+                    // r15: render OUR OWN PASS's frozen report from the returned Pair — never
+                    // the shared slot's (possibly newer) report.
+                    result == null -> "boot check skipped (debounced)"
+                    else -> when (result.second.action) {
+                        Reporter.Action.BUMP_AND_ALERT ->
+                            "boot: ${result.second.title} (${result.first.verifiedCount} item(s))"
+                        Reporter.Action.ALERT_ONLY -> "boot: ${result.second.title}"
+                        Reporter.Action.ALERT_STILL_DOWN -> "boot: ${result.second.title}"
+                        Reporter.Action.CANCEL_AND_QUIET -> "boot check done (healthy)"
+                    }
                 },
                 Enforcer.tier(app).label
             )

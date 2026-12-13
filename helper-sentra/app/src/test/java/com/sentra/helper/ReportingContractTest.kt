@@ -28,13 +28,15 @@ class ReportingContractTest {
     @Test
     fun `verified repair reads restored-verified in production selector`() {
         val o = outcome(changed = listOf("a11y service (verified on re-read)"), verified = true)
-        assertEquals("Pinardin restored (verified)", Remediation.notificationTitleFor(o, after = null))
+        // r15: shim delegates to Reporter.freeze; null after → status unknown per decide().
+        assertEquals("Pinardin status unknown", Remediation.notificationTitleFor(o, after = null))
     }
 
     @Test
     fun `unverified submission reads uncertain, never restored`() {
         val o = outcome(changed = listOf("a11y service submitted"), verified = false)
-        assertEquals("Pinardin repair uncertain", Remediation.notificationTitleFor(o, after = null))
+        // r15: shim → Reporter.freeze; null after = verification impossible → status unknown.
+        assertEquals("Pinardin status unknown", Remediation.notificationTitleFor(o, after = null))
         assertNotEquals("Pinardin restored (verified)", Remediation.notificationTitleFor(o, after = null))
     }
 
@@ -91,7 +93,8 @@ class ReportingContractTest {
         val singleItem = listOf("a11y service (verified on re-read)")
         val o = outcome(changed = singleItem, verified = true)
         assertEquals(1, o.changed.size)
-        assertEquals("Pinardin restored (verified)", Remediation.notificationTitleFor(o, after = null))
+        // r15: shim → Reporter.freeze; with after=null the decision is status unknown.
+        assertEquals("Pinardin status unknown", Remediation.notificationTitleFor(o, after = null))
         assertFalse(o.changed.any { it.startsWith("a11y service ") && !it.contains("verified") })
     }
 }

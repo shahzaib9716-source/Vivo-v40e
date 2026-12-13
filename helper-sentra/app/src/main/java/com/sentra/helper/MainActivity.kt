@@ -77,21 +77,20 @@ class MainActivity : Activity() {
             )
         }
         addButton("Repair Pinardin NOW") {
-            val outcome = Remediation.run(this, "manual", force = true)
+            val result = Remediation.run(this, "manual", force = true)
             val msg = when {
                 // null now means ONLY "debounced" (skipped). Failed/crashed passes return a
                 // real outcome with an honest verdict — never dressed up as a skip.
-                outcome == null -> "Skipped (another repair ran just now) — try again in a second"
-                // r14: render the FROZEN PassReport — the exact same words the notification
-                // and boot log consumed for this pass. No re-probe, no re-decision.
-                else -> Remediation.lastPassReport?.let { report ->
-                    when (report.action) {
-                        Reporter.Action.BUMP_AND_ALERT -> report.title.substringAfter("Pinardin ")
-                        Reporter.Action.ALERT_ONLY -> report.title.substringAfter("Pinardin ")
-                        Reporter.Action.ALERT_STILL_DOWN -> report.title.substringAfter("Pinardin ")
-                        Reporter.Action.CANCEL_AND_QUIET -> "No changes recorded" // not a health claim
-                    }
-                } ?: outcome.verdict.lowercase().replace('_', ' ')
+                result == null -> "Skipped (another repair ran just now) — try again in a second"
+                // r15: render OUR OWN PASS's frozen report — the Pair returned to us. A
+                // concurrent job's newer report can no longer hijack this toast, and our
+                // failure report replaces any stale success.
+                else -> when (result.second.action) {
+                    Reporter.Action.BUMP_AND_ALERT, Reporter.Action.ALERT_ONLY,
+                    Reporter.Action.ALERT_STILL_DOWN ->
+                        result.second.title.substringAfter("Pinardin ")
+                    Reporter.Action.CANCEL_AND_QUIET -> "No changes recorded" // not a health claim
+                }
             }
             Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
             render()
