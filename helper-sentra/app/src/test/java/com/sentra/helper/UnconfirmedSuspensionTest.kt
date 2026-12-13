@@ -8,12 +8,13 @@ import org.junit.Test
 /** R27: OPEN_UNCONFIRMED is its own case everywhere — never a current-suspension assertion. */
 class UnconfirmedSuspensionTest {
 
-    private fun health(episode: String) = Health(
+    private fun health(episode: String, susp: Enforcer.Tri? = null) = Health(
         a11yServiceOn = true, a11yMasterOn = true, notifListenerOn = true,
         adminActive = true, serviceComponentReachable = true, batteryIgnored = true,
         observationUnknown = false, unknownObservationFields = emptyList(),
         serviceTriState = true, masterTriState = true, listenerTriState = true,
-        componentTriState = Enforcer.Tri.YES, suspensionEpisode = episode
+        componentTriState = Enforcer.Tri.YES, suspensionEpisode = episode,
+        packageSuspensionTri = susp
     )
 
     private val verifiedListener = EnforceOutcome(
@@ -25,7 +26,8 @@ class UnconfirmedSuspensionTest {
 
     @Test
     fun `verified repair + OPEN_UNCONFIRMED does NOT assert current suspension`() {
-        val d = Reporter.decide(verifiedListener, health("OPEN_UNCONFIRMED"))
+        // unconfirmed (no live NO): neutral wording.
+        val d = Reporter.decide(verifiedListener, health("OPEN_UNCONFIRMED", Enforcer.Tri.READ_FAILED))
         assertEquals(Reporter.Action.BUMP_AND_ALERT, d.action)
         assertTrue("unconfirmed wording", d.title.contains("unconfirmed"))
         assertFalse("no current-suspension claim",
@@ -33,9 +35,17 @@ class UnconfirmedSuspensionTest {
     }
 
     @Test
-    fun `verified repair + OPEN_SUSPECTED DOES assert suspension`() {
-        val d = Reporter.decide(verifiedListener, health("OPEN_SUSPECTED"))
+    fun `verified repair + OPEN_SUSPECTED with live NO DOES assert suspension`() {
+        val d = Reporter.decide(verifiedListener, health("OPEN_SUSPECTED", Enforcer.Tri.NO))
         assertTrue(d.title.contains("child app suspended"))
+    }
+
+    @Test
+    fun `verified repair + OPEN_SUSPECTED without live NO uses unconfirmed tone`() {
+        // seen-this-pass NO, final probe unavailable: OPEN_SUSPECTED + tri!=NO → neutral.
+        val d = Reporter.decide(verifiedListener, health("OPEN_SUSPECTED", Enforcer.Tri.READ_FAILED))
+        assertTrue(d.title.contains("unconfirmed"))
+        assertFalse(d.title.contains("child app suspended"))
     }
 
     @Test

@@ -57,7 +57,13 @@ object Reporter {
         //  OPEN_UNCONFIRMED= episode open but latest probe unavailable (do NOT assert current
         //                    suspension; say "unconfirmed")
         //  CLEAR           = affirmative YES or never-suspended.
+        //  1|1 open WITH current NO → present tense; 1|1 open WITHOUT current NO (final probe
+        //  unavailable or this-pass YES reversal) → unconfirmed; unconfirmed/root-less history
+        //  → neutral wording ("suspension observed this pass; current state unverified" or
+        //  "state unconfirmed"); NEVER "previous suspension" unless history-rooted 1|1 exists.
         val episodeName = after?.suspensionEpisode ?: "CLEAR"
+        val finalSnapshot = after
+        val currentNo = after?.packageSuspensionTri == Enforcer.Tri.NO
         val suspected = episodeName == "OPEN_SUSPECTED"
         val unconfirmed = episodeName == "OPEN_UNCONFIRMED"
         val packageSuspended = suspected || unconfirmed
@@ -69,13 +75,15 @@ object Reporter {
                 criticalDown -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin partly restored (critical item still down)",
                     "${finalized.verifiedCount} verified item(s) · a critical item is still down")
-                // r27: UNCONFIRMED must not wear a current-suspension assertion even here.
-                unconfirmed -> Decision(Action.BUMP_AND_ALERT,
-                    "Pinardin partly restored (suspension unconfirmed)",
-                    "${finalized.verifiedCount} verified · previous suspension unconfirmed by latest probe")
-                suspected -> Decision(Action.BUMP_AND_ALERT,
+                // r27/r31: OPEN_SUSPECTED wording depends on whether CURRENT evidence backs it
+                // (live NO = present tense; same-pass NO with unavailable final = unconfirmed).
+                finalSnapshot?.packageSuspensionTri == Enforcer.Tri.NO -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin partly restored (child app suspended)",
                     "${finalized.verifiedCount} verified · child app is suspended")
+                // r31: OPEN_UNCONFIRMED (or OPEN_SUSPECTED without live NO) = neutral tone.
+                packageSuspended -> Decision(Action.BUMP_AND_ALERT,
+                    "Pinardin partly restored (suspension unconfirmed)",
+                    "${finalized.verifiedCount} verified · suspension observed this pass; current state unverified")
                 unresolved > 0 -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin partly restored (some items unresolved)",
                     "${finalized.verifiedCount} verified · $unresolved unresolved")

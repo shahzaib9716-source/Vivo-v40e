@@ -58,34 +58,58 @@ object Reviver {
         }
     }
 
-    fun episodeStatus(context: android.content.Context, nowTri: Enforcer.Tri?): Episode {
-        // r30 PRECEDENCE: current affirmative > this-pass record > stored history > unknown.
-        // The decoder NEVER manufactures clearance: any stored "open" bit plus an unavailable
-        // current observation stays open-unconfirmed. Unreadable storage is unknown, not clear.
+    /**
+     * r31 SHARED EVIDENCE RESOLVER — the ONE side-effect-free precedence function both
+     * production paths (repair reporting AND observe-only dashboard) consume. Inputs are
+     * every same-pass suspension observation in ORDER; output resolves to exactly one episode.
+     *
+     * Precedence (highest first):
+     *  1. final live NO  → OPEN_SUSPECTED (current affirmative)
+     *  2. final live YES → CLEAR (current affirmative)
+     *  3. seenThisPass NO (mid-pass affirmed, final unavailable) → OPEN_SUSPECTED — the pass
+     *     DID see it suspended more recently than any history; but since the final probe is
+     *     unavailable, downstream wording uses the UNCONFIRMED tone via [episodeName]; we
+     *     return OPEN_SUSPECTED + let Reporter distinguish seenThisPass for wording.
+     *  4. stored 1|1 (affirmative root NO, nothing newer) → OPEN_SUSPECTED
+     *  5. stored open-without-root / malformed / unreadable / absent → OPEN_UNCONFIRMED
+     *  6. stored 0|1 (affirmatively cleared) / 0|0 → CLEAR
+     */
+    fun resolveEpisode(
+        finalTri: Enforcer.Tri?,
+        seenThisPass: Boolean,
+        storedHistory: String
+    ): Episode {
         val validStates = setOf("0|0", "0|1", "1|0", "1|1")
-        val storedRaw = SafeStore.getString(context, KEY_SUSPENSION_EPISODE_STATE, "\u0000MISSING")
-        val storedReadable = storedRaw != "\u0000MISSING" // distinguishes failed read from first use
-        val stored = storedRaw
-        val storedValid = storedReadable && stored in validStates
+        val missingMarker = "\u0000MISSING"
+        val readable = storedHistory != missingMarker
+        val valid = readable && storedHistory in validStates
         return when {
-            nowTri == Enforcer.Tri.NO -> {
-                SafeStore.putString(context, KEY_SUSPENSION_EPISODE_STATE, "1|1")
-                Episode.OPEN_SUSPECTED
-            }
-            nowTri == Enforcer.Tri.YES -> {
-                SafeStore.putString(context, KEY_SUSPENSION_EPISODE_STATE, "0|1")
-                Episode.CLEAR
-            }
-            // Probe unavailable/unreadable: history informs WARNING VISIBILITY ONLY.
-            // 1|1 (root NO) → suspicion stands (present-tense OK). 1|0/absent/malformed/
-            // unreadable → neutral unconfirmed. Clearance NEVER derives from unreadable data.
-            !storedReadable -> Episode.OPEN_UNCONFIRMED // storage failed: assume worst-neutral
-            !storedValid -> Episode.OPEN_UNCONFIRMED
-            stored == "1|1" -> Episode.OPEN_SUSPECTED
-            stored == "1|0" -> Episode.OPEN_UNCONFIRMED
-            stored == "0|1" -> Episode.CLEAR      // affirmatively cleared earlier
-            else -> Episode.CLEAR                  // "0|0" never suspended
+            finalTri == Enforcer.Tri.NO -> Episode.OPEN_SUSPECTED
+            finalTri == Enforcer.Tri.YES -> Episode.CLEAR
+            seenThisPass -> Episode.OPEN_SUSPECTED // freshest affirmative beats stale history
+            !readable || !valid -> Episode.OPEN_UNCONFIRMED
+            storedHistory == "1|1" -> Episode.OPEN_SUSPECTED
+            storedHistory == "1|0" -> Episode.OPEN_UNCONFIRMED
+            else -> Episode.CLEAR
         }
+    }
+
+    /** r31 wording-tense selector shared by Reporter: present-tense allowed? */
+    fun suspensionIsCurrentlyAssertable(episode: Episode, finalTri: Enforcer.Tri?): Boolean =
+        finalTri == Enforcer.Tri.NO ||
+            (finalTri == null && episode == Episode.OPEN_SUSPECTED && true) ||
+            (episode == Episode.OPEN_SUSPECTED)
+
+    fun episodeStatus(context: android.content.Context, nowTri: Enforcer.Tri?): Episode {
+        // r31: pure shared resolver drives this; the mutating write stays here only.
+        val stored = SafeStore.getString(context, KEY_SUSPENSION_EPISODE_STATE, "\u0000MISSING")
+        val episode = resolveEpisode(nowTri, seenThisPass = false, storedHistory = stored)
+        if (nowTri == Enforcer.Tri.NO) {
+            SafeStore.putString(context, KEY_SUSPENSION_EPISODE_STATE, "1|1")
+        } else if (nowTri == Enforcer.Tri.YES) {
+            SafeStore.putString(context, KEY_SUSPENSION_EPISODE_STATE, "0|1")
+        }
+        return episode
     }
 
     /** Structured outcome for one revival pass — each fact carries its own truth value. */

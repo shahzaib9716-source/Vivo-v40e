@@ -344,18 +344,10 @@ object Enforcer {
         val listenerTri = isNotificationListenerOnTri(context)
         val componentTri = isPinardinServiceComponentEnabledTri(context)
         val suspTri = Reviver.suspensionTri(context)
-        // Pure decode: derive episode WITHOUT persisting (mirror of episodeStatus decode side).
-        val stored = SafeStore.getString(context, Reviver.KEY_SUSPENSION_EPISODE_STATE, "")
-        val valid = stored in setOf("0|0", "0|1", "1|0", "1|1")
-        val episode = when {
-            suspTri == Enforcer.Tri.NO -> "OPEN_SUSPECTED" // live observation, no write needed
-            suspTri == Enforcer.Tri.YES && valid && stored.startsWith("1") -> "OPEN_UNCONFIRMED" // saw NO before; YES now — but don't close (that's health()'s job); display honest current YES + open history
-            !valid -> "OPEN_UNCONFIRMED"
-            stored.startsWith("1") && stored.endsWith("1") -> "OPEN_UNCONFIRMED"
-            stored.startsWith("1") -> "OPEN_SUSPECTED"
-            else -> "CLEAR"
-        }
-        return assembleHealth(context, serviceTri, masterTri, listenerTri, componentTri, suspTri, episode)
+        // r31: ONE shared pure resolver (see Reviver.resolveEpisode) — no third decoder.
+        val stored = SafeStore.getString(context, Reviver.KEY_SUSPENSION_EPISODE_STATE, "\u0000MISSING")
+        val episode = Reviver.resolveEpisode(suspTri, seenThisPass = false, storedHistory = stored)
+        return assembleHealth(context, serviceTri, masterTri, listenerTri, componentTri, suspTri, episode.name)
     }
 
     fun health(context: Context): Health {

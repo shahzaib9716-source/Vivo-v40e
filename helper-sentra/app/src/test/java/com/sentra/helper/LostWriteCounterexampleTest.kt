@@ -77,7 +77,8 @@ class LostWriteCounterexampleTest {
             suspensionSeenThisPass = true
         )
         val adjustedSnapshot = adjusted(null, true, "0|1").copy(
-            suspensionEpisode = "OPEN_UNCONFIRMED"
+            suspensionEpisode = "OPEN_UNCONFIRMED",
+            packageSuspensionTri = Enforcer.Tri.READ_FAILED
         )
         val d = Reporter.decide(verified, adjustedSnapshot)
         assertFalse(d.title == "Pinardin restored (verified)")
