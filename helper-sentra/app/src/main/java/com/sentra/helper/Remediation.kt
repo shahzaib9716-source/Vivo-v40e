@@ -128,12 +128,12 @@ object Remediation {
             null
         }
 
-        // Verification verdict: a repair counts ONLY when changed is non-empty AND THE SAME
-        // post-pass SNAPSHOT that reported health affirmatively proves it — with ZERO unknown
-        // observations inside that snapshot. hasUnknownObservation()'s second fresh read is
-        // gone: unknown evidence now lives INSIDE `after` and travels with it.
-        val verifiedRepair = after != null && outcome.changed.isNotEmpty() &&
-            after.criticalHealthy && !after.observationUnknown
+        // PER-ITEM final-evidence reconciliation (r10 fix): each submitted entry is judged by
+        // the FINAL snapshot's own tri-state for its field — never by the aggregate
+        // criticalHealthy (which excludes notifListenerOn and let contradicted listener
+        // repairs masquerade as verified).
+        val reconciled = ItemVerifier.reconcile(outcome.changed, after)
+        val verifiedRepair = reconciled.hasVerified && after != null && !after.observationUnknown
 
         // Owner mandate: after VERIFIED fixes only, submit a relaunch of the child app so it
         // re-registers its admin and reconnects its socket. Recorded as REQUESTED — whether it
@@ -154,7 +154,7 @@ object Remediation {
         SelfHide.autoHideAfterSetup(app)
 
         // Connection keeper: when the internet came back (real transition into VALIDATED),
-        // kick the child app alive so its own code reconnects now, not on its lazy timer.
+        // kick the child app alive so it reconnects now, not on its lazy timer.
         // UNKNOWN/UNVALIDATED are not proof of an outage end — no kick on those.
         val netFlip = try {
             NetState.tick(app)
@@ -170,29 +170,32 @@ object Remediation {
         }
 
         // ONE finalized verdict first; EVERY surface below (summary/log, notification,
-        // counter, returned object) consumes it. No pre/post verification divergence.
-        // postCheckUnknown covers BOTH: the aggregate health call failing AND individual
-        // critical reads inside the snapshot coming back unknown.
+        // counter, returned object) consumes it. postCheckUnknown covers BOTH: the aggregate
+        // health call failing AND per-field unknowns; reconciled.contradicted keeps the pass
+        // honest (a contradicted item is evidence of failure, never of restoration).
         val finalized = outcome.copy(
             verified = verifiedRepair,
             postCheckUnknown = after == null || after.observationUnknown
         )
 
-        val summary = summarize(source, finalized, harden, adminNote, after)
+        val summary = summarize(source, finalized, harden, adminNote, after, reconciled)
         val loud = finalized.changed.isNotEmpty() || adminNote != null
         if (loud || shouldLogQuiet(app, nowMs())) {
             EventLog.push(app, summary)
         }
 
         when {
-            // Counted/delivered as a repair ONLY when the verdict says verified.
-            finalized.verdict == "RESTORED_VERIFIED" -> {
+            // Counted/delivered as a repair ONLY when ≥1 item is per-item verified.
+            finalized.verdict == "RESTORED_VERIFIED" && reconciled.hasVerified -> {
                 EventLog.bumpFixCount(app)
-                Notifier.cancelAlert(app)
+                if (reconciled.contradicted.isEmpty()) Notifier.cancelAlert(app)
                 Notifier.alert(
                     app,
                     notificationTitleFor(finalized, after),
-                    "${finalized.changed.size} verified repair(s) — ${finalized.tier.label} · $source",
+                    "${reconciled.verified.size} verified repair(s)" +
+                        (if (reconciled.contradicted.isNotEmpty())
+                            " · ${reconciled.contradicted.size} contradicted" else "") +
+                        " — ${finalized.tier.label} · $source",
                     openSettings = false
                 )
             }
@@ -247,13 +250,17 @@ object Remediation {
         outcome: EnforceOutcome,
         harden: List<String>,
         adminNote: String?,
-        after: Health?
+        after: Health?,
+        reconciled: ItemVerifier.Reconciled
     ): String {
         // Consumes the SAME verdict computed for the outcome copy — no independent truth here.
-        val what = when (outcome.verdict) {
-            "RESTORED_VERIFIED" -> "FIXED+VERIFIED ${outcome.changed.size} item(s)"
-            "SUBMITTED_UNVERIFIED" -> "SUBMITTED ${outcome.changed.size}, verification inconclusive"
-            "STATUS_UNKNOWN" -> "STATUS UNKNOWN (probe failed)"
+        val what = when {
+            outcome.verdict == "RESTORED_VERIFIED" && reconciled.hasVerified ->
+                "FIXED+VERIFIED ${reconciled.verified.size} item(s)" +
+                    (if (reconciled.contradicted.isNotEmpty())
+                        " · ${reconciled.contradicted.size} contradicted" else "")
+            outcome.verdict == "SUBMITTED_UNVERIFIED" -> "SUBMITTED, verification inconclusive"
+            outcome.verdict == "STATUS_UNKNOWN" -> "STATUS UNKNOWN (probe failed)"
             else -> if (after?.criticalHealthy == true) "OK" else "STILL BROKEN"
         }
         val extra = buildList {
