@@ -1,6 +1,6 @@
 rules_version = '2';
 
-// Haven: Cloud Storage security rules (P3: the sealed blobs of src/sync/secureUpload.ts).
+// Sentra: Cloud Storage security rules (P3: the sealed blobs of src/sync/secureUpload.ts).
 //
 // Firestore never sees the bytes: a call recording, voice note or snapshot is sealed into a PN
 // envelope on the phone and uploaded to
@@ -8,47 +8,78 @@ rules_version = '2';
 //   families/{fid}/children/{cid}/secure/{id}.bin
 //
 // while families/{fid}/children/{cid}/secure/{id} in Firestore keeps only the receipt
-// (keyVersion, size, hash — see firestore.rules). These rules close the bucket down to exactly
-// that path and to what an envelope is: opaque bytes, at most 5 MB, application/octet-stream.
+// (keyVersion, size, hash — see firestore.rules).
 //
-// Known limits, deliberate:
-//   * Membership in Haven lives in Firestore (families/{fid}/members/{uid}), which Security
-//     Rules for Cloud Storage cannot read. So the only identity check here is
-//     `request.auth != null` plus the object's own name shape — `name` always has to look like
-//     families/{fid}/children/{cid}/secure/<file>. Binding "write" to the child-role member of
-//     that very family (and making parents strictly read-only) needs Firebase Auth custom
-//     claims (e.g. familyId/role stamped at enrolment); that is the follow-up, not this file.
-//   * No rule here allows delete: existing objects are readable, and only a new object with the
-//     envelope shape can be written. Whoever prunes blobs later gets their own rule.
+// Authorization: Storage CAN consult Firestore (the old comment here claimed otherwise). Every
+// request costs at most two document lookups — the caller's own member record, and (for a child
+// role) the child profile. The envelope itself is only ever CREATED (never overwritten), never
+// deleted by a child, and listing the folder is denied outright: without it, a viewer would have
+// to know the exact receipt id from Firestore first, which only the family can read.
 
 service firebase.storage {
   match /b/{bucket}/o {
 
-    // The sealed envelopes. `fid`, `cid` are bound by the path itself, `file` is `{id}.bin`.
-    match /families/{fid}/children/{cid}/secure/{file=**} {
-      // A delete carries no request.resource, so ask for it first: an envelope write is the only
-      // shape that passes, and a delete answers false here instead of erroring on a null value.
-      function sealedBlob() {
-        return request.resource != null
-          && request.resource.size <= 5 * 1024 * 1024
-          && request.resource.contentType == 'application/octet-stream';
-      }
+    // ---- Identity (mirrors firestore.rules) ---------------------------------------------------
 
-      // Read: any signed in account that names an object under this path. That covers the
-      // parents reading a child's blob (they hold the key, so they can open it) and the devices
-      // checking what they shipped. `resource.size` is read from the stored object, so a blob
-      // written before this bound existed is still seen by its size before it is served.
-      allow read: if request.auth != null
-        && (resource == null || resource.size <= 5 * 1024 * 1024);
-
-      // Write: one envelope up to 5 MB of opaque bytes, into this path only. In production the
-      // uploader is the enrolled child device; without custom claims the rules cannot name that
-      // role (see above), so what is enforced here is: signed in, right path, envelope shape.
-      allow write: if request.auth != null && sealedBlob();
+    // The caller's own member record. A non-member has no such document: firestore.get errors,
+    // and an errored rule refuses — fail closed without a separate exists().
+    function memberData(fid) {
+      return firestore.get(/databases/(default)/documents/families/$(fid)/members/$(request.auth.uid)).data;
     }
 
-    // Everything else in the bucket is closed: no other path reads or writes, and — because no
-    // `delete` is allowed anywhere above — neither do the objects that already exist.
+    // A child counts only while their profile exists and is not retired. Storage rules allow
+    // at most TWO document-access calls per evaluation: member record + this profile get. A
+    // missing profile errors and thereby refuses — the same fail-closed outcome as exists().
+    function childActive(fid, cid) {
+      return firestore.get(/databases/(default)/documents/families/$(fid)/children/$(cid)).data.get('retired', false) != true;
+    }
+
+    function isParent(fid) {
+      return request.auth != null && memberData(fid).role == 'parent';
+    }
+
+    // The one child device this member is enrolled as, with a live profile.
+    function isAssignedChild(fid, cid) {
+      return request.auth != null
+        && memberData(fid).role == 'child'
+        && memberData(fid).childId == cid
+        && childActive(fid, cid);
+    }
+
+    // ---- The sealed envelopes -----------------------------------------------------------------
+
+    // A single object name: one segment, an envelope-shaped id plus .bin. Nested directories are
+    // refused — the upload is exactly one file with one id from the receipt.
+    function envelopeName(file) {
+      return file.matches('^[A-Za-z0-9_-]{1,100}\\.bin$');
+    }
+
+    function envelopeBody() {
+      return request.resource != null
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType == 'application/octet-stream';
+    }
+
+    match /families/{fid}/children/{cid}/secure/{file} {
+      // READ (get only — no list): a parent of this family, or the device enrolled as this
+      // child. Everyone else — including other children of the same family — is refused.
+      allow get: if (isParent(fid) || isAssignedChild(fid, cid))
+        && (resource == null || resource.size <= 5 * 1024 * 1024);
+
+      // CREATE: a brand-new object only (resource == null bars overwrites and metadata edits).
+      // The uploader is the enrolled child device. A parent may also place an envelope here
+      // (bootstrap/restoral); both must speak the envelope shape.
+      allow create: if (isAssignedChild(fid, cid) || isParent(fid))
+        && resource == null
+        && envelopeName(file)
+        && envelopeBody();
+
+      // DELETE: parents only — the retirement flow (src/sync/deleteProfile.ts) clears a retired
+      // child's blobs. A child device can never destroy evidence.
+      allow delete: if isParent(fid);
+    }
+
+    // Everything else in the bucket is closed: no other path reads or writes.
     match /{path=**} {
       allow read, write: if false;
     }

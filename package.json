@@ -61,7 +61,7 @@
     "test:sync": "node --import ./tests/sync/register.mjs --test tests/sync/unit.test.mjs tests/sync/model.test.mjs tests/sync/place-crossing.test.mjs",
     "test:envelope": "node --import ./tests/sync/register.mjs --test tests/envelope/*.test.mjs",
     "test:storage": "node --test --test-concurrency=1 --test-timeout=60000 tests/storage/*.test.mjs",
-    "test:storage:emu": "npx -y firebase-tools emulators:exec --only storage --project demo-haven \"npm run test:storage\"",
+    "test:storage:emu": "npx -y firebase-tools emulators:exec --only firestore,storage --project demo-haven \"npm run test:storage\"",
     "apk": "expo prebuild --platform android --clean && cd android && ./gradlew assembleRelease && echo 'OK: the APK is at android/app/build/outputs/apk/release/app-release.apk'",
     "test:live": "node --test --test-concurrency=1 --test-timeout=400000 tests/sync/live/*.test.mjs"
   },
