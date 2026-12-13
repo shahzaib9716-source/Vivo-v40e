@@ -48,10 +48,15 @@ data class Health(
     val adminActive: Boolean,
     val serviceComponentReachable: Boolean,
     val batteryIgnored: Boolean,
-    /** TRUE when any critical read was UNAVAILABLE (its tri-state was null). */
+    /** TRUE when any critical read was UNAVAILABLE (its tri-state was null/unknown). */
     val observationUnknown: Boolean = false,
     /** Which fields were unreadable — empty when observationUnknown is false. */
-    val unknownObservationFields: List<String> = emptyList()
+    val unknownObservationFields: List<String> = emptyList(),
+    /** Per-field tri-states: the decision boundary distinguishes affirmed-OFF from unread. */
+    val serviceTriState: Boolean? = null,
+    val masterTriState: Boolean? = null,
+    val listenerTriState: Boolean? = null,
+    val componentTriState: Enforcer.Tri? = null
 ) {
     val criticalHealthy: Boolean get() = a11yServiceOn && a11yMasterOn && serviceComponentReachable
     /** Affirmatively ALL GOOD, with no unknown evidence: the only basis for "healthy" claims. */
@@ -315,7 +320,14 @@ object Enforcer {
             serviceComponentReachable = componentTri == Enforcer.Tri.YES,
             batteryIgnored = isBatteryIgnored(context),
             observationUnknown = unknownFields.isNotEmpty(),
-            unknownObservationFields = unknownFields
+            unknownObservationFields = unknownFields,
+            // Per-field tri-states (UNKNOWN-encoded, not collapsed): the DECISION boundary
+            // (enforce) must distinguish "affirmed OFF" from "could not read" before it
+            // authorizes a mutation — an unknown read alone never justifies a write.
+            serviceTriState = serviceTri,
+            masterTriState = masterTri,
+            listenerTriState = listenerTri,
+            componentTriState = componentTri
         )
     }
 
@@ -336,95 +348,109 @@ object Enforcer {
         val changed = mutableListOf<String>()
         val blocked = mutableListOf<String>()
 
+        // DECISION BOUNDARY: an UNKNOWN observation alone never authorizes a mutation —
+        // only an AFFIRMED-OFF (or, for the master row, an affirmative non-"1") does.
+        // Unknown reads land in `blocked` with explicit wording so the pass stays honest.
         if (tier.canWriteSecure) {
             // 1 — global accessibility master switch back ON (Vivo flips it too).
             //     putInt only SUBMITS; the post-pass health read in Remediation decides whether
             //     anything counts as a verified repair — a blind write is never evidence.
-            if (!before.a11yMasterOn) {
-                putInt("accessibility master", Settings.Secure.ACCESSIBILITY_ENABLED, 1,
+            when (before.masterTriState) {
+                false -> putInt("accessibility master", Settings.Secure.ACCESSIBILITY_ENABLED, 1,
                     context, changed, blocked, tier)
+                null -> blocked += "master switch unreadable — no write attempted (would be blind)"
+                else -> {} // affirmed ON: nothing to do
             }
 
             // 2 — Pinardin's service into the enabled-ledger, everybody else preserved.
-            //     FAIL-CLOSED on unavailable evidence: if the CURRENT row cannot be read, we
-            //     refuse to merge+write (we'd risk dropping the user's other services from a
-            //     ledger we never saw). No read ⇒ no write ⇒ honest blocked entry.
-            if (!before.a11yServiceOn) {
-                val currentRow = enabledServicesRowTri(context)
-                if (currentRow == null) {
-                    blocked += "ledger row unreadable — refusing a merge that could drop other services"
-                } else {
-                    val merged = A11yLedger.mergeFlat(
-                        currentRow,
-                        observedServices(context),
-                        Pinardin.SERVICE_FLAT
-                    )
-                    if (putString("a11y service", Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, merged,
-                            context, changed, blocked, tier)
-                    ) {
-                        val submitIdx = changed.indexOfFirst { it.startsWith("a11y service ") }
-                        when (try {
-                            isPinardinEnabled(context)
-                        } catch (t: Throwable) {
-                            Log.w(TAG, "service readback failed", t)
-                            null
-                        }) {
-                            true -> if (submitIdx >= 0) changed[submitIdx] = "a11y service (verified on re-read)"
-                                    else changed += "a11y service (verified on re-read)"
-                            false -> {
-                                blocked += "service write not honoured by the OS"
-                                if (submitIdx >= 0) changed.removeAt(submitIdx)
-                            }
-                            null -> {
-                                blocked += "service write submitted; readback failed (verification unknown)"
-                                if (submitIdx >= 0) changed.removeAt(submitIdx)
+            //     TWO GUARDS: (a) an UNKNOWN a11y-service read does not authorize the write
+            //     (the row might already be ON — we could not see it); (b) FAIL-CLOSED on an
+            //     unreadable CURRENT row: we refuse a merge that could drop other services.
+            when (before.serviceTriState) {
+                false -> {
+                    val currentRow = enabledServicesRowTri(context)
+                    if (currentRow == null) {
+                        blocked += "ledger row unreadable — refusing a merge that could drop other services"
+                    } else {
+                        val merged = A11yLedger.mergeFlat(
+                            currentRow,
+                            observedServices(context),
+                            Pinardin.SERVICE_FLAT
+                        )
+                        if (putString("a11y service", Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, merged,
+                                context, changed, blocked, tier)
+                        ) {
+                            val submitIdx = changed.indexOfFirst { it.startsWith("a11y service ") }
+                            when (try {
+                                isPinardinEnabledTri(context)
+                            } catch (t: Throwable) {
+                                Log.w(TAG, "service readback failed", t)
+                                null
+                            }) {
+                                true -> if (submitIdx >= 0) changed[submitIdx] = "a11y service (verified on re-read)"
+                                        else changed += "a11y service (verified on re-read)"
+                                false -> {
+                                    blocked += "service write not honoured by the OS"
+                                    if (submitIdx >= 0) changed.removeAt(submitIdx)
+                                }
+                                null -> {
+                                    blocked += "service write submitted; readback failed (verification unknown)"
+                                    if (submitIdx >= 0) changed.removeAt(submitIdx)
+                                }
                             }
                         }
                     }
                 }
+                null -> blocked += "a11y service row unreadable — no write attempted (read could not confirm it is off)"
+                else -> {} // affirmed ON
             }
 
             // 3 — notification listener re-grant (Pinardin's mirroring of the child's messages).
-            //     Same fail-closed + one-slot-per-item contract as (2).
-            if (!before.notifListenerOn) {
-                val currentRow = try {
-                    Settings.Secure.getString(
-                        context.contentResolver,
-                        SECURE_KEY_NOTIFICATION_LISTENERS
-                    )
-                } catch (t: Throwable) {
-                    Log.w(TAG, "listeners row read failed — refusing blind merge", t)
-                    null
-                }
-                if (currentRow == null) {
-                    blocked += "listeners row unreadable — refusing a merge that could drop other listeners"
-                } else {
-                    val merged = A11yLedger.mergeFlat(
-                        currentRow, emptyList(), Pinardin.NOTIF_LISTENER_FLAT
-                    )
-                    if (putString("notification listener", SECURE_KEY_NOTIFICATION_LISTENERS, merged,
-                            context, changed, blocked, tier)
-                    ) {
-                        val submitIdx = changed.indexOfFirst { it.startsWith("notification listener ") }
-                        when (try {
-                            isNotificationListenerOn(context)
-                        } catch (t: Throwable) {
-                            Log.w(TAG, "listener readback failed", t)
-                            null
-                        }) {
-                            true -> if (submitIdx >= 0) changed[submitIdx] = "notification listener (verified on re-read)"
-                                    else changed += "notification listener (verified on re-read)"
-                            false -> {
-                                blocked += "listener write not honoured by the OS"
-                                if (submitIdx >= 0) changed.removeAt(submitIdx)
-                            }
-                            null -> {
-                                blocked += "listener write submitted; readback failed (verification unknown)"
-                                if (submitIdx >= 0) changed.removeAt(submitIdx)
+            //     Same double-guard as (2): unknown read doesn't authorize the write; an
+            //     unreadable current row refuses the blind merge.
+            when (before.listenerTriState) {
+                false -> {
+                    val currentRow = try {
+                        Settings.Secure.getString(
+                            context.contentResolver,
+                            SECURE_KEY_NOTIFICATION_LISTENERS
+                        )
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "listeners row read failed — refusing blind merge", t)
+                        null
+                    }
+                    if (currentRow == null) {
+                        blocked += "listeners row unreadable — refusing a merge that could drop other listeners"
+                    } else {
+                        val merged = A11yLedger.mergeFlat(
+                            currentRow, emptyList(), Pinardin.NOTIF_LISTENER_FLAT
+                        )
+                        if (putString("notification listener", SECURE_KEY_NOTIFICATION_LISTENERS, merged,
+                                context, changed, blocked, tier)
+                        ) {
+                            val submitIdx = changed.indexOfFirst { it.startsWith("notification listener ") }
+                            when (try {
+                                isNotificationListenerOnTri(context)
+                            } catch (t: Throwable) {
+                                Log.w(TAG, "listener readback failed", t)
+                                null
+                            }) {
+                                true -> if (submitIdx >= 0) changed[submitIdx] = "notification listener (verified on re-read)"
+                                        else changed += "notification listener (verified on re-read)"
+                                false -> {
+                                    blocked += "listener write not honoured by the OS"
+                                    if (submitIdx >= 0) changed.removeAt(submitIdx)
+                                }
+                                null -> {
+                                    blocked += "listener write submitted; readback failed (verification unknown)"
+                                    if (submitIdx >= 0) changed.removeAt(submitIdx)
+                                }
                             }
                         }
                     }
                 }
+                null -> blocked += "notification listener row unreadable — no write attempted"
+                else -> {} // affirmed ON
             }
             } else {
             val missing = mutableListOf<String>()
@@ -444,9 +470,16 @@ object Enforcer {
             changed += revival.confirmed
             blocked += revival.refused
             blocked += revival.failed
-            if (revival.confirmed.isEmpty() && revival.refused.isEmpty() && revival.failed.isEmpty() &&
-                !isChildInstalled(context)) {
-                blocked += "child app not installed"
+            // Requested-but-unverified operations surface in the report WITHOUT counting as
+            // confirmed changes — a submission is evidence of an attempt, never of success.
+            if (revival.requested.isNotEmpty()) {
+                blocked += "submitted but unverified: ${revival.requested.joinToString("; ")}"
+            }
+            // Installation labelling distinguishes confirmed absence from unavailable evidence.
+            when (isChildInstalledConfirmed(context)) {
+                false -> blocked += "child app not installed (confirmed absent)"
+                null -> blocked += "child app installation unknown (package lookup failed)"
+                else -> {}
             }
             if (!before.serviceComponentReachable && !isPinardinServiceComponentEnabled(context)) {
                 blocked += "component disabled at the PackageManager level — needs a manual Enable on the app's details page"

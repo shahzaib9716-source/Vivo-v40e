@@ -43,12 +43,19 @@ object NetState {
     fun isOnline(context: Context): Boolean = classify(context) == State.VALIDATED
 
     /**
-     * Records the current classification.
-     * @return "came-online" on a REAL baseline→online transition, "went-offline" on a real
-     *          opposite transition, else null (first sample / no change).
+     * Records the current classification. HONEST TRANSITIONS ONLY:
+     *  - The first sample silently establishes the baseline (no transition is invented).
+     *  - A real transition requires an AFFIRMATIVE old state AND an AFFIRMATIVE new state that
+     *    differ (VALIDATED ↔ OFFLINE/UNVALIDATED). UNKNOWN never bridges into a transition:
+     *    VALIDATED→UNKNOWN→VALIDATED records NOTHING (an unreadable probe is not an outage),
+     *    and an UNKNOWN→VALIDATED start only confirms the baseline was not yet online.
+     * @return "came-online" | "went-offline" | null.
      */
     fun tick(context: Context): String? {
         val state = classify(context)
+        // UNKNOWN can never be a transition endpoint: it says nothing, so it records nothing.
+        if (state == State.UNKNOWN) return null
+
         val nowOnline = state == State.VALIDATED
         val baselineSet = SafeStore.getBoolean(context, KEY_BASELINE_SET, false)
         if (!baselineSet) {
@@ -58,9 +65,9 @@ object NetState {
             SafeStore.putBoolean(context, KEY_WAS_ONLINE, nowOnline)
             return null
         }
-        val wasOnline = SafeStore.getBoolean(context, KEY_WAS_ONLINE, nowOnline)
+        val wasAffirmedOnline = SafeStore.getBoolean(context, KEY_WAS_ONLINE, nowOnline)
         SafeStore.putBoolean(context, KEY_WAS_ONLINE, nowOnline)
-        if (nowOnline != wasOnline) {
+        if (nowOnline != wasAffirmedOnline) {
             SafeStore.putLong(context, KEY_LAST_CHANGE, System.currentTimeMillis())
             return if (nowOnline) "came-online" else "went-offline"
         }
