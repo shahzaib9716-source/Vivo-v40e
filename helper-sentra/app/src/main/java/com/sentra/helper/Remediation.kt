@@ -134,6 +134,10 @@ object Remediation {
         // repairs masquerade as verified).
         val reconciled = ItemVerifier.reconcile(outcome.changed, after)
         val verifiedRepair = reconciled.hasVerified && after != null && !after.observationUnknown
+        // r12: aggregate-restoration honesty — even a clean-sweep of submitted items is NOT a
+        // "Pinardin restored" claim while the final snapshot affirmatively shows a critical
+        // field still DOWN (e.g. verified listener but blocked component/master).
+        val outstandingCriticalFailure = after != null && !after.criticalHealthy
 
         // Owner mandate: after VERIFIED fixes only, submit a relaunch of the child app so it
         // re-registers its admin and reconnects its socket. Recorded as REQUESTED — whether it
@@ -187,15 +191,26 @@ object Remediation {
             EventLog.push(app, summary)
         }
 
+        // r12: outstanding critical failure REWORDS every success title into a partial claim —
+        // "restored" is reserved for snapshots that affirmatively show the critical path UP.
+        val finalTitle = if (outstandingCriticalFailure && finalized.verifiedCount > 0)
+            "Pinardin partly restored (critical item still down)"
+        else notificationTitleFor(finalized, after)
+
         when {
             // Counted/delivered as a repair ONLY when ≥1 item is per-item verified.
-            finalized.verdict == "RESTORED_VERIFIED" -> {
+            finalized.verdict == "RESTORED_VERIFIED" || finalized.verdict == "PARTIALLY_VERIFIED" -> {
                 EventLog.bumpFixCount(app)
-                if (finalized.contradictedItems.isEmpty()) Notifier.cancelAlert(app)
+                if (finalized.contradictedItems.isEmpty() && !outstandingCriticalFailure)
+                    Notifier.cancelAlert(app)
                 Notifier.alert(
                     app,
-                    notificationTitleFor(finalized, after),
-                    "${finalized.verifiedCount} verified repair(s) — ${finalized.tier.label} · $source",
+                    finalTitle,
+                    if (outstandingCriticalFailure)
+                        "${finalized.verifiedCount} verified item(s) · a critical item is still down" +
+                            " — ${finalized.tier.label} · $source"
+                    else
+                        "${finalized.verifiedCount} verified repair(s) — ${finalized.tier.label} · $source",
                     openSettings = false
                 )
             }
@@ -214,10 +229,11 @@ object Remediation {
             }
             finalized.verdict == "SUBMITTED_UNVERIFIED" -> {
                 // Writes went in but the post-check disagrees or could not read back: no victory
-                // lap, no counter bump — an honest "uncertain".
+                // lap, no counter bump — an honest "uncertain". Observable state stays visible.
                 Notifier.alert(
                     app,
-                    notificationTitleFor(finalized, after),
+                    if (outstandingCriticalFailure) "Pinardin partly restored (critical item still down)"
+                    else notificationTitleFor(finalized, after),
                     "changes submitted but unverified — check the dashboard · $source",
                     openSettings = false
                 )
@@ -240,8 +256,18 @@ object Remediation {
                     openSettings = true
                 )
             }
-            after?.let { it.notifListenerOn || it.adminActive } == true -> {
+            // r12: cancel ONLY on affirmative evidence that the pass ended healthy; an unknown
+            // or broken snapshot keeps/refreshes its warning rather than silently clearing.
+            after?.affirmativelyHealthy == true -> {
                 Notifier.cancelAlert(app)
+            }
+            after != null && !after.criticalHealthy -> {
+                Notifier.alert(
+                    app,
+                    "Pinardin still disabled",
+                    "unresolved items remain after this pass — check the dashboard · $source",
+                    openSettings = true
+                )
             }
         }
 
@@ -250,13 +276,19 @@ object Remediation {
     }
 
     /** Exposed for tests: the notification TITLE the production selector would emit. */
-    fun notificationTitleFor(finalized: EnforceOutcome, after: Health?): String = when {
-        finalized.verdict == "RESTORED_VERIFIED" -> "Pinardin restored (verified)"
-        finalized.verdict == "PARTIALLY_VERIFIED" -> "Pinardin partly restored"
-        finalized.verdict == "SUBMITTED_UNVERIFIED" -> "Pinardin repair uncertain"
-        finalized.verdict == "STATUS_UNKNOWN" -> "Pinardin status unknown"
-        after != null && !after.criticalHealthy -> "Pinardin still disabled"
-        else -> "Pinardin quiet"
+    fun notificationTitleFor(finalized: EnforceOutcome, after: Health?): String {
+        // r12 aggregate honesty: a critical field still down qualifies "restored" wording.
+        val criticalDown = after != null && !after.criticalHealthy
+        return when {
+            finalized.verdict == "RESTORED_VERIFIED" && criticalDown ->
+                "Pinardin partly restored (critical item still down)"
+            finalized.verdict == "RESTORED_VERIFIED" -> "Pinardin restored (verified)"
+            finalized.verdict == "PARTIALLY_VERIFIED" -> "Pinardin partly restored"
+            finalized.verdict == "SUBMITTED_UNVERIFIED" -> "Pinardin repair uncertain"
+            finalized.verdict == "STATUS_UNKNOWN" -> "Pinardin status unknown"
+            after != null && !after.criticalHealthy -> "Pinardin still disabled"
+            else -> "Pinardin quiet"
+        }
     }
 
     private fun summarize(
@@ -267,10 +299,16 @@ object Remediation {
         after: Health?
     ): String {
         // Consumes the SAME finalized partitions carried in the outcome — no independent truth.
+        // Aggregate honesty (r12): RESTORED/PARTIAL titles qualify when the final snapshot
+        // affirmatively shows a critical field still down.
+        val criticalDown = after != null && !after.criticalHealthy
         val what = when (outcome.verdict) {
-            "RESTORED_VERIFIED" -> "FIXED+VERIFIED ${outcome.verifiedCount} item(s)"
+            "RESTORED_VERIFIED" -> if (criticalDown)
+                "VERIFIED ${outcome.verifiedCount} item(s) · critical item STILL DOWN"
+            else "FIXED+VERIFIED ${outcome.verifiedCount} item(s)"
             "PARTIALLY_VERIFIED" -> "PARTIAL: ${outcome.verifiedCount} verified · " +
-                "${outcome.contradictedItems.size + outcome.unclassifiedItems.size} unresolved"
+                "${outcome.contradictedItems.size + outcome.unclassifiedItems.size} unresolved" +
+                (if (criticalDown) " · critical item STILL DOWN" else "")
             "SUBMITTED_UNVERIFIED" -> "SUBMITTED, verification inconclusive"
             "STATUS_UNKNOWN" -> "STATUS UNKNOWN (probe failed)"
             else -> if (after?.affirmativelyHealthy == true) "OK (verified healthy)"

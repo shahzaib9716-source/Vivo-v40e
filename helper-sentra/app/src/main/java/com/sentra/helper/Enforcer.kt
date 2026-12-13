@@ -72,8 +72,13 @@ data class Health(
     val componentTriState: Enforcer.Tri? = null
 ) {
     val criticalHealthy: Boolean get() = a11yServiceOn && a11yMasterOn && serviceComponentReachable
-    /** Affirmatively ALL GOOD, with no unknown evidence: the only basis for "healthy" claims. */
-    val affirmativelyHealthy: Boolean get() = criticalHealthy && !observationUnknown
+    /**
+     * Affirmatively ALL GOOD, with no unknown evidence: the only basis for "healthy" claims.
+     * r12: listener inclusion is deliberate — the r11/r12 reviews showed criticalHealthy
+     * excluding notifListenerOn let contradicted listener repairs pass as healthy.
+     */
+    val affirmativelyHealthy: Boolean
+        get() = criticalHealthy && notifListenerOn && !observationUnknown
     val fullyHealthy: Boolean get() = criticalHealthy && notifListenerOn && adminActive
 }
 
