@@ -71,7 +71,14 @@ data class Health(
     val listenerTriState: Boolean? = null,
     val componentTriState: Enforcer.Tri? = null,
     /** r18: null = admin probe UNAVAILABLE (not a definite inactive). */
-    val adminTriState: Boolean? = null
+    val adminTriState: Boolean? = null,
+    /**
+     * r25: OBSERVED package-suspension state of the child app at snapshot time —
+     * Tri.YES = affirmatively not suspended, Tri.NO = affirmatively SUSPENDED (a real
+     * unresolved problem), others/null = unavailable. Feeds the sticky package warning:
+     * a healthy settings snapshot does NOT prove suspension cleared.
+     */
+    val packageSuspensionTri: Enforcer.Tri? = null
 ) {
     val criticalHealthy: Boolean get() = a11yServiceOn && a11yMasterOn && serviceComponentReachable
     /**
@@ -322,6 +329,8 @@ object Enforcer {
         val masterTri = isMasterAccessibilityOnTri(context)
         val listenerTri = isNotificationListenerOnTri(context)
         val componentTri = isPinardinServiceComponentEnabledTri(context)
+        // r25: OBSERVE (never mutate) the child's suspension state for the sticky warning.
+        val suspTri = Reviver.suspensionTri(context)
         val unknownFields = buildList {
             if (serviceTri == null) add("a11y service row")
             if (masterTri == null) add("accessibility master switch")
@@ -356,6 +365,7 @@ object Enforcer {
             // r19: null when UNAVAILABLE — the field is DOCUMENTED as nullable for exactly
             // this; the Boolean-collapse here contradicted the contract (r19 minor).
             adminTriState = if (adminUnavailable) null else adminTri == Tri.YES,
+            packageSuspensionTri = suspTri,
             )
     }
 
@@ -500,13 +510,16 @@ object Enforcer {
             // failed/requested = '(submitted; ...)' unresolved entries). Once in changed,
             // ItemVerifier partitions them conservatively — a package op can no longer sit
             // invisibly in blocked prose next to an aggregate success claim.
+            // r25 DISTINCTION: requested = a submission with no evidence → changed (unresolved);
+            // refused/failed = the attempt ALREADY RESOLVED negatively → blocked (historical
+            // fact). Neither can earn verification credit; their DIFFERENT meanings survive.
             changed += revival.confirmed
             for (req in revival.requested)
                 changed += "$req (submitted; unverified)"
             for (ref in revival.refused)
-                changed += "$ref (submitted; refused by policy)"
+                blocked += "$ref (attempted; refused by policy)"
             for (fail in revival.failed)
-                changed += "$fail (submitted; operation failed)"
+                blocked += "$fail (attempted; operation failed)"
             // Installation labelling distinguishes confirmed absence from unavailable evidence.
             when (isChildInstalledConfirmed(context)) {
                 false -> blocked += "child package not found by this lookup; installation status unconfirmed"

@@ -88,7 +88,7 @@ class MainActivity : Activity() {
                 else -> when (result.second.action) {
                     Reporter.Action.BUMP_AND_ALERT, Reporter.Action.ALERT_ONLY,
                     Reporter.Action.ALERT_STILL_DOWN, Reporter.Action.LISTENER_DOWN,
-                    Reporter.Action.ADMIN_OFF ->
+                    Reporter.Action.ADMIN_OFF, Reporter.Action.PACKAGE_SUSPENDED ->
                         result.second.title.substringAfter("Pinardin ")
                     Reporter.Action.CANCEL_AND_QUIET -> "No changes recorded" // not a health claim
                 }

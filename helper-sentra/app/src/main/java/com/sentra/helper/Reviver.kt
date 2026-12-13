@@ -46,6 +46,22 @@ object Reviver {
     private fun admin(context: Context) = ComponentName(context, DeviceOwnerReceiver::class.java)
 
     /** Un-hide + un-suspend the child package with POST-CONDITION verification. */
+    /**
+     * r25: stand-alone OBSERVATION of the child's suspension state — no mutation. Powers the
+     * sticky package warning: the settings snapshot alone cannot prove suspension cleared.
+     */
+    fun suspensionTri(context: Context): Enforcer.Tri {
+        return try {
+            val dpm = context.getSystemService(android.app.admin.DevicePolicyManager::class.java)
+                ?: return Enforcer.Tri.READ_FAILED
+            val admin = ComponentName(context, DeviceOwnerReceiver::class.java)
+            if (!dpm.isAdminActive(admin)) return Enforcer.Tri.READ_FAILED
+            if (dpm.isPackageSuspended(admin, Pinardin.PACKAGE)) Enforcer.Tri.NO else Enforcer.Tri.YES
+        } catch (t: Throwable) {
+            Enforcer.Tri.READ_FAILED
+        }
+    }
+
     fun reviveChildPackage(context: Context): Outcome {
         val confirmed = mutableListOf<String>()
         val refused = mutableListOf<String>()

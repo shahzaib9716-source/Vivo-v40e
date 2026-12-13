@@ -11,7 +11,7 @@ package com.sentra.helper
  */
 object Reporter {
 
-    enum class Action { BUMP_AND_ALERT, ALERT_ONLY, CANCEL_AND_QUIET, ALERT_STILL_DOWN, LISTENER_DOWN, ADMIN_OFF }
+    enum class Action { BUMP_AND_ALERT, ALERT_ONLY, CANCEL_AND_QUIET, ALERT_STILL_DOWN, LISTENER_DOWN, ADMIN_OFF, PACKAGE_SUSPENDED }
 
     data class Decision(val action: Action, val title: String, val body: String)
 
@@ -52,6 +52,11 @@ object Reporter {
                 "status could not be verified — open the dashboard to retry")
         }
 
+        // r25: OBSERVED child-package suspension is a REAL unresolved problem that a healthy
+        // settings snapshot cannot disprove — it blocks every unqualified success title and
+        // quiet cancellation, in every arm.
+        val packageSuspended = after != null && after.packageSuspensionTri == Enforcer.Tri.NO
+
         // 2. at least one item verified by final evidence
         if (finalized.verifiedItems.isNotEmpty()) {
             val unresolved = finalized.contradictedItems.size + finalized.unclassifiedItems.size
@@ -59,6 +64,9 @@ object Reporter {
                 criticalDown -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin partly restored (critical item still down)",
                     "${finalized.verifiedCount} verified item(s) · a critical item is still down")
+                packageSuspended -> Decision(Action.BUMP_AND_ALERT,
+                    "Pinardin partly restored (child app suspended)",
+                    "${finalized.verifiedCount} verified · child app is suspended")
                 unresolved > 0 -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin partly restored (some items unresolved)",
                     "${finalized.verifiedCount} verified · $unresolved unresolved")
@@ -112,6 +120,12 @@ object Reporter {
         if (adminObservedOff) {
             return Decision(Action.ADMIN_OFF, "Pinardin device-admin inactive",
                 "the device-admin component is off — check the dashboard")
+        }
+        // r25: OBSERVED child suspension — its own no-submission diagnosis; healthy settings
+        // snapshot is NOT proof the suspension cleared.
+        if (packageSuspended) {
+            return Decision(Action.PACKAGE_SUSPENDED, "Pinardin child app suspended",
+                "the child app is suspended — check the dashboard")
         }
 
         // 5. no submissions, affirmatively healthy

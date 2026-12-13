@@ -164,10 +164,11 @@ object Remediation {
 
         // Owner mandate: once the helper is DEMONSTRABLY enforcing (device-owner + verified
         // repairs + affirmatively healthy final snapshot), hide the launcher icon.
-        // r24: device-owner alone is NOT setup success — a failed/unverified first pass must
-        // keep the dashboard reachable (accessible user-controlled recovery path preserved
-        // via the watchdog notification escape hatch in SelfHide).
-        if (reconciled.hasVerified && after != null && after.affirmativelyHealthy) {
+        // r25: access persists on ANY partial/contradicted/unresolved outcome — mixed passes
+        // (verified setting + unresolved package op) keep the dashboard reachable.
+        val cleanSweep = reconciled.hasVerified &&
+            reconciled.contradicted.isEmpty() && reconciled.unverified.isEmpty()
+        if (cleanSweep && after != null && after.affirmativelyHealthy) {
             SelfHide.autoHideAfterSetup(app)
         }
 
@@ -230,6 +231,9 @@ object Remediation {
                 Notifier.alert(app, passReport.title, "${passReport.body} · $source", openSettings = false)
             Reporter.Action.ADMIN_OFF ->
                 Notifier.alert(app, passReport.title, "${passReport.body} · $source", openSettings = false)
+            // r25: observed child suspension → dashboard dest, own diagnosis.
+            Reporter.Action.PACKAGE_SUSPENDED ->
+                Notifier.alert(app, passReport.title, "${passReport.body} · $source", openSettings = false)
             Reporter.Action.CANCEL_AND_QUIET -> Notifier.cancelAlert(app)
         }
 
@@ -266,6 +270,8 @@ object Remediation {
             Reporter.Action.ALERT_STILL_DOWN -> "PROTECTION OFF — see dashboard"
             Reporter.Action.LISTENER_DOWN -> "LISTENER OFF — see dashboard"
             Reporter.Action.ADMIN_OFF -> "ADMIN INACTIVE — see dashboard"
+            // r25: observed child suspension gets its own log status.
+            Reporter.Action.PACKAGE_SUSPENDED -> "CHILD APP SUSPENDED — see dashboard"
             Reporter.Action.CANCEL_AND_QUIET -> "OK (verified healthy)"
         }
         // r20 STRUCTURAL FIX (the adminNote defect's twin): blocked/harden entries are
