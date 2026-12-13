@@ -36,7 +36,7 @@ class AggregateHonestyTest {
             unclassifiedItems = emptyList()
         )
         // OLD BUG: this produced "Pinardin restored (verified)".
-        assertEquals("Pinardin partly restored (critical item still down)",
+        assertEquals("Pinardin partly restored (critical item down at final check)",
             Remediation.notificationTitleFor(o, healthyListenerButBrokenCritical))
         // And the log wording carries the qualification too (asserted via the verdict keys):
         assertTrue(o.verdict == "RESTORED_VERIFIED") // item-level verdict stands...
@@ -56,7 +56,7 @@ class AggregateHonestyTest {
         )
         val healthy = Health(
             a11yServiceOn = true, a11yMasterOn = true, notifListenerOn = true,
-            adminActive = true, serviceComponentReachable = true, batteryIgnored = true
+            adminActive = true, serviceComponentReachable = true, batteryIgnored = true, packageSuspensionTri = Enforcer.Tri.YES
         )
         assertEquals("Pinardin restored (verified)", Remediation.notificationTitleFor(o, healthy))
     }
@@ -65,7 +65,7 @@ class AggregateHonestyTest {
     fun `no-change with affirmatively-healthy snapshot cancels alerts (healthy branch contract)`() {
         val healthy = Health(
             a11yServiceOn = true, a11yMasterOn = true, notifListenerOn = true,
-            adminActive = true, serviceComponentReachable = true, batteryIgnored = true
+            adminActive = true, serviceComponentReachable = true, batteryIgnored = true, packageSuspensionTri = Enforcer.Tri.YES
         )
         assertTrue(healthy.affirmativelyHealthy)
     }
@@ -119,6 +119,7 @@ class AggregateHonestyTest {
         serviceTriState = serviceTriState,
         masterTriState = masterTriState,
         listenerTriState = listenerTriState,
-        componentTriState = componentTriState
+        componentTriState = componentTriState,
+        packageSuspensionTri = Enforcer.Tri.YES // r33: certain read by default in fixtures
     )
 }

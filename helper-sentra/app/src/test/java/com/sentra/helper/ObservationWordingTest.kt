@@ -12,7 +12,8 @@ class ObservationWordingTest {
         adminActive = allUp, serviceComponentReachable = allUp, batteryIgnored = true,
         observationUnknown = false, unknownObservationFields = emptyList(),
         serviceTriState = allUp, masterTriState = allUp, listenerTriState = allUp,
-        componentTriState = if (allUp) Enforcer.Tri.YES else Enforcer.Tri.NO
+        componentTriState = if (allUp) Enforcer.Tri.YES else Enforcer.Tri.NO,
+        packageSuspensionTri = Enforcer.Tri.YES // r33 certain read
     )
 
     private val readOnlyOutcome = EnforceOutcome(

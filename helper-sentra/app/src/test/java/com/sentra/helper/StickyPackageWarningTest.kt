@@ -57,8 +57,16 @@ class StickyPackageWarningTest {
 
     @Test
     fun `never-suspended probe-unavailable allows quiet`() {
-        // Episode never opened (no prior NO observed).
-        val d = Reporter.decide(noChange, health(null, episode = "CLEAR"))
+        // r33: probe unavailable → aggregate health UNVERIFIED (qualified alert, not quiet).
+        // Never-suspended history only clears the suspension WARNING, not the uncertainty.
+        val d = Reporter.decide(noChange, health(Enforcer.Tri.READ_FAILED, episode = "CLEAR"))
+        assertEquals(Reporter.Action.ALERT_ONLY, d.action)
+        assertTrue(d.title.contains("unconfirmed"))
+    }
+
+    @Test
+    fun `never-suspended with CERTAIN YES probe allows quiet`() {
+        val d = Reporter.decide(noChange, health(Enforcer.Tri.YES, episode = "CLEAR"))
         assertEquals(Reporter.Action.CANCEL_AND_QUIET, d.action)
     }
 

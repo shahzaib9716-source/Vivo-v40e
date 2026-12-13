@@ -314,8 +314,8 @@ object Remediation {
     // a frozen report; both production call sites freeze before summarizing.
 
     private fun qualifier(title: String): String = when {
-        title.contains("critical item still down") -> " · critical item STILL DOWN"
-        title.contains("listener still off") -> " · listener STILL OFF"
+        title.contains("critical item down at final check") -> " · critical item DOWN at final check"
+        title.contains("listener off at final check") -> " · listener OFF at final check"
         title.contains("unresolved") -> " · some items unresolved"
         title.contains("device admin off") -> " · device-admin INACTIVE"
         else -> ""

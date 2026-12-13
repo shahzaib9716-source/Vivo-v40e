@@ -20,7 +20,8 @@ class RoundSixteenRegressionTest {
         adminActive = admin, serviceComponentReachable = component, batteryIgnored = true,
         observationUnknown = unknown, unknownObservationFields = emptyList(),
         serviceTriState = service, masterTriState = master,
-        listenerTriState = listener, componentTriState = if (component) Enforcer.Tri.YES else Enforcer.Tri.NO
+        listenerTriState = listener, componentTriState = if (component) Enforcer.Tri.YES else Enforcer.Tri.NO,
+        packageSuspensionTri = Enforcer.Tri.YES // r33 certain read default
     )
 
     private fun noChangeOutcome(postCheckUnknown: Boolean = false) = EnforceOutcome(

@@ -19,7 +19,8 @@ class SummaryHonestyTest {
         unknownObservationFields =
             if (adminTri == null) listOf("device-admin state (probe unavailable)") else emptyList(),
         serviceTriState = true, masterTriState = true, listenerTriState = true,
-        componentTriState = Enforcer.Tri.YES, adminTriState = adminTri
+        componentTriState = Enforcer.Tri.YES, adminTriState = adminTri,
+        packageSuspensionTri = Enforcer.Tri.YES // r33 certain suspension read
     )
 
     private fun outcome(after: Health?) = EnforceOutcome(

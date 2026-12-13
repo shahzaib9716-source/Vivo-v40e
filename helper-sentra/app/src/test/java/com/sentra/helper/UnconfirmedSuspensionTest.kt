@@ -57,8 +57,14 @@ class UnconfirmedSuspensionTest {
     }
 
     @Test
-    fun `CLEAR episode with verified repair restores normally`() {
-        val d = Reporter.decide(verifiedListener, health("CLEAR"))
+    fun `CLEAR episode with certain YES probe restores normally`() {
+        val d = Reporter.decide(verifiedListener, health("CLEAR", Enforcer.Tri.YES))
         assertEquals("Pinardin restored (verified)", d.title)
+    }
+
+    @Test
+    fun `CLEAR episode with UNAVAILABLE probe is settings-verified-only`() {
+        val d = Reporter.decide(verifiedListener, health("CLEAR", Enforcer.Tri.READ_FAILED))
+        assertTrue(d.title.contains("settings verified") || d.title.contains("unconfirmed"))
     }
 }

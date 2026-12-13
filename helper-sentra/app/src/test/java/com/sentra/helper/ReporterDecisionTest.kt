@@ -33,7 +33,8 @@ class ReporterDecisionTest {
 
     private val healthy = Health(
         a11yServiceOn = true, a11yMasterOn = true, notifListenerOn = true,
-        adminActive = true, serviceComponentReachable = true, batteryIgnored = true
+        adminActive = true, serviceComponentReachable = true, batteryIgnored = true,
+        packageSuspensionTri = Enforcer.Tri.YES // r33: certain affirmative suspension read
     )
 
     /** verified listener but master affirmatively OFF + component NO: r13's exact case-A. */
@@ -50,7 +51,7 @@ class ReporterDecisionTest {
         val o = outcome(changed = listOf("accessibility master rewritten (DEVICE_OWNER)"))
         val d = Reporter.decide(o, criticalDown)
         assertEquals(Reporter.Action.ALERT_ONLY, d.action)
-        assertEquals("Pinardin repair uncertain (critical item still down)", d.title)
+        assertEquals("Pinardin repair uncertain (critical item down at final check)", d.title)
         assertFalse("no restored wording with 0 verified items", d.title.contains("restored"))
     }
 
@@ -62,8 +63,8 @@ class ReporterDecisionTest {
         )
         val d = Reporter.decide(o, criticalDown)
         assertEquals(Reporter.Action.BUMP_AND_ALERT, d.action)
-        assertEquals("Pinardin partly restored (critical item still down)", d.title)
-        assertTrue("qualification present", d.body.contains("a critical item is still down"))
+        assertEquals("Pinardin partly restored (critical item down at final check)", d.title)
+        assertTrue("qualification present", d.body.contains("a critical item is down at the final check"))
     }
 
     @Test

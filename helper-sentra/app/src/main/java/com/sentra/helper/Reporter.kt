@@ -20,7 +20,7 @@ object Reporter {
      *  1. postCheckUnknown / null snapshot → STATUS_UNKNOWN alert (never a success claim).
      *  2. Verified items exist:
      *     - a critical field affirmatively DOWN in the final snapshot → "partly restored
-     *       (critical item still down)" + bump (item-level progress is real, aggregate isn't).
+     *       (critical item down at final check)" + bump (item-level progress is real, aggregate isn't).
      *     - clean sweep AND affirmativelyHealthy → "restored (verified)" + bump + cancel.
      *     - verified items but unaffirmed aggregate (unknowns already excluded upstream; here
      *       it means listener/admin not affirmatively up) → "partly restored".
@@ -64,6 +64,12 @@ object Reporter {
         val episodeName = after?.suspensionEpisode ?: "CLEAR"
         val finalSnapshot = after
         val currentNo = after?.packageSuspensionTri == Enforcer.Tri.NO
+        // r33: current suspension CERTAINTY requires an affirmative final read (YES or NO).
+        // A historical-cleared episode + unavailable final probe = aggregate health UNVERIFIED
+        // (settings verified ≠ whole app verified). Drives the health-scoping below.
+        val suspensionCertaintyUnknown = after != null &&
+            after.packageSuspensionTri != Enforcer.Tri.YES &&
+            after.packageSuspensionTri != Enforcer.Tri.NO
         val suspected = episodeName == "OPEN_SUSPECTED"
         val unconfirmed = episodeName == "OPEN_UNCONFIRMED"
         val packageSuspended = suspected || unconfirmed
@@ -73,8 +79,8 @@ object Reporter {
             val unresolved = finalized.contradictedItems.size + finalized.unclassifiedItems.size
             return when {
                 criticalDown -> Decision(Action.BUMP_AND_ALERT,
-                    "Pinardin partly restored (critical item still down)",
-                    "${finalized.verifiedCount} verified item(s) · a critical item is still down")
+                    "Pinardin partly restored (critical item down at final check)",
+                    "${finalized.verifiedCount} verified item(s) · a critical item is down at the final check")
                 // r32: present-tense suspension ONLY on an affirmative final NO; everything
                 // else open is neutral/unconfirmed.
                 currentNo -> Decision(Action.BUMP_AND_ALERT,
@@ -87,11 +93,16 @@ object Reporter {
                     "Pinardin partly restored (some items unresolved)",
                     "${finalized.verifiedCount} verified · $unresolved unresolved")
                 secondaryDown -> Decision(Action.BUMP_AND_ALERT,
-                    "Pinardin partly restored (listener still off)",
-                    "${finalized.verifiedCount} verified · notification listener still off")
+                    "Pinardin partly restored (listener off at final check)",
+                    "${finalized.verifiedCount} verified · notification listener off at final check")
                 adminObservedOff -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin partly restored (device admin off)",
                     "${finalized.verifiedCount} verified · device-admin is inactive")
+                // r33: historic-CLEAR + unavailable final suspension probe → the aggregate
+                // "restored (verified)" claim is scoped to WHAT WAS VERIFIED.
+                suspensionCertaintyUnknown -> Decision(Action.BUMP_AND_ALERT,
+                    "Pinardin settings verified (overall status unconfirmed)",
+                    "${finalized.verifiedCount} verified · suspension state could not be re-verified")
                 after.affirmativelyHealthy -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin restored (verified)",
                     "${finalized.verifiedCount} verified repair(s)")
@@ -104,7 +115,7 @@ object Reporter {
         if (finalized.changed.isNotEmpty()) {
             return when {
                 criticalDown -> Decision(Action.ALERT_ONLY,
-                    "Pinardin repair uncertain (critical item still down)",
+                    "Pinardin repair uncertain (critical item down at final check)",
                     "changes submitted but unverified — check the dashboard")
                 // r32: present-tense only with affirmative final NO; otherwise neutral.
                 currentNo -> Decision(Action.ALERT_ONLY,
@@ -114,7 +125,7 @@ object Reporter {
                     "Pinardin repair uncertain (suspension state unconfirmed)",
                     "changes submitted but unverified — suspension state could not be re-verified")
                 secondaryDown -> Decision(Action.ALERT_ONLY,
-                    "Pinardin repair uncertain (listener still off)",
+                    "Pinardin repair uncertain (listener off at final check)",
                     "changes submitted but unverified — check the dashboard")
                 adminObservedOff -> Decision(Action.ALERT_ONLY,
                     "Pinardin repair uncertain (device admin off)",
@@ -160,6 +171,11 @@ object Reporter {
 
         // 5. no submissions, affirmatively healthy
         if (after.affirmativelyHealthy) {
+            // r33: healthy-CANCEL also requires a certain suspension read.
+            if (suspensionCertaintyUnknown) {
+                return Decision(Action.ALERT_ONLY, "Pinardin settings verified (overall status unconfirmed)",
+                    "suspension state could not be re-verified — check the dashboard")
+            }
             return Decision(Action.CANCEL_AND_QUIET, "Pinardin quiet", "")
         }
 
