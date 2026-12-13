@@ -25,6 +25,38 @@ object Reviver {
 
     private const val TAG = "SentraReviver"
 
+    /**
+     * r26 SUSPENSION EPISODE STICKINESS: once a pass OBSERVES Tri.NO, the episode opens and
+     * ONLY an affirmative Tri.YES closes it. A later READ_FAILED/manifest-default leaves the
+     * episode OPEN but is reported as UNCONFIRMED — not re-asserted suspension. Survives
+     * passes via SafeStore (reporting-level state, not device state).
+     */
+    const val KEY_SUSPENSION_EPISODE = "suspension_episode_open"
+    const val KEY_SUSPENSION_CONFIRMED_AT_LEAST_ONCE = "suspension_seen_no"
+
+    /** Episode status consumed by Reporter + gates. */
+    enum class Episode { CLEAR, OPEN_SUSPECTED, OPEN_UNCONFIRMED }
+
+    fun episodeStatus(context: android.content.Context, nowTri: Enforcer.Tri?): Episode {
+        val openedBefore = SafeStore.getBoolean(context, KEY_SUSPENSION_CONFIRMED_AT_LEAST_ONCE)
+        val open = SafeStore.getBoolean(context, KEY_SUSPENSION_EPISODE)
+        return when {
+            nowTri == Enforcer.Tri.NO -> {
+                SafeStore.putBoolean(context, KEY_SUSPENSION_EPISODE, true)
+                SafeStore.putBoolean(context, KEY_SUSPENSION_CONFIRMED_AT_LEAST_ONCE, true)
+                Episode.OPEN_SUSPECTED
+            }
+            nowTri == Enforcer.Tri.YES -> {
+                SafeStore.putBoolean(context, KEY_SUSPENSION_EPISODE, false)
+                Episode.CLEAR
+            }
+            // Observation unavailable NOW:
+            open && openedBefore -> Episode.OPEN_UNCONFIRMED // stays open, unconfirmed
+            open -> Episode.OPEN_SUSPECTED
+            else -> Episode.CLEAR // never observed suspended
+        }
+    }
+
     /** Structured outcome for one revival pass — each fact carries its own truth value. */
     data class Outcome(
         val confirmed: List<String> = emptyList(),

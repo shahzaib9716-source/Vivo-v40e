@@ -78,7 +78,9 @@ data class Health(
      * unresolved problem), others/null = unavailable. Feeds the sticky package warning:
      * a healthy settings snapshot does NOT prove suspension cleared.
      */
-    val packageSuspensionTri: Enforcer.Tri? = null
+    val packageSuspensionTri: Enforcer.Tri? = null,
+    /** r26: sticky episode — CLEAR / OPEN_SUSPECTED / OPEN_UNCONFIRMED. */
+    val suspensionEpisode: String = "CLEAR"
 ) {
     val criticalHealthy: Boolean get() = a11yServiceOn && a11yMasterOn && serviceComponentReachable
     /**
@@ -331,6 +333,9 @@ object Enforcer {
         val componentTri = isPinardinServiceComponentEnabledTri(context)
         // r25: OBSERVE (never mutate) the child's suspension state for the sticky warning.
         val suspTri = Reviver.suspensionTri(context)
+        // r26: episode stickiness — OPEN_UNCONFIRMED keeps a previously-observed suspension
+        // visible without re-asserting it; only affirmative YES closes the episode.
+        val episode = Reviver.episodeStatus(context, suspTri)
         val unknownFields = buildList {
             if (serviceTri == null) add("a11y service row")
             if (masterTri == null) add("accessibility master switch")
@@ -366,6 +371,8 @@ object Enforcer {
             // this; the Boolean-collapse here contradicted the contract (r19 minor).
             adminTriState = if (adminUnavailable) null else adminTri == Tri.YES,
             packageSuspensionTri = suspTri,
+            /** r26: sticky episode state travels with the snapshot. */
+            suspensionEpisode = episode.name,
             )
     }
 
@@ -517,7 +524,7 @@ object Enforcer {
             for (req in revival.requested)
                 changed += "$req (submitted; unverified)"
             for (ref in revival.refused)
-                blocked += "$ref (attempted; refused by policy)"
+                blocked += "$ref (attempted; not changed per DPM result)"
             for (fail in revival.failed)
                 blocked += "$fail (attempted; operation failed)"
             // Installation labelling distinguishes confirmed absence from unavailable evidence.

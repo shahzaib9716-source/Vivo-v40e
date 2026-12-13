@@ -164,11 +164,12 @@ object Remediation {
 
         // Owner mandate: once the helper is DEMONSTRABLY enforcing (device-owner + verified
         // repairs + affirmatively healthy final snapshot), hide the launcher icon.
-        // r25: access persists on ANY partial/contradicted/unresolved outcome — mixed passes
-        // (verified setting + unresolved package op) keep the dashboard reachable.
+        // r25/r26: access persists on ANY partial/contradicted/unresolved outcome AND on an
+        // open suspension episode — mixed passes and unconfirmed suspension keep dashboard.
         val cleanSweep = reconciled.hasVerified &&
             reconciled.contradicted.isEmpty() && reconciled.unverified.isEmpty()
-        if (cleanSweep && after != null && after.affirmativelyHealthy) {
+        if (cleanSweep && after != null && after.affirmativelyHealthy &&
+            after.suspensionEpisode == "CLEAR") {
             SelfHide.autoHideAfterSetup(app)
         }
 
@@ -182,7 +183,10 @@ object Remediation {
             null
         }
         if (netFlip == "came-online" && NetState.classify(app) == NetState.State.VALIDATED &&
-            after?.criticalHealthy == true) {
+            after?.criticalHealthy == true &&
+            // r26: don't auto-launch while a suspension episode is open — the report says
+            // "suspended"; silently launching contradicts it.
+            after?.suspensionEpisode == "CLEAR") {
             Reviver.launchChildRequest(app)?.let {
                 EventLog.push(app, RingLog.line(nowMs(), source, "REVIVE", "net back — $it"))
             }

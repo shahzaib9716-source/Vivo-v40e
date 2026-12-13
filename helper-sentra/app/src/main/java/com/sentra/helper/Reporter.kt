@@ -52,10 +52,11 @@ object Reporter {
                 "status could not be verified — open the dashboard to retry")
         }
 
-        // r25: OBSERVED child-package suspension is a REAL unresolved problem that a healthy
-        // settings snapshot cannot disprove — it blocks every unqualified success title and
-        // quiet cancellation, in every arm.
-        val packageSuspended = after != null && after.packageSuspensionTri == Enforcer.Tri.NO
+        // r25/r26: OBSERVED child-package suspension is a REAL unresolved problem. Stickiness:
+        // an OPEN episode (suspected or unconfirmed) blocks every unqualified success title
+        // and quiet cancellation; only affirmative Tri.YES (episode CLEAR) lets them through.
+        val episodeOpen = after != null && after.suspensionEpisode != "CLEAR"
+        val packageSuspended = episodeOpen
 
         // 2. at least one item verified by final evidence
         if (finalized.verifiedItems.isNotEmpty()) {
@@ -122,10 +123,17 @@ object Reporter {
                 "the device-admin component is off — check the dashboard")
         }
         // r25: OBSERVED child suspension — its own no-submission diagnosis; healthy settings
-        // snapshot is NOT proof the suspension cleared.
+        // snapshot is NOT proof the suspension cleared. r26: UNCONFIRMED (follow-up probe
+        // unavailable) states the situation WITHOUT re-asserting suspension.
         if (packageSuspended) {
-            return Decision(Action.PACKAGE_SUSPENDED, "Pinardin child app suspended",
-                "the child app is suspended — check the dashboard")
+            val unconfirmed = after?.suspensionEpisode == "OPEN_UNCONFIRMED"
+            return Decision(
+                if (unconfirmed) Action.ALERT_ONLY else Action.PACKAGE_SUSPENDED,
+                if (unconfirmed) "Pinardin status unknown (suspension unconfirmed)"
+                else "Pinardin child app suspended",
+                if (unconfirmed) "previous suspension unconfirmed by the latest probe — check the dashboard"
+                else "the child app is suspended — check the dashboard"
+            )
         }
 
         // 5. no submissions, affirmatively healthy

@@ -11,12 +11,18 @@ import org.junit.Test
  */
 class StickyPackageWarningTest {
 
-    private fun health(susp: Enforcer.Tri?) = Health(
+    private fun health(susp: Enforcer.Tri?, episode: String? = null) = Health(
         a11yServiceOn = true, a11yMasterOn = true, notifListenerOn = true,
         adminActive = true, serviceComponentReachable = true, batteryIgnored = true,
         observationUnknown = false, unknownObservationFields = emptyList(),
         serviceTriState = true, masterTriState = true, listenerTriState = true,
-        componentTriState = Enforcer.Tri.YES, packageSuspensionTri = susp
+        componentTriState = Enforcer.Tri.YES, packageSuspensionTri = susp,
+        // r26 fixtures: episode computed by production episodeStatus on-device; here injected.
+        suspensionEpisode = episode ?: when (susp) {
+            Enforcer.Tri.NO -> "OPEN_SUSPECTED"
+            Enforcer.Tri.YES -> "CLEAR"
+            else -> "CLEAR"
+        }
     )
 
     private val noChange = EnforceOutcome(
@@ -41,9 +47,18 @@ class StickyPackageWarningTest {
     }
 
     @Test
-    fun `suspension probe unavailable does not block quiet`() {
-        // Probe unavailable = no affirmative evidence either way; settings verified healthy.
-        val d = Reporter.decide(noChange, health(null))
+    fun `suspension probe unavailable - episode OPEN_UNCONFIRMED stays visible, not quiet`() {
+        // r26: previously-suspended + now-unavailable probe = OPEN_UNCONFIRMED.
+        val d = Reporter.decide(noChange, health(null, episode = "OPEN_UNCONFIRMED"))
+        assertEquals(Reporter.Action.ALERT_ONLY, d.action)
+        assertTrue(d.title.contains("unconfirmed"))
+        assertFalse("no quiet-cancel with an open episode", d.action == Reporter.Action.CANCEL_AND_QUIET)
+    }
+
+    @Test
+    fun `never-suspended probe-unavailable allows quiet`() {
+        // Episode never opened (no prior NO observed).
+        val d = Reporter.decide(noChange, health(null, episode = "CLEAR"))
         assertEquals(Reporter.Action.CANCEL_AND_QUIET, d.action)
     }
 
