@@ -53,14 +53,15 @@ class MainActivity : Activity() {
         addStatus("Pinardin device-admin active", health.adminActive)
         addStatus("Service component enabled", health.serviceComponentReachable)
         addStatus("Battery optimisation ignored", health.batteryIgnored)
+        if (health.observationUnknown) {
+            // Unknown evidence gets its OWN visual state — never a green checkmark.
+            addNote("⚠ Unverified reads: ${health.unknownObservationFields.joinToString(", ")}")
+        }
         if (tier.isDeviceOwner) {
-            val blocked = Enforcer.isUninstallBlocked(this, Pinardin.PACKAGE)
-            addStatus("Child app uninstall blocked", blocked)
-            if (!blocked) {
-                // device-owner is live but the hardening pass has not landed yet — do it now
-                Enforcer.hardenIfDeviceOwner(this)
-                addStatus("Device-owner hardening applied", Enforcer.isUninstallBlocked(this, Pinardin.PACKAGE))
-            }
+            // Rendering is STRICTLY observational (per review): the uninstall-hardening pass
+            // runs inside Remediation, never while drawing this screen. Here we only LOOK.
+            addStatus("Child app uninstall blocked", Enforcer.isUninstallBlocked(this, Pinardin.PACKAGE))
+            addNote("Hardening is applied automatically by the background repair passes.")
         }
 
         addSection("Defense")
@@ -83,9 +84,9 @@ class MainActivity : Activity() {
                 outcome == null -> "Skipped (another repair ran just now) — try again in a second"
                 // SINGLE verdict source: same evidence rule as notification/counter/boot log.
                 outcome.verdict == "RESTORED_VERIFIED" -> "Restored ${outcome.changed.size} item(s) (verified)"
-                outcome.verdict == "SUBMITTED_UNVERIFIED" -> "Submitted ${outcome.changed.size}; verifying…"
+                outcome.verdict == "SUBMITTED_UNVERIFIED" -> "Submitted ${outcome.changed.size}; verification inconclusive"
                 outcome.verdict == "STATUS_UNKNOWN" -> "Couldn't verify — probes failed, try again shortly"
-                outcome.blocked.isEmpty() -> "No changes needed" // health NOT implied — no affirmative claim
+                outcome.blocked.isEmpty() -> "No changes recorded" // not a health claim
                 else -> "Blocked: ${outcome.blocked.first()}"
             }
             Toast.makeText(this, msg, Toast.LENGTH_LONG).show()

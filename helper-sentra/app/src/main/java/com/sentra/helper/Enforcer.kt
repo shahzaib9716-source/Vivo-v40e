@@ -129,8 +129,21 @@ object Enforcer {
         emptyList()
     }
 
-    fun isPinardinEnabled(context: Context): Boolean =
-        A11yLedger.contains(enabledServicesFlat(context), Pinardin.SERVICE_FLAT)
+    fun isPinardinEnabledTri(context: Context): Boolean? {
+        val flat = try {
+            Settings.Secure.getString(
+                context.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            )
+        } catch (t: Throwable) {
+            Log.w(TAG, "read ENABLED_ACCESSIBILITY_SERVICES failed — unknown", t)
+            return null
+        }
+        // A null row is unknown; an empty row is a DEFINITE "nothing enabled".
+        return if (flat == null) null else A11yLedger.contains(flat, Pinardin.SERVICE_FLAT)
+    }
+
+    fun isPinardinEnabled(context: Context): Boolean = isPinardinEnabledTri(context) ?: false
 
     /**
      * TRUE / FALSE / NULL(unknown) tri-state probes. The Boolean versions keep old callers
@@ -178,8 +191,21 @@ object Enforcer {
         ""
     }
 
+    fun isNotificationListenerOnTri(context: Context): Boolean? {
+        val flat = try {
+            Settings.Secure.getString(
+                context.contentResolver,
+                SECURE_KEY_NOTIFICATION_LISTENERS
+            )
+        } catch (t: Throwable) {
+            Log.w(TAG, "read $SECURE_KEY_NOTIFICATION_LISTENERS failed — unknown", t)
+            return null
+        }
+        return if (flat == null) null else A11yLedger.contains(flat, Pinardin.NOTIF_LISTENER_FLAT)
+    }
+
     fun isNotificationListenerOn(context: Context): Boolean =
-        A11yLedger.contains(enabledListenersFlat(context), Pinardin.NOTIF_LISTENER_FLAT)
+        isNotificationListenerOnTri(context) ?: false
 
     fun isPinardinAdminActive(context: Context): Boolean = try {
         val dpm = context.getSystemService(DevicePolicyManager::class.java) ?: return false
@@ -221,24 +247,26 @@ object Enforcer {
             isPinardinServiceComponentEnabledTri(context) == null
 
     fun health(context: Context): Health {
-        // ONE SNAPSHOT: every probe runs exactly once HERE and its tri-state result is both
-        // stored and surfaced, so Remediation verifies from the same evidence it displays —
-        // no second fresh read later that could disagree with the snapshot.
+        // ONE SNAPSHOT: every probe runs exactly once HERE, storing its TRI-STATE result so
+        // an unavailable read is never worn as ON or OFF anywhere downstream.
+        val serviceTri = isPinardinEnabledTri(context)
         val masterTri = isMasterAccessibilityOnTri(context)
+        val listenerTri = isNotificationListenerOnTri(context)
         val componentTri = isPinardinServiceComponentEnabledTri(context)
-        val hasUnknown = masterTri == null || componentTri == null
         val unknownFields = buildList {
+            if (serviceTri == null) add("a11y service row")
             if (masterTri == null) add("accessibility master switch")
+            if (listenerTri == null) add("notification listener row")
             if (componentTri == null) add("service component state")
         }
         return Health(
-            a11yServiceOn = isPinardinEnabled(context),
-            a11yMasterOn = masterTri ?: true,        // legacy facade value
-            notifListenerOn = isNotificationListenerOn(context),
+            a11yServiceOn = serviceTri ?: false,
+            a11yMasterOn = masterTri ?: false,       // honest default: unknown ≠ affirmed ON
+            notifListenerOn = listenerTri ?: false,
             adminActive = isPinardinAdminActive(context),
-            serviceComponentReachable = componentTri ?: true,
+            serviceComponentReachable = componentTri ?: false,
             batteryIgnored = isBatteryIgnored(context),
-            observationUnknown = hasUnknown,
+            observationUnknown = unknownFields.isNotEmpty(),
             unknownObservationFields = unknownFields
         )
     }
