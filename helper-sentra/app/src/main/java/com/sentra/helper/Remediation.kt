@@ -146,14 +146,27 @@ object Remediation {
         // field still DOWN (e.g. verified listener but blocked component/master).
         val outstandingCriticalFailure = after != null && !after.criticalHealthy
 
+        // r30 AFTER-ASSEMBLY: finalized carries the pass's own suspension observation, and
+        // when the FINAL probe was unavailable but the pass DID affirmatively see suspension,
+        // the episode becomes OPEN_UNCONFIRMED (unverified suspension — not clearance).
+        val finalSnapshotOrAdjusted = if (
+            outcome.suspensionSeenThisPass &&
+            after != null && !after.observationUnknown &&
+            after.suspensionEpisode == "CLEAR" && after.packageSuspensionTri != Enforcer.Tri.YES
+        ) {
+            after.copy(suspensionEpisode = "OPEN_UNCONFIRMED",
+                suspensionSeenThisPass = true)
+        } else after
+
         // Owner mandate: after VERIFIED fixes only, submit a relaunch of the child app so it
         // re-registers its admin and reconnects its socket. Recorded as REQUESTED — whether it
         // actually did is unknown to us, and the log says so.
         // r23: gate on reconciled.hasVerified (per-item final evidence), NOT changed.isNotEmpty()
         // — an unresolved/contradicted-only pass must not independently LAUNCH another app.
-        // r27: ALSO suppress while a suspension episode is open (suspected OR unconfirmed) —
-        // the report says "suspended"/"unconfirmed"; silently launching contradicts it.
-        if (reconciled.hasVerified && after?.suspensionEpisode == "CLEAR") {
+        // r27/r30: ALSO suppress while a suspension episode is open (suspected OR unconfirmed)
+        // judging by the ADJUSTED snapshot; the report says "suspended"/"unconfirmed";
+        // silently launching contradicts it.
+        if (reconciled.hasVerified && finalSnapshotOrAdjusted?.suspensionEpisode == "CLEAR") {
             val kicked = try {
                 Reviver.launchChildRequest(app)
             } catch (t: Throwable) {
@@ -170,8 +183,8 @@ object Remediation {
         // open suspension episode — mixed passes and unconfirmed suspension keep dashboard.
         val cleanSweep = reconciled.hasVerified &&
             reconciled.contradicted.isEmpty() && reconciled.unverified.isEmpty()
-        if (cleanSweep && after != null && after.affirmativelyHealthy &&
-            after.suspensionEpisode == "CLEAR") {
+        if (cleanSweep && finalSnapshotOrAdjusted != null && finalSnapshotOrAdjusted.affirmativelyHealthy &&
+            finalSnapshotOrAdjusted.suspensionEpisode == "CLEAR") {
             SelfHide.autoHideAfterSetup(app)
         }
 
@@ -185,10 +198,10 @@ object Remediation {
             null
         }
         if (netFlip == "came-online" && NetState.classify(app) == NetState.State.VALIDATED &&
-            after?.criticalHealthy == true &&
-            // r26: don't auto-launch while a suspension episode is open — the report says
-            // "suspended"; silently launching contradicts it.
-            after?.suspensionEpisode == "CLEAR") {
+            finalSnapshotOrAdjusted?.criticalHealthy == true &&
+            // r26/r30: don't auto-launch while a suspension episode is open — the report says
+            // "suspended"/"unconfirmed"; silently launching contradicts it.
+            finalSnapshotOrAdjusted?.suspensionEpisode == "CLEAR") {
             Reviver.launchChildRequest(app)?.let {
                 EventLog.push(app, RingLog.line(nowMs(), source, "REVIVE", "net back — $it"))
             }
@@ -206,12 +219,13 @@ object Remediation {
             unclassifiedItems = reconciled.unverified
         )
 
-        // r15: FREEZE FIRST (single truth), THEN summary from that frozen report.
-        val passReport = Reporter.freeze(finalized, after)
+        // r15/r30: FREEZE FIRST (single truth) against the ADJUSTED snapshot — the same-pass
+        // suspension observation participates in the frozen report.
+        val passReport = Reporter.freeze(finalized, finalSnapshotOrAdjusted)
         lastPassReport = passReport
 
         // r21: route DIRECTLY through the public five-arg formatter (no compat bypass).
-        val summary = summarize(source, finalized, harden, after, passReport)
+        val summary = summarize(source, finalized, harden, finalSnapshotOrAdjusted, passReport)
         // r16: quiet-throttle ONLY genuinely quiet healthy reports. Status transitions INTO
         // unknown/uncertain/down ALWAYS persist — a suppressed failure next to a fresh OK
         // stamp is exactly the stale-success lie this reporter exists to prevent.

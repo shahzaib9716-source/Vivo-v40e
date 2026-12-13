@@ -28,7 +28,9 @@ data class EnforceOutcome(
     /** r11: per-item final-evidence partitions carried THROUGH the outcome. */
     val verifiedItems: List<String> = emptyList(),
     val contradictedItems: List<String> = emptyList(),
-    val unclassifiedItems: List<String> = emptyList()
+    val unclassifiedItems: List<String> = emptyList(),
+    /** r30: this pass affirmatively observed the child suspended (mid-pass NO evidence). */
+    val suspensionSeenThisPass: Boolean = false
 ) {
     /** Submitted writes that the post-pass evidence could NOT back. */
     val unverifiedChanges: List<String>
@@ -80,7 +82,14 @@ data class Health(
      */
     val packageSuspensionTri: Enforcer.Tri? = null,
     /** r26: sticky episode — CLEAR / OPEN_SUSPECTED / OPEN_UNCONFIRMED. */
-    val suspensionEpisode: String = "CLEAR"
+    val suspensionEpisode: String = "CLEAR",
+    /**
+     * r30: TRUE when THIS pass (or its mid-pass work) affirmed NO at any point even if the
+     * final probe then failed or a store write was lost. Makes same-pass evidence dominate
+     * a stale/lost history for REPORTING (which stays visibly unconfirmed, not current-
+     * tense, when the final probe is unavailable).
+     */
+    val suspensionSeenThisPass: Boolean = false
 ) {
     val criticalHealthy: Boolean get() = a11yServiceOn && a11yMasterOn && serviceComponentReachable
     /**
@@ -553,8 +562,11 @@ object Enforcer {
         // 4 — component/package knocked out: device-owner un-hide + un-suspend (REAL levers,
         //     post-condition verified). Component-level ENABLED-state writes need a signature
         //     permission — reported honestly, never faked.
+        var suspensionSeenThisPass = false
         if (!before.serviceComponentReachable || !before.criticalHealthy) {
             val revival = Reviver.reviveChildPackage(context)
+            // r30: the pass's own mid-pass suspension observation rides in the OUTCOME.
+            suspensionSeenThisPass = suspensionSeenThisPass || revival.suspendObservedThisPass
             // r24: package-operation evidence JOINS the accounting stream as changed entries
             // (confirmed = '(verified on re-read)' per Reviver's own post-read; refused/
             // failed/requested = '(submitted; ...)' unresolved entries). Once in changed,
@@ -581,7 +593,8 @@ object Enforcer {
             }
         }
 
-        return EnforceOutcome(tier, changed, blocked, before.criticalHealthy)
+        return EnforceOutcome(tier, changed, blocked, before.criticalHealthy,
+            suspensionSeenThisPass = suspensionSeenThisPass)
     }
 
     /** Probes the real state behind the DO hardening (shown as a status row, never assumed). */

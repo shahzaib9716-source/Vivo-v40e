@@ -41,30 +41,50 @@ object Reviver {
     /** Episode status consumed by Reporter + gates. */
     enum class Episode { CLEAR, OPEN_SUSPECTED, OPEN_UNCONFIRMED }
 
-    fun episodeStatus(context: android.content.Context, nowTri: Enforcer.Tri?): Episode {
-        // r29 SEMANTIC DECODE (strict grammar retained):
-        //  "1|1" = open episode WITH an affirmative NO observation at its root.
-        //  "1|0" = open episode WITHOUT any recorded affirmative NO (history-unknown, never
-        //          present-tense suspension).
-        //  "0|1" = previously-suspended, affirmatively cleared.
-        //  "0|0" = never suspended.
-        //  Absent/malformed = history unknown → OPEN_UNCONFIRMED (warning visible, neutral).
+    /** r30 PURE decoder (no IO): the tested heart of episodeStatus. */
+    fun episodeStatusFromStored(stored: String, nowTri: Enforcer.Tri?): Episode {
         val validStates = setOf("0|0", "0|1", "1|0", "1|1")
-        val stored = SafeStore.getString(context, KEY_SUSPENSION_EPISODE_STATE, "")
-        val storedValid = stored in validStates
+        val missingMarker = "\u0000MISSING"
+        val storedReadable = stored != missingMarker
+        val storedValid = storedReadable && stored in validStates
+        return when {
+            nowTri == Enforcer.Tri.NO -> Episode.OPEN_SUSPECTED
+            nowTri == Enforcer.Tri.YES -> Episode.CLEAR
+            !storedReadable -> Episode.OPEN_UNCONFIRMED
+            !storedValid -> Episode.OPEN_UNCONFIRMED
+            stored == "1|1" -> Episode.OPEN_SUSPECTED
+            stored == "1|0" -> Episode.OPEN_UNCONFIRMED
+            else -> Episode.CLEAR
+        }
+    }
+
+    fun episodeStatus(context: android.content.Context, nowTri: Enforcer.Tri?): Episode {
+        // r30 PRECEDENCE: current affirmative > this-pass record > stored history > unknown.
+        // The decoder NEVER manufactures clearance: any stored "open" bit plus an unavailable
+        // current observation stays open-unconfirmed. Unreadable storage is unknown, not clear.
+        val validStates = setOf("0|0", "0|1", "1|0", "1|1")
+        val storedRaw = SafeStore.getString(context, KEY_SUSPENSION_EPISODE_STATE, "\u0000MISSING")
+        val storedReadable = storedRaw != "\u0000MISSING" // distinguishes failed read from first use
+        val stored = storedRaw
+        val storedValid = storedReadable && stored in validStates
         return when {
             nowTri == Enforcer.Tri.NO -> {
                 SafeStore.putString(context, KEY_SUSPENSION_EPISODE_STATE, "1|1")
-                Episode.OPEN_SUSPECTED // affirmative CURRENT evidence: present tense is honest
+                Episode.OPEN_SUSPECTED
             }
             nowTri == Enforcer.Tri.YES -> {
                 SafeStore.putString(context, KEY_SUSPENSION_EPISODE_STATE, "0|1")
                 Episode.CLEAR
             }
-            !storedValid -> Episode.OPEN_UNCONFIRMED // history unknown: NEITHER tense asserted
-            stored == "1|1" -> Episode.OPEN_SUSPECTED // affirmative NO at root: 'suspended' OK
-            stored == "1|0" -> Episode.OPEN_UNCONFIRMED // no root evidence: neutral wording only
-            else -> Episode.CLEAR // "0|1" (cleared) or "0|0" (never)
+            // Probe unavailable/unreadable: history informs WARNING VISIBILITY ONLY.
+            // 1|1 (root NO) → suspicion stands (present-tense OK). 1|0/absent/malformed/
+            // unreadable → neutral unconfirmed. Clearance NEVER derives from unreadable data.
+            !storedReadable -> Episode.OPEN_UNCONFIRMED // storage failed: assume worst-neutral
+            !storedValid -> Episode.OPEN_UNCONFIRMED
+            stored == "1|1" -> Episode.OPEN_SUSPECTED
+            stored == "1|0" -> Episode.OPEN_UNCONFIRMED
+            stored == "0|1" -> Episode.CLEAR      // affirmatively cleared earlier
+            else -> Episode.CLEAR                  // "0|0" never suspended
         }
     }
 
@@ -73,7 +93,9 @@ object Reviver {
         val confirmed: List<String> = emptyList(),
         val refused: List<String> = emptyList(),
         val failed: List<String> = emptyList(),
-        val requested: List<String> = emptyList()
+        val requested: List<String> = emptyList(),
+        /** r30: TRUE iff THIS pass affirmatively observed the child suspended (mid-pass NO). */
+        val suspendObservedThisPass: Boolean = false
     ) {
         /** Only VERIFIED postcondition-successes count as changes for counters/alerts. */
         val hasConfirmedChange: Boolean get() = confirmed.isNotEmpty()
@@ -110,12 +132,14 @@ object Reviver {
         val refused = mutableListOf<String>()
         val failed = mutableListOf<String>()
         val requested = mutableListOf<String>()
+        // r30: did THIS pass affirmatively observe suspension? Dominates lost/stale history.
+        var wasSuspendedObserved = false
 
         if (!Enforcer.isDeviceOwner(context) || !Enforcer.isChildInstalled(context)) {
-            return Outcome(confirmed, refused, failed, requested)
+            return Outcome(confirmed, refused, failed, requested, wasSuspendedObserved)
         }
         val dpm = context.getSystemService(DevicePolicyManager::class.java)
-            ?: return Outcome(confirmed, refused, failed, requested)
+            ?: return Outcome(confirmed, refused, failed, requested, wasSuspendedObserved)
         val admin = admin(context)
 
         // --- hidden → un-hide, then VERIFY the postcondition ---
@@ -167,9 +191,11 @@ object Reviver {
                 Log.w(TAG, "isPackageSuspended probe failed", t)
                 false // unknown → skip rather than invent a need
             }
-            // r27: an AFFIRMATIVE mid-pass NO is real suspension evidence — open the episode
-            // RIGHT HERE so it survives even if the final snapshot probe is unavailable.
+            // r27/r30: an AFFIRMATIVE mid-pass NO is real suspension evidence — record it in
+            // the pass outcome AND open the episode (best-effort persistence; the in-outcome
+            // flag is the durable in-pass carrier even if THIS write fails).
             if (wasSuspended) {
+                wasSuspendedObserved = true
                 SafeStore.putString(context, KEY_SUSPENSION_EPISODE_STATE, "1|1")
             }
             if (wasSuspended) {
@@ -211,7 +237,12 @@ object Reviver {
             failed += "un-suspend path failed (${t.javaClass.simpleName})"
         }
 
-        return Outcome(confirmed.distinct(), refused.distinct(), failed.distinct(), requested.distinct())
+        // r30: expose the mid-pass affirmative observation for final reporting — it dominates
+        // a lost/stale store when the final probe is unavailable.
+        return Outcome(
+            confirmed.distinct(), refused.distinct(), failed.distinct(), requested.distinct(),
+            suspendObservedThisPass = wasSuspendedObserved
+        )
     }
 
     /**
