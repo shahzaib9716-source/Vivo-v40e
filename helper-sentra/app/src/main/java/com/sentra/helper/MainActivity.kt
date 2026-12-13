@@ -57,14 +57,14 @@ class MainActivity : Activity() {
             // Unknown evidence gets its OWN visual state — never a green checkmark.
             addNote("⚠ Unverified reads: ${health.unknownObservationFields.joinToString(", ")}")
         }
-        // r29: suspension evidence is EXPLICITLY rendered — no all-green dashboard beside an
-        // open suspension episode or unavailable suspension probe.
-        when (health.suspensionEpisode) {
-            "OPEN_SUSPECTED" -> addNote("🚫 Child app SUSPENDED (observed) — repairs may not reach it")
-            "OPEN_UNCONFIRMED" -> addNote("⚠ Child app suspension UNCONFIRMED (probe unavailable)")
-        }
-        if (health.packageSuspensionTri == null && health.suspensionEpisode == "CLEAR") {
-            addNote("ℹ Suspension state not readable this render")
+        // r29/r32: suspension evidence rendered with the SAME classification Reporter uses —
+        // present-tense only on affirmative NO; open-without-live-NO = unconfirmed; the
+        // probe is never null in production (returns READ_FAILED), so that's rendered too.
+        if (health.packageSuspensionTri == Enforcer.Tri.NO) {
+            addNote("🚫 Child app SUSPENDED (observed) — repairs may not reach it")
+        } else if (health.suspensionEpisode != "CLEAR" ||
+            health.packageSuspensionTri == Enforcer.Tri.READ_FAILED) {
+            addNote("⚠ Child app suspension state UNCONFIRMED (last probe unavailable)")
         }
         if (tier.isDeviceOwner) {
             // Rendering is STRICTLY observational (per review): the uninstall-hardening pass

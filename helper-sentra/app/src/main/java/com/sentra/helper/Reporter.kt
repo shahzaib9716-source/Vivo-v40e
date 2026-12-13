@@ -75,15 +75,14 @@ object Reporter {
                 criticalDown -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin partly restored (critical item still down)",
                     "${finalized.verifiedCount} verified item(s) · a critical item is still down")
-                // r27/r31: OPEN_SUSPECTED wording depends on whether CURRENT evidence backs it
-                // (live NO = present tense; same-pass NO with unavailable final = unconfirmed).
-                finalSnapshot?.packageSuspensionTri == Enforcer.Tri.NO -> Decision(Action.BUMP_AND_ALERT,
+                // r32: present-tense suspension ONLY on an affirmative final NO; everything
+                // else open is neutral/unconfirmed.
+                currentNo -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin partly restored (child app suspended)",
                     "${finalized.verifiedCount} verified · child app is suspended")
-                // r31: OPEN_UNCONFIRMED (or OPEN_SUSPECTED without live NO) = neutral tone.
                 packageSuspended -> Decision(Action.BUMP_AND_ALERT,
-                    "Pinardin partly restored (suspension unconfirmed)",
-                    "${finalized.verifiedCount} verified · suspension observed this pass; current state unverified")
+                    "Pinardin partly restored (suspension state unconfirmed)",
+                    "${finalized.verifiedCount} verified · suspension state could not be re-verified")
                 unresolved > 0 -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin partly restored (some items unresolved)",
                     "${finalized.verifiedCount} verified · $unresolved unresolved")
@@ -107,13 +106,13 @@ object Reporter {
                 criticalDown -> Decision(Action.ALERT_ONLY,
                     "Pinardin repair uncertain (critical item still down)",
                     "changes submitted but unverified — check the dashboard")
-                // r27: unconfirmed/suspected carry their own qualifications here too.
-                suspected -> Decision(Action.ALERT_ONLY,
+                // r32: present-tense only with affirmative final NO; otherwise neutral.
+                currentNo -> Decision(Action.ALERT_ONLY,
                     "Pinardin repair uncertain (child app suspended)",
                     "changes submitted but unverified — child app is suspended")
-                unconfirmed -> Decision(Action.ALERT_ONLY,
-                    "Pinardin repair uncertain (suspension unconfirmed)",
-                    "changes submitted but unverified — previous suspension unconfirmed")
+                packageSuspended -> Decision(Action.ALERT_ONLY,
+                    "Pinardin repair uncertain (suspension state unconfirmed)",
+                    "changes submitted but unverified — suspension state could not be re-verified")
                 secondaryDown -> Decision(Action.ALERT_ONLY,
                     "Pinardin repair uncertain (listener still off)",
                     "changes submitted but unverified — check the dashboard")
@@ -151,14 +150,12 @@ object Reporter {
         // snapshot is NOT proof the suspension cleared. r26: UNCONFIRMED (follow-up probe
         // unavailable) states the situation WITHOUT re-asserting suspension.
         if (packageSuspended) {
-            val unconfirmed = after?.suspensionEpisode == "OPEN_UNCONFIRMED"
-            return Decision(
-                if (unconfirmed) Action.ALERT_ONLY else Action.PACKAGE_SUSPENDED,
-                if (unconfirmed) "Pinardin status unknown (suspension unconfirmed)"
-                else "Pinardin child app suspended",
-                if (unconfirmed) "previous suspension unconfirmed by the latest probe — check the dashboard"
-                else "the child app is suspended — check the dashboard"
-            )
+            // r32: PACKAGE_SUSPENDED (present tense) only on affirmative final NO; otherwise
+            // a neutral unconfirmed alert. Bodies never mention "previous suspension".
+            return if (currentNo) Decision(Action.PACKAGE_SUSPENDED, "Pinardin child app suspended",
+                "the child app is suspended — check the dashboard")
+            else Decision(Action.ALERT_ONLY, "Pinardin status unknown (suspension state unconfirmed)",
+                "suspension state could not be re-verified — check the dashboard")
         }
 
         // 5. no submissions, affirmatively healthy

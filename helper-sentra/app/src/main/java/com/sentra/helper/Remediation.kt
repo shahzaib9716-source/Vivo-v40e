@@ -146,11 +146,14 @@ object Remediation {
         // field still DOWN (e.g. verified listener but blocked component/master).
         val outstandingCriticalFailure = after != null && !after.criticalHealthy
 
-        // r30 AFTER-ASSEMBLY: finalized carries the pass's own suspension observation, and
-        // when the FINAL probe was unavailable but the pass DID affirmatively see suspension,
-        // the episode becomes OPEN_UNCONFIRMED (unverified suspension — not clearance).
+        // r30/r32 AFTER-ASSEMBLY: suspension observations (pre-pass NO *or* mid-pass NO) that
+        // the final probe did NOT affirmatively re-verify flip a decoded CLEAR to
+        // OPEN_UNCONFIRMED — stale history can never convert contrary same-pass evidence
+        // into clearance. Also absorbs the pre-pass-only lost-write chain.
+        val sawSuspensionThisPass =
+            outcome.suspensionSeenThisPass || before.packageSuspensionTri == Enforcer.Tri.NO
         val finalSnapshotOrAdjusted = if (
-            outcome.suspensionSeenThisPass &&
+            sawSuspensionThisPass &&
             after != null && !after.observationUnknown &&
             after.suspensionEpisode == "CLEAR" && after.packageSuspensionTri != Enforcer.Tri.YES
         ) {
