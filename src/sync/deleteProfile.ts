@@ -1,7 +1,49 @@
 import {
   collection, doc, getDocsFromServer, limit, query, runTransaction, where, writeBatch,
 } from 'firebase/firestore';
+import { deleteObject, getStorage, listAll, ref as storageRef } from 'firebase/storage';
 import type { DocumentReference, Firestore, Query } from 'firebase/firestore';
+
+/** Groups drained on retirement. `secure` holds the encrypted-upload receipts. */
+const RETIRED_GROUPS = ['live', 'settings', 'packageRules', 'unlock', 'photos', 'location',
+  'checkins', 'management', 'usage', 'requests', 'messages', 'voice', 'tripPoints',
+  'checkinRequests', 'callStatus', 'monitoring', 'secure'];
+
+/**
+ * Best-effort removal of the child's sealed blobs from Cloud Storage, BEFORE any receipt is
+ * destroyed — deleting receipts first would strand blobs nobody can find again. Lists
+ * families/{fid}/children/{cid}/secure/* and deletes every object. Throws on failure so the
+ * caller can keep the profile `pending` (the rules allow a parent delete; the retired profile
+ * wildcard lets this run server-checked).
+ */
+async function purgeSecureBlobs(family: string, child: string): Promise<number> {
+  const storage = defaultStorageOrThrow();
+  if (!storage) return 0; // harness without a Firebase app: nothing was ever uploaded
+  const prefix = `families/${family}/children/${child}/secure`;
+  const folder = storageRef(storage, prefix);
+  const listing = await listAll(folder);
+  let removed = 0;
+  for (const item of listing.items) {
+    await deleteObject(item);
+    removed += 1;
+  }
+  return removed;
+}
+
+/**
+ * The default app's Storage, or null where there is no app at all (plain-Node rules/unit
+ * harnesses that build a bare Firestore — nothing was ever uploaded there, so there is
+ * nothing to purge). A REAL app missing its Storage instance must not skip the purge: any
+ * other failure propagates and keeps the profile `pending`.
+ */
+function defaultStorageOrThrow(): ReturnType<typeof getStorage> | null {
+  try {
+    return getStorage();
+  } catch (error) {
+    if ((error as { code?: string })?.code === 'app/no-app') return null;
+    throw error;
+  }
+}
 
 export async function deleteProfile(db: Firestore, family: string, child: string) {
   const base = doc(db, 'families', family);
@@ -88,8 +130,12 @@ export async function finishProfileDeletion(db: Firestore, family: string, child
   for (const member of (await getDocsFromServer(enrolled)).docs) {
     await removeEnrollment(db, base, child, member.ref);
   }
-  for (const group of ['live', 'settings', 'packageRules', 'unlock', 'photos', 'location',
-    'checkins', 'management', 'usage', 'requests', 'messages', 'voice', 'tripPoints', 'checkinRequests', 'callStatus', 'monitoring']) {
+
+  // The sealed bytes go first: receipts deleted before their blobs would strand the blobs.
+  // A purge failure keeps pending=true — nothing reports completion while data remains.
+  await purgeSecureBlobs(family, child);
+
+  for (const group of RETIRED_GROUPS) {
     await drain(db, collection(profile, group));
   }
   await drain(db, query(collection(base, 'alerts'), where('childId', '==', child)));

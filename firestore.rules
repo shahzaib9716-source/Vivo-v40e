@@ -440,7 +440,7 @@ service cloud.firestore {
 
         match /{group}/{entry} {
           allow list, delete: if group in ['live', 'settings', 'packageRules', 'unlock', 'photos',
-              'location', 'checkins', 'management', 'usage', 'requests', 'messages', 'voice', 'tripPoints', 'checkinRequests', 'callStatus', 'monitoring']
+              'location', 'checkins', 'management', 'usage', 'requests', 'messages', 'voice', 'tripPoints', 'checkinRequests', 'callStatus', 'monitoring', 'secure']
             && isParent(fid) && retired(fid, cid);
         }
 
@@ -567,7 +567,10 @@ service cloud.firestore {
         // P3 encrypted uploads: the receipt of one sealed blob. The bytes live in Cloud
         // Storage under {id}.bin; what Firestore holds is keyVersion, size and hash and
         // nothing else — no 'bytes' field can ever appear here. The child device writes new
-        // receipts, the parent and the child read them.
+        // receipts, the parent and the child read them. Retirement clears these receipts via
+        // the {group}/{entry} wildcard above ('secure' is in its list) — src/sync/
+        // deleteProfile.ts purges the blobs FIRST and drains receipts after, and nothing is
+        // reported deleted until both are gone.
         match /secure/{docId} {
           function secureMeta() {
             return request.resource.data.keys().hasOnly(['keyVersion', 'size', 'hash'])
