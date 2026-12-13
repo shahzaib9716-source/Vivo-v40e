@@ -115,6 +115,17 @@ object Enforcer {
         ""
     }
 
+    /** Row read WITH unknown-tracking: null = the read failed (never treat as "empty ledger"). */
+    fun enabledServicesRowTri(context: Context): String? = try {
+        Settings.Secure.getString(
+            context.contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        )   // null row is itself meaningful to callers that distinguish
+    } catch (t: Throwable) {
+        Log.w(TAG, "read ENABLED_ACCESSIBILITY_SERVICES failed — unknown", t)
+        null
+    }
+
     /**
      * Live list from AccessibilityManager (what the OS *thinks* is on) merged into the write:
      * Vivo's two views of truth have been observed to disagree, and the ledger must hold both.
@@ -150,29 +161,58 @@ object Enforcer {
      * working; thetri-state variants are what `health()` consumes so an unavailable read is
      * never silently worn as ON or OFF.
      */
+    /**
+     * TRUE / FALSE / NULL(unknown) tri-state probes. NO optimistic defaults: a missing or
+     * malformed value is UNKNOWN ( getInt(row, def=1) lies when the row is absent — the
+     * known-reviewed bug), so the row is read WITHOUT a default and absent → null.
+     */
     fun isMasterAccessibilityOnTri(context: Context): Boolean? = try {
-        Settings.Secure.getInt(
+        val raw = Settings.Secure.getString(
             context.contentResolver,
-            Settings.Secure.ACCESSIBILITY_ENABLED,
-            1
-        ) == 1
+            Settings.Secure.ACCESSIBILITY_ENABLED
+        )
+        when (raw) {
+            null -> null                 // row absent: genuinely unknown, never "true"
+            "1" -> true
+            "0" -> false
+            else -> null                 // malformed: unknown
+        }
     } catch (t: Throwable) {
         Log.w(TAG, "master a11y read failed — unknown", t)
         null
     }
 
-    fun isPinardinServiceComponentEnabledTri(context: Context): Boolean? {
-        if (!isChildInstalled(context)) return false
-        return try {
+    fun isPinardinServiceComponentEnabledTri(context: Context): Tri = when (isChildInstalledConfirmed(context)) {
+        false -> Tri.PACKAGE_LOOKUP_FAILED  // package definitely absent → component meaningless
+        null -> Tri.READ_FAILED             // lookup exception = unavailable, not absence
+        true -> try {
             val state = context.packageManager.getComponentEnabledSetting(
                 ComponentName(Pinardin.PACKAGE, Pinardin.SERVICE_CLASS)
             )
-            state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED ||
-                state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+            when (state) {
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> Tri.YES
+                PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER,
+                PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED -> Tri.NO
+                else -> Tri.UNKNOWN_MANIFEST_DEFAULT   // DEFAULT ≠ affirmative enablement
+            }
         } catch (t: Throwable) {
             Log.w(TAG, "component state read failed — unknown", t)
-            null // cannot ask from this tier → never fabricate a defect we cannot prove
+            Tri.READ_FAILED
         }
+    }
+
+    enum class Tri { YES, NO, UNKNOWN_MANIFEST_DEFAULT, READ_FAILED, PACKAGE_LOOKUP_FAILED }
+
+    /**
+     * TRUE when the package lookup itself CONFIRMS installation (PackageNameNotFoundException
+     * is a definite NO; any other lookup failure is unavailable, not absence).
+     */
+    fun isChildInstalledConfirmed(context: Context): Boolean? = try {
+        context.packageManager.getPackageInfo(Pinardin.PACKAGE, 0)
+        true
+    } catch (t: Throwable) {
+        if ((t as? android.content.pm.PackageManager.NameNotFoundException) != null) false else null
     }
 
     /** Legacy Boolean facade (defaults optimistic for master, honest-false elsewhere). */
@@ -227,8 +267,13 @@ object Enforcer {
      * cleaner's "optimisation") cannot bind as a service and silently looks "enabled" in
      * Settings. Report-only — CHANGE_COMPONENT_ENABLED_STATE is signature-level.
      */
-    fun isPinardinServiceComponentEnabled(context: Context): Boolean =
-        isPinardinServiceComponentEnabledTri(context) ?: true
+    fun isPinardinServiceComponentEnabled(context: Context): Boolean = when (isPinardinServiceComponentEnabledTri(context)) {
+        Tri.YES -> true
+        Tri.NO -> false
+        // Unknown manifest-default, read failure or package-lookup failure: report defensively
+        // (facade default true = "can be enabled"), health() surfaces the real unknown state.
+        else -> true
+    }
 
     fun isBatteryIgnored(context: Context, pkg: String = Pinardin.PACKAGE): Boolean = try {
         val pm = context.getSystemService(PowerManager::class.java)
@@ -257,14 +302,17 @@ object Enforcer {
             if (serviceTri == null) add("a11y service row")
             if (masterTri == null) add("accessibility master switch")
             if (listenerTri == null) add("notification listener row")
-            if (componentTri == null) add("service component state")
+            // Any non-YES/NO tri (manifest-default, read failure, package lookup failure)
+            // is unavailable evidence, not an affirmative state.
+            if (componentTri !in listOf(Enforcer.Tri.YES, Enforcer.Tri.NO))
+                add("service component state (${componentTri.name})")
         }
         return Health(
             a11yServiceOn = serviceTri ?: false,
             a11yMasterOn = masterTri ?: false,       // honest default: unknown ≠ affirmed ON
             notifListenerOn = listenerTri ?: false,
             adminActive = isPinardinAdminActive(context),
-            serviceComponentReachable = componentTri ?: false,
+            serviceComponentReachable = componentTri == Enforcer.Tri.YES,
             batteryIgnored = isBatteryIgnored(context),
             observationUnknown = unknownFields.isNotEmpty(),
             unknownObservationFields = unknownFields
@@ -298,65 +346,82 @@ object Enforcer {
             }
 
             // 2 — Pinardin's service into the enabled-ledger, everybody else preserved.
-            //     A CLEAN SETTINGS WRITE IS SUBMISSION, NOT EVIDENCE. The item occupies AT MOST
-            //     ONE entry in `changed`: putString appends the submission, then the readback
-            //     REPLACES it with the verified line (or removes it on refusal/unknown). That
-            //     keeps changed.size == DISTINCT repaired items for every display surface.
+            //     FAIL-CLOSED on unavailable evidence: if the CURRENT row cannot be read, we
+            //     refuse to merge+write (we'd risk dropping the user's other services from a
+            //     ledger we never saw). No read ⇒ no write ⇒ honest blocked entry.
             if (!before.a11yServiceOn) {
-                val merged = A11yLedger.mergeFlat(
-                    enabledServicesFlat(context),
-                    observedServices(context),
-                    Pinardin.SERVICE_FLAT
-                )
-                if (putString("a11y service", Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, merged,
-                        context, changed, blocked, tier)
-                ) {
-                    val submitIdx = changed.indexOfFirst { it.startsWith("a11y service ") }
-                    when (try {
-                        isPinardinEnabled(context)
-                    } catch (t: Throwable) {
-                        Log.w(TAG, "service readback failed", t)
-                        null
-                    }) {
-                        true -> if (submitIdx >= 0) changed[submitIdx] = "a11y service (verified on re-read)"
-                                else changed += "a11y service (verified on re-read)"
-                        false -> {
-                            blocked += "service write not honoured by the OS"
-                            if (submitIdx >= 0) changed.removeAt(submitIdx)
-                        }
-                        null -> {
-                            blocked += "service write submitted; readback failed (verification unknown)"
-                            if (submitIdx >= 0) changed.removeAt(submitIdx)
+                val currentRow = enabledServicesRowTri(context)
+                if (currentRow == null) {
+                    blocked += "ledger row unreadable — refusing a merge that could drop other services"
+                } else {
+                    val merged = A11yLedger.mergeFlat(
+                        currentRow,
+                        observedServices(context),
+                        Pinardin.SERVICE_FLAT
+                    )
+                    if (putString("a11y service", Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, merged,
+                            context, changed, blocked, tier)
+                    ) {
+                        val submitIdx = changed.indexOfFirst { it.startsWith("a11y service ") }
+                        when (try {
+                            isPinardinEnabled(context)
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "service readback failed", t)
+                            null
+                        }) {
+                            true -> if (submitIdx >= 0) changed[submitIdx] = "a11y service (verified on re-read)"
+                                    else changed += "a11y service (verified on re-read)"
+                            false -> {
+                                blocked += "service write not honoured by the OS"
+                                if (submitIdx >= 0) changed.removeAt(submitIdx)
+                            }
+                            null -> {
+                                blocked += "service write submitted; readback failed (verification unknown)"
+                                if (submitIdx >= 0) changed.removeAt(submitIdx)
+                            }
                         }
                     }
                 }
             }
 
             // 3 — notification listener re-grant (Pinardin's mirroring of the child's messages).
-            //     Same one-slot-per-item contract as (2).
+            //     Same fail-closed + one-slot-per-item contract as (2).
             if (!before.notifListenerOn) {
-                val merged = A11yLedger.mergeFlat(
-                    enabledListenersFlat(context), emptyList(), Pinardin.NOTIF_LISTENER_FLAT
-                )
-                if (putString("notification listener", SECURE_KEY_NOTIFICATION_LISTENERS, merged,
-                        context, changed, blocked, tier)
-                ) {
-                    val submitIdx = changed.indexOfFirst { it.startsWith("notification listener ") }
-                    when (try {
-                        isNotificationListenerOn(context)
-                    } catch (t: Throwable) {
-                        Log.w(TAG, "listener readback failed", t)
-                        null
-                    }) {
-                        true -> if (submitIdx >= 0) changed[submitIdx] = "notification listener (verified on re-read)"
-                                else changed += "notification listener (verified on re-read)"
-                        false -> {
-                            blocked += "listener write not honoured by the OS"
-                            if (submitIdx >= 0) changed.removeAt(submitIdx)
-                        }
-                        null -> {
-                            blocked += "listener write submitted; readback failed (verification unknown)"
-                            if (submitIdx >= 0) changed.removeAt(submitIdx)
+                val currentRow = try {
+                    Settings.Secure.getString(
+                        context.contentResolver,
+                        SECURE_KEY_NOTIFICATION_LISTENERS
+                    )
+                } catch (t: Throwable) {
+                    Log.w(TAG, "listeners row read failed — refusing blind merge", t)
+                    null
+                }
+                if (currentRow == null) {
+                    blocked += "listeners row unreadable — refusing a merge that could drop other listeners"
+                } else {
+                    val merged = A11yLedger.mergeFlat(
+                        currentRow, emptyList(), Pinardin.NOTIF_LISTENER_FLAT
+                    )
+                    if (putString("notification listener", SECURE_KEY_NOTIFICATION_LISTENERS, merged,
+                            context, changed, blocked, tier)
+                    ) {
+                        val submitIdx = changed.indexOfFirst { it.startsWith("notification listener ") }
+                        when (try {
+                            isNotificationListenerOn(context)
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "listener readback failed", t)
+                            null
+                        }) {
+                            true -> if (submitIdx >= 0) changed[submitIdx] = "notification listener (verified on re-read)"
+                                    else changed += "notification listener (verified on re-read)"
+                            false -> {
+                                blocked += "listener write not honoured by the OS"
+                                if (submitIdx >= 0) changed.removeAt(submitIdx)
+                            }
+                            null -> {
+                                blocked += "listener write submitted; readback failed (verification unknown)"
+                                if (submitIdx >= 0) changed.removeAt(submitIdx)
+                            }
                         }
                     }
                 }
