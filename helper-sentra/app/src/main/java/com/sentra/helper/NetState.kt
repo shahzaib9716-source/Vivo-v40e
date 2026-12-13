@@ -52,10 +52,10 @@ object NetState {
         val nowOnline = state == State.VALIDATED
         val baselineSet = SafeStore.getBoolean(context, KEY_BASELINE_SET, false)
         if (!baselineSet) {
-            // Establish the baseline silently: no invented transition, no spurious kick.
+            // Establish the baseline silently. lastChange stays 0: its contract is
+            // "epoch ms of the last REAL transition", and a first observation is not one.
             SafeStore.putBoolean(context, KEY_BASELINE_SET, true)
             SafeStore.putBoolean(context, KEY_WAS_ONLINE, nowOnline)
-            SafeStore.putLong(context, KEY_LAST_CHANGE, System.currentTimeMillis())
             return null
         }
         val wasOnline = SafeStore.getBoolean(context, KEY_WAS_ONLINE, nowOnline)

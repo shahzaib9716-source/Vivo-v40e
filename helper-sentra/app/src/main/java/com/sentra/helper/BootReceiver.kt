@@ -47,7 +47,13 @@ class BootReceiver : BroadcastReceiver() {
             RingLog.line(
                 System.currentTimeMillis(),
                 "boot:$label",
-                if (outcome?.fixed == true) "FIXED on boot" else "boot check done",
+                // SINGLE verdict source: same evidence rule as every other surface.
+                when (outcome?.verdict) {
+                    "RESTORED_VERIFIED" -> "FIXED+VERIFIED on boot"
+                    "SUBMITTED_UNVERIFIED" -> "submitted on boot (unverified)"
+                    "STATUS_UNKNOWN" -> "boot check inconclusive (probe failed)"
+                    else -> "boot check done"
+                },
                 Enforcer.tier(app).label
             )
         )

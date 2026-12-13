@@ -84,8 +84,15 @@ object Remediation {
         val after = try {
             Enforcer.health(app)
         } catch (t: Throwable) {
-            before
+            // A failed post-check must NOT silently borrow the pre-pass snapshot: the honest
+            // answer is "verification impossible", which blocks every celebration downstream.
+            Log.w(TAG, "post-pass health read failed — repair verification impossible", t)
+            null
         }
+
+        // Verification verdict: a repair counts ONLY when changed is non-empty AND the post-pass
+        // health read PROVES the critical path came up. Unknown/failed post-checks → "uncertain".
+        val verifiedRepair = after != null && outcome.changed.isNotEmpty() && after.criticalHealthy
 
         // Owner mandate: after VERIFIED fixes only, submit a relaunch of the child app so it
         // re-registers its admin and reconnects its socket. Recorded as REQUESTED — whether it
@@ -98,7 +105,7 @@ object Remediation {
                 null
             }
             EventLog.push(app, RingLog.line(nowMs(), source, "REVIVE",
-                kicked ?: "no launchable entry — child app start not possible"))
+                kicked ?: ("no launch — ${Reviver.lastLaunchBlockReason ?: "unknown reason"}")))
         }
 
         // Owner mandate: once the helper is enforcing on its own (device-owner + repairs flowing),
@@ -115,7 +122,7 @@ object Remediation {
             null
         }
         if (netFlip == "came-online" && NetState.classify(app) == NetState.State.VALIDATED &&
-            after.criticalHealthy) {
+            after?.criticalHealthy == true) {
             Reviver.launchChildRequest(app)?.let {
                 EventLog.push(app, RingLog.line(nowMs(), source, "REVIVE", "net back — $it"))
             }
@@ -127,38 +134,59 @@ object Remediation {
             EventLog.push(app, summary)
         }
 
-        if (outcome.changed.isNotEmpty() && after.criticalHealthy) {
-            // Counted/delivered as a repair ONLY when the post-pass health read agrees.
-            EventLog.bumpFixCount(app)
-            Notifier.cancelAlert(app)
-            Notifier.alert(
-                app,
-                "Pinardin restored (verified)",
-                "${outcome.changed.size} verified repair(s) — ${outcome.tier.label} · $source",
-                openSettings = false
-            )
-        } else if (outcome.changed.isNotEmpty()) {
-            // Writes went in but the post-check disagrees or could not read back: no victory lap.
-            Notifier.alert(
-                app,
-                "Pinardin repair uncertain",
-                "changes submitted but unverified — check the dashboard · $source",
-                openSettings = false
-            )
-        } else if (!after.criticalHealthy) {
-            Notifier.alert(
-                app,
-                "Pinardin still disabled",
-                if (outcome.tier.canWriteSecure) "remediation ran but the OS refused — $source"
-                else "tap to open the accessibility page · ${outcome.tier.label} · $source",
-                openSettings = true
-            )
-        } else if (after.notifListenerOn || after.adminActive) {
-            Notifier.cancelAlert(app)
+        when {
+            // Counted/delivered as a repair ONLY when changed is non-empty AND the post-pass
+            // health read PROVES the critical path is up (after==null ⇒ never here).
+            verifiedRepair -> {
+                EventLog.bumpFixCount(app)
+                Notifier.cancelAlert(app)
+                Notifier.alert(
+                    app,
+                    "Pinardin restored (verified)",
+                    "${outcome.changed.size} verified repair(s) — ${outcome.tier.label} · $source",
+                    openSettings = false
+                )
+            }
+            outcome.changed.isNotEmpty() -> {
+                // Writes went in but the post-check disagrees or could not read back: no victory
+                // lap, no counter bump — an honest "uncertain".
+                Notifier.alert(
+                    app,
+                    "Pinardin repair uncertain",
+                    "changes submitted but unverified — check the dashboard · $source",
+                    openSettings = false
+                )
+            }
+            after != null && !after.criticalHealthy -> {
+                Notifier.alert(
+                    app,
+                    "Pinardin still disabled",
+                    if (outcome.tier.canWriteSecure) "remediation ran but the OS refused — $source"
+                    else "tap to open the accessibility page · ${outcome.tier.label} · $source",
+                    openSettings = true
+                )
+            }
+            after == null && outcome.changed.isEmpty() -> {
+                // Both probes failed: report honestly instead of wearing the old snapshot.
+                Notifier.alert(
+                    app,
+                    "Pinardin status unknown",
+                    "health probes failed — open the dashboard to retry · $source",
+                    openSettings = false
+                )
+            }
+            after?.let { it.notifListenerOn || it.adminActive } == true -> {
+                Notifier.cancelAlert(app)
+            }
         }
 
         Log.i(TAG, summary)
-        return outcome
+        // Attach the SINGLE verdict (computed from post-pass evidence) so the manual toast,
+        // boot log and any future surface consume the exact same truth as the notification.
+        return outcome.copy(
+            verified = verifiedRepair,
+            postCheckUnknown = after == null
+        )
     }
 
     private fun summarize(
@@ -166,13 +194,14 @@ object Remediation {
         outcome: EnforceOutcome,
         harden: List<String>,
         adminNote: String?,
-        after: Health
+        after: Health?
     ): String {
-        val what = when {
-            outcome.fixed && after.criticalHealthy -> "FIXED+VERIFIED ${outcome.changed.size} item(s)"
-            outcome.fixed -> "SUBMITTED ${outcome.changed.size}, verification inconclusive"
-            after.criticalHealthy -> "OK"
-            else -> "STILL BROKEN"
+        // Consumes the SAME verdict computed for the outcome copy — no independent truth here.
+        val what = when (outcome.verdict) {
+            "RESTORED_VERIFIED" -> "FIXED+VERIFIED ${outcome.changed.size} item(s)"
+            "SUBMITTED_UNVERIFIED" -> "SUBMITTED ${outcome.changed.size}, verification inconclusive"
+            "STATUS_UNKNOWN" -> "STATUS UNKNOWN (probe failed)"
+            else -> if (after?.criticalHealthy == true) "OK" else "STILL BROKEN"
         }
         val extra = buildList {
             addAll(harden)

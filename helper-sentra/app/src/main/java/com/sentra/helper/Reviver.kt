@@ -68,16 +68,18 @@ object Reviver {
                 false // unknown → skip the action rather than inventing a need
             }
             if (wasHidden) {
+                var opFailed: String? = null
                 val setResult = try {
                     dpm.setApplicationHidden(admin, Pinardin.PACKAGE, false)
                 } catch (t: Throwable) {
                     Log.w(TAG, "setApplicationHidden refused", t)
-                    failed += "un-hide attempt failed (${t.javaClass.simpleName})"
+                    opFailed = "un-hide attempt failed (${t.javaClass.simpleName})"
                     false
                 }
                 when {
-                    !setResult -> if (failed.none { it.startsWith("un-hide attempt") })
-                        refused += "un-hide not set (OS returned false)"
+                    // Operation itself failed: nothing may be credited afterwards.
+                    opFailed != null -> failed += opFailed
+                    !setResult -> refused += "un-hide not set (OS returned false)"
                     else -> when (try {
                         dpm.isApplicationHidden(admin, Pinardin.PACKAGE)
                     } catch (t: Throwable) {
@@ -94,34 +96,51 @@ object Reviver {
             failed += "un-hide path failed (${t.javaClass.simpleName})"
         }
 
-        // --- suspended → un-suspend; return value lists packages NOT changed as requested ---
+        // --- suspended → un-suspend. MUTUALLY EXCLUSIVE reporting: an operation that THREW or
+        //     was listed as not-changed can NEVER contribute to confirmed, even if a later
+        //     observation happens to look good (attribution must follow the evidence of the
+        //     request itself). "verified" is claimed ONLY when the operation returned clean AND
+        //     an independent post-read agrees.
         try {
             val wasSuspended = try {
                 dpm.isPackageSuspended(admin, Pinardin.PACKAGE)
             } catch (t: Throwable) {
                 Log.w(TAG, "isPackageSuspended probe failed", t)
-                false
+                false // unknown → skip rather than invent a need
             }
             if (wasSuspended) {
+                var opFailed: String? = null
+                var opListedNotChanged = false
                 val notChanged = try {
                     dpm.setPackagesSuspended(admin, arrayOf(Pinardin.PACKAGE), false)
                 } catch (t: Throwable) {
                     Log.w(TAG, "setPackagesSuspended refused", t)
-                    failed += "un-suspend attempt failed (${t.javaClass.simpleName})"
+                    opFailed = "un-suspend attempt failed (${t.javaClass.simpleName})"
                     arrayOf(Pinardin.PACKAGE)
                 }
-                val stillSuspended = if (notChanged.contains(Pinardin.PACKAGE)) {
-                    try {
-                        dpm.isPackageSuspended(admin, Pinardin.PACKAGE)
-                    } catch (t: Throwable) {
-                        true // unverifiable → treat conservatively as refused, not success
-                    }
-                } else false
+                if (opFailed == null && notChanged.contains(Pinardin.PACKAGE)) {
+                    opListedNotChanged = true
+                }
                 when {
-                    !stillSuspended -> confirmed += "child app un-suspended (verified)"
-                    notChanged.contains(Pinardin.PACKAGE) ->
+                    // Operation itself failed: nothing may be credited afterwards.
+                    opFailed != null -> failed += opFailed
+                    // OS explicitly listed the package as not-changed: a refusal, full stop.
+                    opListedNotChanged ->
                         refused += "un-suspend not applied (OS listed the package as not-changed)"
-                    else -> refused += "un-suspend unclear"
+                    else -> {
+                        // Clean return → verify with an independent post-read.
+                        val verified = try {
+                            !dpm.isPackageSuspended(admin, Pinardin.PACKAGE)
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "post un-suspend verify failed", t)
+                            null
+                        }
+                        when (verified) {
+                            true -> confirmed += "child app un-suspended (verified)"
+                            false -> refused += "un-suspend command accepted but the app still reads suspended"
+                            null -> requested += "un-suspend submitted (post-state unverified)"
+                        }
+                    }
                 }
             }
         } catch (t: Throwable) {
@@ -133,21 +152,36 @@ object Reviver {
 
     /**
      * SUBMIT a launch of the child app. What it does after onStart (re-register its admin,
-     * reconnect its socket) is UNKNOWN to us. Returns a fact line, or null when Android
-     * exposes no launchable entry (launcher-hidden installs often report none) — the caller
-     * records that distinctly.
+     * reconnect its socket) is UNKNOWN to us. Returns a fact line for the log, or null with
+     * [lastLaunchBlockReason] explaining WHICH flavor of "didn't launch" occurred — an absent
+     * launchable entry and a throwing start are distinct facts.
      */
-    fun launchChildRequest(context: Context): String? = try {
-        val intent = context.packageManager.getLaunchIntentForPackage(Pinardin.PACKAGE)
+    fun launchChildRequest(context: Context): String? {
+        lastLaunchBlockReason = null
+        val intent = try {
+            context.packageManager.getLaunchIntentForPackage(Pinardin.PACKAGE)
+        } catch (t: Throwable) {
+            Log.w(TAG, "launch intent lookup failed", t)
+            lastLaunchBlockReason = "launch intent lookup failed (${t.javaClass.simpleName})"
+            return null
+        }
         if (intent == null) {
-            null
-        } else {
+            lastLaunchBlockReason = "no launchable entry exposed for the child package"
+            return null
+        }
+        return try {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(intent)
             "child app start REQUESTED (effect unknown)"
+        } catch (t: Throwable) {
+            Log.w(TAG, "startActivity failed", t)
+            lastLaunchBlockReason = "startActivity failed (${t.javaClass.simpleName})"
+            null
         }
-    } catch (t: Throwable) {
-        Log.w(TAG, "launchChildRequest failed", t)
-        null
     }
+
+    /** Why the last launchChildRequest produced no launch (null ⇒ nothing blocked it). */
+    @Volatile
+    var lastLaunchBlockReason: String? = null
+        private set
 }

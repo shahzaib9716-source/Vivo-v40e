@@ -36,10 +36,14 @@ object Notifier {
                     ).apply { description = "Pinardin Helper watchdog running" }
                 )
             } else {
-                // Metadata (name/description) is refreshed safely on existing installs; the
-                // stable channel ID preserves user-controlled importance/settings.
-                nm.getNotificationChannel(CHANNEL_WATCH)?.description =
-                    "Pinardin Helper watchdog running"
+                // Metadata (name/description) refresh for existing installs MUST be re-created
+                // through createNotificationChannel (the documented update mechanism) — merely
+                // mutating the retrieved object persists nothing. The stable ID keeps the
+                // user-controlled importance/settings intact.
+                nm.getNotificationChannel(CHANNEL_WATCH)?.let { existing ->
+                    existing.description = "Pinardin Helper watchdog running"
+                    nm.createNotificationChannel(existing)
+                }
             }
             if (nm.getNotificationChannel(CHANNEL_ALERTS) == null) {
                 nm.createNotificationChannel(

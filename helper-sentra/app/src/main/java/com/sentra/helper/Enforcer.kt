@@ -15,14 +15,29 @@ import android.view.accessibility.AccessibilityManager
 /** Device-owner receiver; enrolment is the one-time `adb shell dpm set-device-owner …` ceremony. */
 class DeviceOwnerReceiver : DeviceAdminReceiver()
 
-/** What got fixed / could not be fixed on this pass — logged and surfaced in the UI. */
+/** Result of one repair pass — three mutually exclusive evidence levels, one verdict. */
 data class EnforceOutcome(
     val tier: Tier,
     val changed: List<String>,
     val blocked: List<String>,
-    val healthyAtStart: Boolean
+    val healthyAtStart: Boolean,
+    /** TRUE only when changed is non-empty AND the post-pass health read verified it. */
+    val verified: Boolean = false,
+    /** TRUE when the post-pass health probe itself failed (verification impossible). */
+    val postCheckUnknown: Boolean = false
 ) {
-    val fixed: Boolean get() = changed.isNotEmpty()
+    /** Submitted writes that the post-pass evidence could NOT back. */
+    val unverifiedChanges: List<String>
+        get() = if (verified) emptyList() else changed
+
+    /** The ONE verdict every surface (toast, boot log, notification, counter) must consume. */
+    val verdict: String
+        get() = when {
+            verified && changed.isNotEmpty() -> "RESTORED_VERIFIED"
+            changed.isNotEmpty() -> "SUBMITTED_UNVERIFIED"
+            postCheckUnknown -> "STATUS_UNKNOWN"
+            else -> "NOTHING_TO_VERIFY"
+        }
 }
 
 /** Snapshot of every Pinardin piece the helper is responsible for. */
@@ -202,12 +217,18 @@ object Enforcer {
 
         if (tier.canWriteSecure) {
             // 1 — global accessibility master switch back ON (Vivo flips it too).
+            //     putInt only SUBMITS; the post-pass health read in Remediation decides whether
+            //     anything counts as a verified repair — a blind write is never evidence.
             if (!before.a11yMasterOn) {
                 putInt("accessibility master", Settings.Secure.ACCESSIBILITY_ENABLED, 1,
                     context, changed, blocked, tier)
             }
 
             // 2 — Pinardin's service into the enabled-ledger, everybody else preserved.
+            //     A CLEAN SETTINGS WRITE IS SUBMISSION, NOT EVIDENCE: the entry enters `changed`
+            //     only when the immediate re-read proves the OS honoured it. If the re-read itself
+            //     fails, the entry is demoted (removed) and a verification-unknown is recorded —
+            //     Remediation's post-pass then decides the verdict with full knowledge.
             if (!before.a11yServiceOn) {
                 val merged = A11yLedger.mergeFlat(
                     enabledServicesFlat(context),
@@ -217,20 +238,49 @@ object Enforcer {
                 if (putString("a11y service", Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, merged,
                         context, changed, blocked, tier)
                 ) {
-                    // a re-read decides reality, not our hope
-                    if (!isPinardinEnabled(context)) blocked += "service write not honoured by the OS"
+                    var readBack: Boolean? = try {
+                        isPinardinEnabled(context)
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "service readback failed", t)
+                        null
+                    }
+                    when (readBack) {
+                        true -> changed += "a11y service verified on (re-read)"
+                        false -> {
+                            blocked += "service write not honoured by the OS"
+                            changed.removeAll { it.startsWith("a11y service") }
+                        }
+                        null -> blocked += "service write submitted; readback failed (verification unknown)"
+                    }
                 }
             }
 
             // 3 — notification listener re-grant (Pinardin's mirroring of the child's messages).
+            //     Same contract as (2): submission ≠ evidence; the re-read decides.
             if (!before.notifListenerOn) {
                 val merged = A11yLedger.mergeFlat(
                     enabledListenersFlat(context), emptyList(), Pinardin.NOTIF_LISTENER_FLAT
                 )
-                putString("notification listener", SECURE_KEY_NOTIFICATION_LISTENERS, merged,
-                    context, changed, blocked, tier)
+                if (putString("notification listener", SECURE_KEY_NOTIFICATION_LISTENERS, merged,
+                        context, changed, blocked, tier)
+                ) {
+                    var readBack: Boolean? = try {
+                        isNotificationListenerOn(context)
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "listener readback failed", t)
+                        null
+                    }
+                    when (readBack) {
+                        true -> changed += "notification listener verified on (re-read)"
+                        false -> {
+                            blocked += "listener write not honoured by the OS"
+                            changed.removeAll { it.startsWith("notification listener") }
+                        }
+                        null -> blocked += "listener write submitted; readback failed (verification unknown)"
+                    }
+                }
             }
-        } else {
+            } else {
             val missing = mutableListOf<String>()
             if (!before.a11yServiceOn) missing += "a11y service"
             if (!before.a11yMasterOn) missing += "a11y master switch"
