@@ -554,7 +554,8 @@ object Enforcer {
             if (before.listenerTriState == false) missing += "notification listener"
             else if (before.listenerTriState == null) unverified += "notification listener"
             if (missing.isNotEmpty()) {
-                blocked += "tier 3 cannot write — owner tap needed for observed-off: ${missing.joinToString(", ")}"
+                // r41: purely historical — final check may have recovered; no necessity claim.
+                blocked += "tier 3 cannot write — observed off before final check: ${missing.joinToString(", ")}"
             }
             if (unverified.isNotEmpty()) {
                 blocked += "tier 3 observed these as unverified (reads unavailable): ${unverified.joinToString(", ")}"

@@ -218,19 +218,19 @@ object Reporter {
                 else -> "a required protection"
             }
             return Decision(Action.ALERT_STILL_DOWN, "Pinardin protection off",
-                "$which is off — check the dashboard", Kind.PROTECTION_OFF, "$which off (observed)")
+                "$which is off — check the dashboard", Kind.PROTECTION_OFF, "")
         }
         // r16: listener-only failure gets its OWN diagnosis — the whole app is NOT disabled.
         if (secondaryDown) {
             return Decision(Action.LISTENER_DOWN, "Pinardin listener needs attention",
                 "the notification listener is off — check the dashboard",
-                Kind.LISTENER_OFF, "notification listener off (observed)")
+                Kind.LISTENER_OFF, "")
         }
         // r17: known-inactive admin (everything else healthy) is its OWN observed state too.
         if (adminObservedOff) {
             return Decision(Action.ADMIN_OFF, "Pinardin device-admin inactive",
                 "the device-admin component is off — check the dashboard",
-                Kind.ADMIN_OFF, "device-admin inactive (observed)")
+                Kind.ADMIN_OFF, "")
         }
         // r25: OBSERVED child suspension — its own no-submission diagnosis; healthy settings
         // snapshot is NOT proof the suspension cleared. r26: UNCONFIRMED (follow-up probe
@@ -240,7 +240,7 @@ object Reporter {
             // a neutral unconfirmed alert. Bodies never mention "previous suspension".
             return if (currentNo) Decision(Action.PACKAGE_SUSPENDED, "Pinardin child app suspended",
                 "the child app is suspended — check the dashboard",
-                Kind.SUSPENDED_CURRENT, "child app suspended (observed)")
+                Kind.SUSPENDED_CURRENT, "")
             else Decision(Action.ALERT_ONLY, "Pinardin status unknown (suspension state unconfirmed)",
                 "suspension state could not be re-verified — check the dashboard",
                 Kind.SUSPENSION_UNCONFIRMED, "") // r40: headline already says it — no repeat

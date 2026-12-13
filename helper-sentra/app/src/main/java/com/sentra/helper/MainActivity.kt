@@ -47,12 +47,17 @@ class MainActivity : Activity() {
         addBanner(tier)
 
         val health = Enforcer.healthObserveOnly(this)
-        addStatus("Pinardin accessibility service ON", health.a11yServiceOn, critical = true)
-        addStatus("Accessibility master switch ON", health.a11yMasterOn, critical = true)
-        addStatus("Notification listener granted", health.notifListenerOn)
-        addStatus("Pinardin device-admin active", health.adminActive)
-        addStatus("Service component enabled", health.serviceComponentReachable)
-        addStatus("Battery optimisation ignored", health.batteryIgnored)
+        addStatusTri("Pinardin accessibility service ON", health.serviceTriState, critical = true)
+        addStatusTri("Accessibility master switch ON", health.masterTriState, critical = true)
+        addStatusTri("Notification listener granted", health.listenerTriState)
+        addStatusTri("Pinardin device-admin active", health.adminTriState)
+        addStatusTri("Service component enabled",
+            when (health.componentTriState) {
+                Enforcer.Tri.YES -> true
+                Enforcer.Tri.NO -> false
+                else -> null
+            })
+        addStatusTri("Battery optimisation ignored", health.batteryIgnored)
         if (health.observationUnknown) {
             // Unknown evidence gets its OWN visual state — never a green checkmark.
             addNote("⚠ Unverified reads: ${health.unknownObservationFields.joinToString(", ")}")
@@ -208,15 +213,25 @@ class MainActivity : Activity() {
         root.addView(tv)
     }
 
-    private fun addStatus(text: String, ok: Boolean, critical: Boolean = false) {
+    /** Boolean convenience wrapper over the tri-state renderer. */
+    private fun addStatus(text: String, ok: Boolean, critical: Boolean = false) =
+        addStatusTri(text, ok, critical)
+
+    /** r41: tri-state status row — null (unreadable) renders '?' UNKNOWN, never a ✗. */
+    private fun addStatusTri(text: String, tri: Boolean?, critical: Boolean = false) {
         val tv = TextView(this)
-        tv.text = if (ok) "✓  $text" else "✗  $text"
+        tv.text = when (tri) {
+            true -> "✓  $text"
+            false -> "✗  $text"
+            null -> "?  $text (read unavailable)"
+        }
         tv.textSize = 15f
         tv.setTextColor(
             when {
-                ok -> 0xFF4ADE80.toInt()
-                critical -> 0xFFFCA5A5.toInt()
-                else -> 0xFFFDE68A.toInt()
+                tri == true -> 0xFF4ADE80.toInt()
+                tri == false && critical -> 0xFFFCA5A5.toInt()
+                tri == false -> 0xFFFDE68A.toInt()
+                else -> 0xFF94A3B8.toInt() // neutral slate for unknown
             }
         )
         tv.setPadding(0, pad / 4, 0, pad / 4)
