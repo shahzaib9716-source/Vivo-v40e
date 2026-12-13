@@ -149,7 +149,9 @@ object Remediation {
         // Owner mandate: after VERIFIED fixes only, submit a relaunch of the child app so it
         // re-registers its admin and reconnects its socket. Recorded as REQUESTED — whether it
         // actually did is unknown to us, and the log says so.
-        if (outcome.changed.isNotEmpty()) {
+        // r23: gate on reconciled.hasVerified (per-item final evidence), NOT changed.isNotEmpty()
+        // — an unresolved/contradicted-only pass must not independently LAUNCH another app.
+        if (reconciled.hasVerified) {
             val kicked = try {
                 Reviver.launchChildRequest(app)
             } catch (t: Throwable) {
@@ -248,7 +250,12 @@ object Remediation {
                     "PARTIAL: ${outcome.verifiedCount} verified${qualifier(report.title)}"
                 else "FIXED+VERIFIED ${outcome.verifiedCount} item(s)"
             Reporter.Action.ALERT_ONLY ->
-                if (report.title.contains("status unknown")) "STATUS UNKNOWN (cause not determined)"
+                if (report.title.contains("status unknown"))
+                    // r23: preserve the submission record in unknown-status summaries WITHOUT
+                    // implying success — the audit trail keeps the attempt visible.
+                    "STATUS UNKNOWN (cause not determined)" +
+                        (if (outcome.changed.isNotEmpty())
+                            " · ${outcome.changed.size} submission(s) pending evidence" else "")
                 // r20: preserve known-down qualifications on uncertain submissions too.
                 else "SUBMITTED, verification inconclusive${qualifier(report.title)}"
             Reporter.Action.ALERT_STILL_DOWN -> "PROTECTION OFF — see dashboard"
