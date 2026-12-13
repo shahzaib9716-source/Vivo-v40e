@@ -29,9 +29,11 @@ object Remediation {
     private var lastRunAt = 0L
 
     /**
-     * @param source who called us — becomes the log's third column, e.g.
-     *   "observer:enabled_accessibility_services", "unlock", "boot", "job:41", "manual".
-     * @return the outcome, or null when the pass was debounced away.
+     * One repair pass.
+     * @param source who called us — becomes the log's third column.
+     * @return the finalized outcome, or null ONLY when the pass was DEBOUNCED away
+     *   (skipped, not failed). Exceptions and unusable probes are returned AS OUTCOMES with
+     *   an honest verdict, so callers never confuse "skipped" with "broken" or "done".
      */
     fun run(context: Context, source: String, force: Boolean = false): EnforceOutcome? {
         synchronized(lock) {
@@ -45,23 +47,44 @@ object Remediation {
 
         val app = context.applicationContext
         EventLog.noteRunStart(app, System.currentTimeMillis())
+
+        // Pre-pass probe unusable → an honest STATUS_UNKNOWN outcome, not a silent null.
         val before = try {
             Enforcer.health(app)
         } catch (t: Throwable) {
-            Log.w(TAG, "health probe failed", t)
-            return null
+            Log.w(TAG, "pre-pass health probe failed ($source)", t)
+            val unknown = EnforceOutcome(
+                tier = Enforcer.tier(app),
+                changed = emptyList(),
+                blocked = listOf("pre-pass health probe failed (${t.javaClass.simpleName})"),
+                healthyAtStart = false,
+                verified = false,
+                postCheckUnknown = true
+            )
+            EventLog.push(app, RingLog.line(nowMs(), source, unknown.verdict, unknown.blocked.first()))
+            return unknown
         }
 
         if (!before.criticalHealthy) {
             Log.w(TAG, "repair needed ($source): $before")
         }
 
+        // Enforce pass blew up → record the exception as its own honest verdict.
         val outcome = try {
             Enforcer.enforce(app, before)
         } catch (t: Throwable) {
             // A watchdog that dies on a surprise is worse than one that skips a beat.
-            EventLog.push(app, RingLog.line(nowMs(), source, "PASS", t.javaClass.simpleName))
-            return null
+            EventLog.push(app, RingLog.line(nowMs(), source, "PASS_EXCEPTION", t.javaClass.simpleName))
+            val crashed = EnforceOutcome(
+                tier = Enforcer.tier(app),
+                changed = emptyList(),
+                blocked = listOf("repair pass crashed (${t.javaClass.simpleName})"),
+                healthyAtStart = before.criticalHealthy,
+                verified = false,
+                postCheckUnknown = true
+            )
+            EventLog.push(app, RingLog.line(nowMs(), source, crashed.verdict, crashed.blocked.first()))
+            return crashed
         }
 
         val harden = if (outcome.tier.isDeviceOwner) {
@@ -128,26 +151,32 @@ object Remediation {
             }
         }
 
-        val summary = summarize(source, outcome, harden, adminNote, after)
-        val loud = outcome.changed.isNotEmpty() || adminNote != null
+        // ONE finalized verdict first; EVERY surface below (summary/log, notification,
+        // counter, returned object) consumes it. No pre/post verification divergence.
+        val finalized = outcome.copy(
+            verified = verifiedRepair,
+            postCheckUnknown = after == null
+        )
+
+        val summary = summarize(source, finalized, harden, adminNote, after)
+        val loud = finalized.changed.isNotEmpty() || adminNote != null
         if (loud || shouldLogQuiet(app, nowMs())) {
             EventLog.push(app, summary)
         }
 
         when {
-            // Counted/delivered as a repair ONLY when changed is non-empty AND the post-pass
-            // health read PROVES the critical path is up (after==null ⇒ never here).
-            verifiedRepair -> {
+            // Counted/delivered as a repair ONLY when the verdict says verified.
+            finalized.verdict == "RESTORED_VERIFIED" -> {
                 EventLog.bumpFixCount(app)
                 Notifier.cancelAlert(app)
                 Notifier.alert(
                     app,
                     "Pinardin restored (verified)",
-                    "${outcome.changed.size} verified repair(s) — ${outcome.tier.label} · $source",
+                    "${finalized.changed.size} verified repair(s) — ${finalized.tier.label} · $source",
                     openSettings = false
                 )
             }
-            outcome.changed.isNotEmpty() -> {
+            finalized.verdict == "SUBMITTED_UNVERIFIED" -> {
                 // Writes went in but the post-check disagrees or could not read back: no victory
                 // lap, no counter bump — an honest "uncertain".
                 Notifier.alert(
@@ -157,16 +186,7 @@ object Remediation {
                     openSettings = false
                 )
             }
-            after != null && !after.criticalHealthy -> {
-                Notifier.alert(
-                    app,
-                    "Pinardin still disabled",
-                    if (outcome.tier.canWriteSecure) "remediation ran but the OS refused — $source"
-                    else "tap to open the accessibility page · ${outcome.tier.label} · $source",
-                    openSettings = true
-                )
-            }
-            after == null && outcome.changed.isEmpty() -> {
+            finalized.verdict == "STATUS_UNKNOWN" -> {
                 // Both probes failed: report honestly instead of wearing the old snapshot.
                 Notifier.alert(
                     app,
@@ -175,18 +195,22 @@ object Remediation {
                     openSettings = false
                 )
             }
+            after != null && !after.criticalHealthy -> {
+                Notifier.alert(
+                    app,
+                    "Pinardin still disabled",
+                    if (finalized.tier.canWriteSecure) "remediation ran but the OS refused — $source"
+                    else "tap to open the accessibility page · ${finalized.tier.label} · $source",
+                    openSettings = true
+                )
+            }
             after?.let { it.notifListenerOn || it.adminActive } == true -> {
                 Notifier.cancelAlert(app)
             }
         }
 
         Log.i(TAG, summary)
-        // Attach the SINGLE verdict (computed from post-pass evidence) so the manual toast,
-        // boot log and any future surface consume the exact same truth as the notification.
-        return outcome.copy(
-            verified = verifiedRepair,
-            postCheckUnknown = after == null
-        )
+        return finalized
     }
 
     private fun summarize(

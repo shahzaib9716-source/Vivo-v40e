@@ -78,11 +78,13 @@ class MainActivity : Activity() {
         addButton("Repair Pinardin NOW") {
             val outcome = Remediation.run(this, "manual", force = true)
             val msg = when {
-                outcome == null -> "debounced — try again in a second"
+                // null now means ONLY "debounced" (skipped). Failed/crashed passes return a
+                // real outcome with an honest verdict — never dressed up as a skip.
+                outcome == null -> "Skipped (another repair ran just now) — try again in a second"
                 // SINGLE verdict source: same evidence rule as notification/counter/boot log.
                 outcome.verdict == "RESTORED_VERIFIED" -> "Restored ${outcome.changed.size} item(s) (verified)"
                 outcome.verdict == "SUBMITTED_UNVERIFIED" -> "Submitted ${outcome.changed.size}; verifying…"
-                outcome.verdict == "STATUS_UNKNOWN" -> "Couldn't verify — check again shortly"
+                outcome.verdict == "STATUS_UNKNOWN" -> "Couldn't verify — probes failed, try again shortly"
                 outcome.blocked.isEmpty() -> "Already healthy"
                 else -> "Blocked: ${outcome.blocked.first()}"
             }

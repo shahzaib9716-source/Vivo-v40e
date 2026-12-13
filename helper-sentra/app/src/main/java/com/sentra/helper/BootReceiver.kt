@@ -48,11 +48,13 @@ class BootReceiver : BroadcastReceiver() {
                 System.currentTimeMillis(),
                 "boot:$label",
                 // SINGLE verdict source: same evidence rule as every other surface.
+                // null ⇒ debounced/skipped. Crashed/unknown passes carry their own verdicts.
                 when (outcome?.verdict) {
+                    null -> "boot check skipped (debounced)"
                     "RESTORED_VERIFIED" -> "FIXED+VERIFIED on boot"
                     "SUBMITTED_UNVERIFIED" -> "submitted on boot (unverified)"
                     "STATUS_UNKNOWN" -> "boot check inconclusive (probe failed)"
-                    else -> "boot check done"
+                    else -> "boot check done (no change needed)"
                 },
                 Enforcer.tier(app).label
             )
