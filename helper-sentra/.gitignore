@@ -1,4 +1,27 @@
-build/
+# Gradle / Android build output (scoped to actual output locations)
+app/build/
+/build/
 .gradle/
 local.properties
 .cxx/
+.externalNativeBuild/
+*.iml
+.idea/
+
+# Generated APKs
+*.apk
+*.aab
+*.ap_
+*.apk.idsig
+
+# Signing material (debug.keystore is committed on purpose - see README)
+*.jks
+*.keystore
+!app/debug.keystore
+keystore.properties
+
+# Env/secrets
+.env
+.env.*
+!.env.example
+.secret.local

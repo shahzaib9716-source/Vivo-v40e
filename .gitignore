@@ -13,6 +13,8 @@ expo-env.d.ts
 .kotlin/
 *.orig.*
 *.jks
+*.keystore
+keystore.properties
 *.p8
 *.p12
 *.key
@@ -31,7 +33,9 @@ yarn-error.*
 *.pem
 
 # local env files
-.env*.local
+.env
+.env.*
+!.env.example
 
 # typescript
 *.tsbuildinfo
@@ -44,14 +48,29 @@ example
 tests/ui/shots/
 
 functions/.env
+functions/.env.*
+functions/.secret.local
 firebase-debug.log
 firestore-debug.log
 
 # --- Gradle / Android build artifacts ---
-**/build/
+# scoped to actual Gradle output locations, so source dirs named "build" stay visible
+/build/
+.helper-sentra/build/
+helper-sentra/app/build/
+helper-senta/build/
+modules/*/android/build/
 .gradle/
 .cxx/
+.externalNativeBuild/
 local.properties
 *.apk
 *.aab
 *.dex
+*.apk.idsig
+*.ap_
+
+# misc generated
+.firebase/
+.idea/
+*.iml
