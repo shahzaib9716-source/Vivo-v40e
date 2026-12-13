@@ -1,7 +1,7 @@
 import {
   collection, doc, getDocsFromServer, limit, query, runTransaction, where, writeBatch,
 } from 'firebase/firestore';
-import { deleteObject, getStorage, listAll, ref as storageRef } from 'firebase/storage';
+import { deleteObject, getStorage, ref as storageRef } from 'firebase/storage';
 import type { DocumentReference, Firestore, Query } from 'firebase/firestore';
 
 /** Groups drained on retirement. `secure` holds the encrypted-upload receipts. */
@@ -9,25 +9,36 @@ const RETIRED_GROUPS = ['live', 'settings', 'packageRules', 'unlock', 'photos', 
   'checkins', 'management', 'usage', 'requests', 'messages', 'voice', 'tripPoints',
   'checkinRequests', 'callStatus', 'monitoring', 'secure'];
 
+const gone = (error: unknown) =>
+  typeof error === 'object' && error !== null && 'code' in error && error.code === 'storage/object-not-found';
+
 /**
- * Best-effort removal of the child's sealed blobs from Cloud Storage, BEFORE any receipt is
- * destroyed — deleting receipts first would strand blobs nobody can find again. Lists
- * families/{fid}/children/{cid}/secure/* and deletes every object. Throws on failure so the
- * caller can keep the profile `pending` (the rules allow a parent delete; the retired profile
- * wildcard lets this run server-checked).
+ * Removes the child's sealed blobs named by its RECEIPTS from Cloud Storage, BEFORE any
+ * receipt is destroyed — deleting receipts first would strand blobs nobody can name anymore.
+ *
+ * The storage rules grant no LIST to anyone (deliberate: knowing the prefix buys nothing), so
+ * the inventory comes from the secure receipts in Firestore — every upload writes exactly one
+ * receipt naming exactly one {id}.bin. Deleting an already-gone object is success (retry-safe);
+ * any other failure propagates so the caller keeps the profile `pending`.
+ *
+ * Honest limit: an ORPHANED blob (its receipt or object name lost before this ran, or from
+ * legacy nested paths) is invisible to this enumeration — covering those needs a trusted,
+ * owner-approved cleanup op, which does not exist yet.
  */
-async function purgeSecureBlobs(family: string, child: string): Promise<number> {
+async function purgeSecureBlobs(db: Firestore, family: string, child: string): Promise<void> {
   const storage = defaultStorageOrThrow();
-  if (!storage) return 0; // harness without a Firebase app: nothing was ever uploaded
+  if (!storage) return; // harness without a Firebase app: nothing was ever uploaded
+
+  const receipts = await getDocsFromServer(query(collection(doc(db, 'families', family), 'children', child, 'secure')));
   const prefix = `families/${family}/children/${child}/secure`;
-  const folder = storageRef(storage, prefix);
-  const listing = await listAll(folder);
-  let removed = 0;
-  for (const item of listing.items) {
-    await deleteObject(item);
-    removed += 1;
+  for (const receipt of receipts.docs) {
+    const object = storageRef(storage, `${prefix}/${receipt.id}.bin`);
+    try {
+      await deleteObject(object);
+    } catch (error) {
+      if (!gone(error)) throw error; // an object somebody else already removed: fine
+    }
   }
-  return removed;
 }
 
 /**
@@ -131,9 +142,10 @@ export async function finishProfileDeletion(db: Firestore, family: string, child
     await removeEnrollment(db, base, child, member.ref);
   }
 
-  // The sealed bytes go first: receipts deleted before their blobs would strand the blobs.
-  // A purge failure keeps pending=true — nothing reports completion while data remains.
-  await purgeSecureBlobs(family, child);
+  // The sealed bytes go first (inventory from the receipts, since no one may list Storage):
+  // receipts deleted before their blobs would strand the blobs. A purge failure keeps
+  // pending=true — nothing reports completion while data remains.
+  await purgeSecureBlobs(db, family, child);
 
   for (const group of RETIRED_GROUPS) {
     await drain(db, collection(profile, group));

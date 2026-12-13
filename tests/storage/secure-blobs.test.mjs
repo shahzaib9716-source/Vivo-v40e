@@ -134,20 +134,32 @@ test('a foreign family path is refused even for a legit member', async () => {
   await assertFails(put(kiddev, OTHER_FAMILY, 64));
 });
 
-test('a sibling, a retired profile and a stranger are all refused on kid1 blobs', async () => {
+test('a sibling, a retired profile and a stranger are all refused', async () => {
   const p = freshPath();
+  const retiredOwn = 'families/fam1/children/kid3/secure/retired-device-1.bin'; // gone's OWN child
   await assertSucceeds(put(kiddev, p, 64));
 
   await assertFails(meta(sib, p), 'a sibling is not the assigned child');
-  await assertFails(put(sib, p, 64));
+  await assertFails(put(sib, freshPath(), 64), 'denied create on a FRESH name: authz, not overwrite masking');
   await assertFails(del(sib, p));
 
-  await assertFails(meta(gone, p), 'retired profile: no storage access either');
-  await assertFails(put(gone, p, 64));
+  await assertFails(meta(gone, retiredOwn), 'retired profile: no access even to its own child path');
+  await assertFails(put(gone, retiredOwn, 64));
+  await assertFails(meta(gone, p), 'retired profile: no access to siblings either');
 
   await assertFails(meta(mallory, p), 'another family: no');
-  await assertFails(put(mallory, p, 64));
+  await assertFails(put(mallory, freshPath(), 64));
   await assertFails(del(mallory, p));
+});
+
+test('a parent cannot create a blob for a retired child, but may still delete', async () => {
+  const retiredOwn = 'families/fam1/children/kid3/secure/bootstrap-1.bin';
+  await assertFails(put(mom, retiredOwn, 64), 'retired profile: even the parent cannot create here');
+  await assertFails(put(mom, `families/fam1/children/nosuch/secure/x-${uidCounter++}.bin`, 64), 'missing profile: no');
+  // cleanup rights survive retirement:
+  const kept = freshPath();
+  await assertSucceeds(put(kiddev, kept, 32));
+  await assertSucceeds(del(mom, kept));
 });
 
 test('nobody anonymous touches the bucket, read or write', async () => {

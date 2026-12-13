@@ -67,9 +67,11 @@ service firebase.storage {
         && (resource == null || resource.size <= 5 * 1024 * 1024);
 
       // CREATE: a brand-new object only (resource == null bars overwrites and metadata edits).
-      // The uploader is the enrolled child device. A parent may also place an envelope here
-      // (bootstrap/restoral); both must speak the envelope shape.
-      allow create: if (isAssignedChild(fid, cid) || isParent(fid))
+      // Either actor must stand on an ACTIVE (existing, not retired) child profile: a blob
+      // under a missing or already-cleaned child would be an object nobody's rules can reach
+      // afterwards. The uploader is normally the enrolled child device; a parent may also
+      // place an envelope here (bootstrap/restoral) while the profile is still live.
+      allow create: if (isAssignedChild(fid, cid) || (isParent(fid) && childActive(fid, cid)))
         && resource == null
         && envelopeName(file)
         && envelopeBody();
