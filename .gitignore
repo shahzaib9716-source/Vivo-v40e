@@ -71,3 +71,6 @@ local.properties
 .firebase/
 .idea/
 *.iml
+
+# stale untracked-module duplicate; real module is helper-senta->helper-sentra
+helper-senta/
