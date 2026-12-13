@@ -17,9 +17,10 @@ class KeeperVerdictTest {
         changed: List<String> = emptyList(),
         blocked: List<String> = emptyList(),
         verified: Boolean = false,
-        postCheckUnknown: Boolean = false
+        postCheckUnknown: Boolean = false,
+        verifiedItems: List<String> = if (verified) changed else emptyList()
     ) = EnforceOutcome(Tier.DEVICE_OWNER, changed, blocked, healthyAtStart = false,
-        verified = verified, postCheckUnknown = postCheckUnknown)
+        verified = verified, postCheckUnknown = postCheckUnknown, verifiedItems = verifiedItems)
 
     // ---- The counter/notification eligibility rule -------------------------------------------
 

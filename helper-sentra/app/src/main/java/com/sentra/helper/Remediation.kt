@@ -170,15 +170,18 @@ object Remediation {
         }
 
         // ONE finalized verdict first; EVERY surface below (summary/log, notification,
-        // counter, returned object) consumes it. postCheckUnknown covers BOTH: the aggregate
-        // health call failing AND per-field unknowns; reconciled.contradicted keeps the pass
-        // honest (a contradicted item is evidence of failure, never of restoration).
+        // counter, returned object) consumes it. The per-item partitions travel INSIDE the
+        // outcome so downstream consumers (toast/boot/summary) cannot reflate contradicted
+        // items into a success claim.
         val finalized = outcome.copy(
             verified = verifiedRepair,
-            postCheckUnknown = after == null || after.observationUnknown
+            postCheckUnknown = after == null || after.observationUnknown,
+            verifiedItems = reconciled.verified,
+            contradictedItems = reconciled.contradicted,
+            unclassifiedItems = reconciled.unverified
         )
 
-        val summary = summarize(source, finalized, harden, adminNote, after, reconciled)
+        val summary = summarize(source, finalized, harden, adminNote, after)
         val loud = finalized.changed.isNotEmpty() || adminNote != null
         if (loud || shouldLogQuiet(app, nowMs())) {
             EventLog.push(app, summary)
@@ -186,15 +189,25 @@ object Remediation {
 
         when {
             // Counted/delivered as a repair ONLY when ≥1 item is per-item verified.
-            finalized.verdict == "RESTORED_VERIFIED" && reconciled.hasVerified -> {
+            finalized.verdict == "RESTORED_VERIFIED" -> {
                 EventLog.bumpFixCount(app)
-                if (reconciled.contradicted.isEmpty()) Notifier.cancelAlert(app)
+                if (finalized.contradictedItems.isEmpty()) Notifier.cancelAlert(app)
                 Notifier.alert(
                     app,
                     notificationTitleFor(finalized, after),
-                    "${reconciled.verified.size} verified repair(s)" +
-                        (if (reconciled.contradicted.isNotEmpty())
-                            " · ${reconciled.contradicted.size} contradicted" else "") +
+                    "${finalized.verifiedCount} verified repair(s) — ${finalized.tier.label} · $source",
+                    openSettings = false
+                )
+            }
+            finalized.verdict == "PARTIALLY_VERIFIED" -> {
+                // Some items verified, others contradicted/unclassified: truthful mixed result.
+                // The counter measures passes, so a partial still records; the TEXT is honest.
+                EventLog.bumpFixCount(app)
+                Notifier.alert(
+                    app,
+                    notificationTitleFor(finalized, after),
+                    "${finalized.verifiedCount} verified · " +
+                        "${finalized.contradictedItems.size + finalized.unclassifiedItems.size} unresolved" +
                         " — ${finalized.tier.label} · $source",
                     openSettings = false
                 )
@@ -222,8 +235,8 @@ object Remediation {
                 Notifier.alert(
                     app,
                     notificationTitleFor(finalized, after),
-                    if (finalized.tier.canWriteSecure) "remediation ran but the OS refused — $source"
-                    else "tap to open the accessibility page · ${finalized.tier.label} · $source",
+                    // No refusal claim without refusal evidence — describe the OBSERVED state.
+                    "child still not fully enabled after the pass — check the dashboard · $source",
                     openSettings = true
                 )
             }
@@ -239,6 +252,7 @@ object Remediation {
     /** Exposed for tests: the notification TITLE the production selector would emit. */
     fun notificationTitleFor(finalized: EnforceOutcome, after: Health?): String = when {
         finalized.verdict == "RESTORED_VERIFIED" -> "Pinardin restored (verified)"
+        finalized.verdict == "PARTIALLY_VERIFIED" -> "Pinardin partly restored"
         finalized.verdict == "SUBMITTED_UNVERIFIED" -> "Pinardin repair uncertain"
         finalized.verdict == "STATUS_UNKNOWN" -> "Pinardin status unknown"
         after != null && !after.criticalHealthy -> "Pinardin still disabled"
@@ -250,18 +264,18 @@ object Remediation {
         outcome: EnforceOutcome,
         harden: List<String>,
         adminNote: String?,
-        after: Health?,
-        reconciled: ItemVerifier.Reconciled
+        after: Health?
     ): String {
-        // Consumes the SAME verdict computed for the outcome copy — no independent truth here.
-        val what = when {
-            outcome.verdict == "RESTORED_VERIFIED" && reconciled.hasVerified ->
-                "FIXED+VERIFIED ${reconciled.verified.size} item(s)" +
-                    (if (reconciled.contradicted.isNotEmpty())
-                        " · ${reconciled.contradicted.size} contradicted" else "")
-            outcome.verdict == "SUBMITTED_UNVERIFIED" -> "SUBMITTED, verification inconclusive"
-            outcome.verdict == "STATUS_UNKNOWN" -> "STATUS UNKNOWN (probe failed)"
-            else -> if (after?.criticalHealthy == true) "OK" else "STILL BROKEN"
+        // Consumes the SAME finalized partitions carried in the outcome — no independent truth.
+        val what = when (outcome.verdict) {
+            "RESTORED_VERIFIED" -> "FIXED+VERIFIED ${outcome.verifiedCount} item(s)"
+            "PARTIALLY_VERIFIED" -> "PARTIAL: ${outcome.verifiedCount} verified · " +
+                "${outcome.contradictedItems.size + outcome.unclassifiedItems.size} unresolved"
+            "SUBMITTED_UNVERIFIED" -> "SUBMITTED, verification inconclusive"
+            "STATUS_UNKNOWN" -> "STATUS UNKNOWN (probe failed)"
+            else -> if (after?.affirmativelyHealthy == true) "OK (verified healthy)"
+                    else if (after != null) "STILL BROKEN"
+                    else "STATE UNKNOWN"
         }
         val extra = buildList {
             addAll(harden)

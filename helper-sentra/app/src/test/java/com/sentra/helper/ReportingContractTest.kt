@@ -18,9 +18,10 @@ class ReportingContractTest {
         changed: List<String> = emptyList(),
         blocked: List<String> = emptyList(),
         verified: Boolean = false,
-        postCheckUnknown: Boolean = false
+        postCheckUnknown: Boolean = false,
+        verifiedItems: List<String> = if (verified) changed.filter { it.contains("verified") } else emptyList()
     ) = EnforceOutcome(Tier.DEVICE_OWNER, changed, blocked, healthyAtStart = false,
-        verified = verified, postCheckUnknown = postCheckUnknown)
+        verified = verified, postCheckUnknown = postCheckUnknown, verifiedItems = verifiedItems)
 
     // ---- production notification-title selector -----------------------------------------------
 
@@ -75,7 +76,7 @@ class ReportingContractTest {
         val bump = { o: EnforceOutcome -> o.verdict == "RESTORED_VERIFIED" }
         // Production counter contract test: the actual eligibility predicate is
         // verdict == RESTORED_VERIFIED, evaluated through the production getter (not a copy).
-        assertTrue(bump(outcome(changed = listOf("x"), verified = true)))
+        assertTrue(bump(outcome(changed = listOf("x verified"), verified = true)))
         assertFalse(bump(outcome(changed = listOf("x"))))                   // submitted only
         assertFalse(bump(outcome(postCheckUnknown = true)))                 // unknown
         assertFalse(bump(outcome()))                                        // nothing

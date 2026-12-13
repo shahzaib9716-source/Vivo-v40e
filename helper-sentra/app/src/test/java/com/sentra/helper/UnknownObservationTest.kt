@@ -35,7 +35,9 @@ class UnknownObservationTest {
         blocked = emptyList(),
         healthyAtStart = false,
         verified = h.criticalHealthy && !h.observationUnknown,  // the PRODUCTION gate formula
-        postCheckUnknown = h.observationUnknown
+        postCheckUnknown = h.observationUnknown,
+        verifiedItems = if (h.criticalHealthy && !h.observationUnknown)
+            listOf("a11y service (verified on re-read)") else emptyList()
     )
 
     @Test

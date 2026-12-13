@@ -24,20 +24,33 @@ data class EnforceOutcome(
     /** TRUE only when changed is non-empty AND the post-pass health read verified it. */
     val verified: Boolean = false,
     /** TRUE when the post-pass health probe itself failed (verification impossible). */
-    val postCheckUnknown: Boolean = false
+    val postCheckUnknown: Boolean = false,
+    /** r11: per-item final-evidence partitions carried THROUGH the outcome. */
+    val verifiedItems: List<String> = emptyList(),
+    val contradictedItems: List<String> = emptyList(),
+    val unclassifiedItems: List<String> = emptyList()
 ) {
     /** Submitted writes that the post-pass evidence could NOT back. */
     val unverifiedChanges: List<String>
-        get() = if (verified) emptyList() else changed
+        get() = if (verified) contradictedItems + unclassifiedItems else changed
 
-    /** The ONE verdict every surface (toast, boot log, notification, counter) must consume. */
+    /**
+     * The ONE verdict every surface (toast, boot log, notification, counter) must consume.
+     * PARTIAL distinguishes "some items verified, others contradicted/unresolved" from a
+     * clean sweep — a contradicted item must never ride a RESTORED_VERIFIED banner.
+     */
     val verdict: String
         get() = when {
-            verified && changed.isNotEmpty() -> "RESTORED_VERIFIED"
+            verifiedItems.isNotEmpty() && contradictedItems.isEmpty() &&
+                unclassifiedItems.isEmpty() -> "RESTORED_VERIFIED"
+            verifiedItems.isNotEmpty() -> "PARTIALLY_VERIFIED"
             changed.isNotEmpty() -> "SUBMITTED_UNVERIFIED"
             postCheckUnknown -> "STATUS_UNKNOWN"
             else -> "NOTHING_TO_VERIFY"
         }
+
+    /** Distinct verified-item count for every display surface. */
+    val verifiedCount: Int get() = verifiedItems.size
 }
 
 /** Snapshot of every Pinardin piece the helper is responsible for. */

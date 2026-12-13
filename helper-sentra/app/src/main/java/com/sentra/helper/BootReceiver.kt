@@ -51,7 +51,10 @@ class BootReceiver : BroadcastReceiver() {
                 // null ⇒ debounced/skipped. Crashed/unknown passes carry their own verdicts.
                 when {
                     outcome == null -> "boot check skipped (debounced)"
-                    outcome.verdict == "RESTORED_VERIFIED" -> "FIXED+VERIFIED on boot"
+                    outcome.verdict == "RESTORED_VERIFIED" -> "FIXED+VERIFIED on boot (${outcome.verifiedCount} item(s))"
+                    outcome.verdict == "PARTIALLY_VERIFIED" ->
+                        "PARTIAL on boot: ${outcome.verifiedCount} verified · " +
+                            "${outcome.contradictedItems.size + outcome.unclassifiedItems.size} unresolved"
                     outcome.verdict == "SUBMITTED_UNVERIFIED" -> "submitted on boot (unverified)"
                     outcome.verdict == "STATUS_UNKNOWN" -> "boot check inconclusive (probe failed)"
                     // No change recorded BUT the post-pass says the child is still unhealthy —

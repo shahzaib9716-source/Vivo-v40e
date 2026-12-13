@@ -83,11 +83,14 @@ class MainActivity : Activity() {
                 // real outcome with an honest verdict — never dressed up as a skip.
                 outcome == null -> "Skipped (another repair ran just now) — try again in a second"
                 // SINGLE verdict source: same evidence rule as notification/counter/boot log.
-                outcome.verdict == "RESTORED_VERIFIED" -> "Restored ${outcome.changed.size} item(s) (verified)"
+                outcome.verdict == "RESTORED_VERIFIED" -> "Restored ${outcome.verifiedCount} item(s) (verified)"
+                outcome.verdict == "PARTIALLY_VERIFIED" ->
+                    "Partly restored: ${outcome.verifiedCount} verified · " +
+                        "${outcome.contradictedItems.size + outcome.unclassifiedItems.size} unresolved"
                 outcome.verdict == "SUBMITTED_UNVERIFIED" -> "Submitted ${outcome.changed.size}; verification inconclusive"
                 outcome.verdict == "STATUS_UNKNOWN" -> "Couldn't verify — probes failed, try again shortly"
                 outcome.blocked.isEmpty() -> "No changes recorded" // not a health claim
-                else -> "Blocked: ${outcome.blocked.first()}"
+                else -> "Needs attention: ${outcome.blocked.first()}"
             }
             Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
             render()
