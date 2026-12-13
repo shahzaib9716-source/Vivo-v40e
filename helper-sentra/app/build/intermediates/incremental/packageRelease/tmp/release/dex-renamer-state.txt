@@ -1,4 +1,0 @@
-#Sat Dec 12 23:40:32 UTC 2026
-base.0=/home/hermes/projects/Vivo-v40e/helper-sentra/app/build/intermediates/dex/release/mergeDexRelease/classes.dex
-renamed.0=classes.dex
-path.0=classes.dex

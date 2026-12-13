@@ -1,3 +1,0 @@
-int string haven_a11y_description 0x0
-int xml haven_a11y_service_config 0x0
-int xml haven_admin 0x0

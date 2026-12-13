@@ -1,2 +1,0 @@
-int mipmap ic_launcher 0x0
-int xml device_admin 0x0
