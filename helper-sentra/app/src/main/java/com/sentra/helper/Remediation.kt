@@ -205,11 +205,15 @@ object Remediation {
             }
             Reporter.Action.ALERT_ONLY ->
                 Notifier.alert(app, passReport.title, "${passReport.body} · $source", openSettings = false)
+            // r17: ALERT_ONLY bodies already say "dashboard" and DON'T deep-link to a settings
+            // page — destination text alignment is the point; openSettings=false is neutral.
             Reporter.Action.ALERT_STILL_DOWN ->
-                Notifier.alert(app, passReport.title, "${passReport.body} · $source", openSettings = true)
-            // r16: listener-only diagnosis matches its text — opens notification-listen settings.
+                Notifier.alert(app, passReport.title, "${passReport.body} · $source", openSettings = false)
+            // r17: LISTENER_DOWN/ADMIN_OFF texts say "check the dashboard" → dashboard dest.
             Reporter.Action.LISTENER_DOWN ->
-                Notifier.alert(app, passReport.title, "${passReport.body} · $source", openSettings = true)
+                Notifier.alert(app, passReport.title, "${passReport.body} · $source", openSettings = false)
+            Reporter.Action.ADMIN_OFF ->
+                Notifier.alert(app, passReport.title, "${passReport.body} · $source", openSettings = false)
             Reporter.Action.CANCEL_AND_QUIET -> Notifier.cancelAlert(app)
         }
 
@@ -238,18 +242,20 @@ object Remediation {
                         "PARTIAL: ${outcome.verifiedCount} verified${qualifier(report.title)}"
                     else "FIXED+VERIFIED ${outcome.verifiedCount} item(s)"
                 Reporter.Action.ALERT_ONLY ->
-                    if (report.title.contains("status unknown")) "STATUS UNKNOWN (probe failed)"
+                    if (report.title.contains("status unknown")) "STATUS UNKNOWN (cause not determined)"
                     else "SUBMITTED, verification inconclusive"
-                Reporter.Action.ALERT_STILL_DOWN -> "STILL DOWN — unresolved items remain"
+                Reporter.Action.ALERT_STILL_DOWN -> "PROTECTION OFF — see dashboard"
                 // r16: listener-only down is a SEPARATE log status — not "still disabled".
-                Reporter.Action.LISTENER_DOWN -> "LISTENER OFF — needs re-enabling"
+                Reporter.Action.LISTENER_DOWN -> "LISTENER OFF — see dashboard"
+                // r17: observed-inactive admin is its OWN log status.
+                Reporter.Action.ADMIN_OFF -> "ADMIN INACTIVE — see dashboard"
                 Reporter.Action.CANCEL_AND_QUIET -> "OK (verified healthy)"
             }
             outcome.verdict == "RESTORED_VERIFIED" -> "FIXED+VERIFIED ${outcome.verifiedCount} item(s)"
             outcome.verdict == "PARTIALLY_VERIFIED" -> "PARTIAL: ${outcome.verifiedCount} verified · " +
                 "${outcome.contradictedItems.size + outcome.unclassifiedItems.size} unresolved"
             outcome.verdict == "SUBMITTED_UNVERIFIED" -> "SUBMITTED, verification inconclusive"
-            outcome.verdict == "STATUS_UNKNOWN" -> "STATUS UNKNOWN (probe failed)"
+            outcome.verdict == "STATUS_UNKNOWN" -> "STATUS UNKNOWN (cause not determined)"
             else -> if (after?.affirmativelyHealthy == true) "OK (verified healthy)"
                     else if (after != null) "STILL BROKEN"
                     else "STATE UNKNOWN"

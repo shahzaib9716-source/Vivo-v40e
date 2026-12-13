@@ -89,8 +89,9 @@ class ReporterDecisionTest {
     fun `CASE E - no submissions with unhealthy snapshot still-refreshes the warning`() {
         val o = outcome() // no changes at all
         val d = Reporter.decide(o, criticalDown)
+        // r17: title scoped to the observed protection ("Pinardin protection off"), still loud.
         assertEquals(Reporter.Action.ALERT_STILL_DOWN, d.action)
-        assertEquals("Pinardin still disabled", d.title)
+        assertEquals("Pinardin protection off", d.title)
     }
 
     @Test

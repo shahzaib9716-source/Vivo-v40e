@@ -57,7 +57,8 @@ class BootReceiver : BroadcastReceiver() {
                         Reporter.Action.BUMP_AND_ALERT ->
                             "boot: ${result.second.title} (${result.first.verifiedCount} item(s))"
                         Reporter.Action.ALERT_ONLY -> "boot: ${result.second.title}"
-                        Reporter.Action.ALERT_STILL_DOWN, Reporter.Action.LISTENER_DOWN ->
+                        Reporter.Action.ALERT_STILL_DOWN, Reporter.Action.LISTENER_DOWN,
+                        Reporter.Action.ADMIN_OFF ->
                             "boot: ${result.second.title}"
                         Reporter.Action.CANCEL_AND_QUIET -> "boot check done (healthy)"
                     }

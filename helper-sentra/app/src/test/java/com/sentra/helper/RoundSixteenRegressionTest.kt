@@ -51,6 +51,15 @@ class RoundSixteenRegressionTest {
     }
 
     @Test
+    fun `known-inactive admin with everything else up gets ADMIN_OFF, not unknown`() {
+        val adminOff = health(admin = false)
+        val d = Reporter.decide(noChangeOutcome(), adminOff)
+        assertEquals(Reporter.Action.ADMIN_OFF, d.action)
+        assertEquals("Pinardin device-admin inactive", d.title)
+        assertFalse("observed-inactive admin is NOT unknown evidence", d.title.contains("unknown"))
+    }
+
+    @Test
     fun `inactive admin cannot earn unqualified healthy`() {
         val adminOff = health(admin = false)
         val d = Reporter.decide(noChangeOutcome(), adminOff)

@@ -54,7 +54,7 @@ class ReportingContractTest {
             a11yServiceOn = false, a11yMasterOn = false, notifListenerOn = false,
             adminActive = false, serviceComponentReachable = true, batteryIgnored = false
         )
-        assertEquals("Pinardin still disabled", Remediation.notificationTitleFor(o, after = unhealthy))
+        assertEquals("Pinardin protection off", Remediation.notificationTitleFor(o, after = unhealthy))
     }
 
     @Test

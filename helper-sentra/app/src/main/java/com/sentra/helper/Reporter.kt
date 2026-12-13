@@ -11,7 +11,7 @@ package com.sentra.helper
  */
 object Reporter {
 
-    enum class Action { BUMP_AND_ALERT, ALERT_ONLY, CANCEL_AND_QUIET, ALERT_STILL_DOWN, LISTENER_DOWN }
+    enum class Action { BUMP_AND_ALERT, ALERT_ONLY, CANCEL_AND_QUIET, ALERT_STILL_DOWN, LISTENER_DOWN, ADMIN_OFF }
 
     data class Decision(val action: Action, val title: String, val body: String)
 
@@ -36,10 +36,18 @@ object Reporter {
         // r14: secondary (listener) affirmatively down while the critical path is up is its
         // OWN honest state — not "unknown", not "healthy".
         val secondaryDown = after != null && after.criticalHealthy && !after.notifListenerOn
+        // r17: KNOWN-inactive admin is an OBSERVED state, not unknown evidence. Only truly
+        // unknown evidence (observationUnknown) forces the unknown diagnosis below.
+        val adminObservedOff = after != null && after.criticalHealthy && !after.adminActive
 
-        // 1. verification impossible. Cause-neutral wording: "probes failed" would assert a
-        //     probe ran and failed — crashes/manifest-defaults may never have probed (r16).
-        if (finalized.postCheckUnknown || after == null) {
+        // 1. verification impossible — only genuine unknown evidence reaches here. A READABLE
+        // snapshot with an observed-inactive admin must NOT claim unknown (r17).
+        if (after == null || after.observationUnknown) {
+            return Decision(Action.ALERT_ONLY, "Pinardin status unknown",
+                "status could not be verified — open the dashboard to retry")
+        }
+        // Defensive: postCheckUnknown without snapshot-unknown backing is still unverifiable.
+        if (finalized.postCheckUnknown) {
             return Decision(Action.ALERT_ONLY, "Pinardin status unknown",
                 "status could not be verified — open the dashboard to retry")
         }
@@ -57,6 +65,9 @@ object Reporter {
                 secondaryDown -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin partly restored (listener still off)",
                     "${finalized.verifiedCount} verified · notification listener still off")
+                adminObservedOff -> Decision(Action.BUMP_AND_ALERT,
+                    "Pinardin partly restored (device admin off)",
+                    "${finalized.verifiedCount} verified · device-admin is inactive")
                 after.affirmativelyHealthy -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin restored (verified)",
                     "${finalized.verifiedCount} verified repair(s)")
@@ -73,21 +84,34 @@ object Reporter {
             else if (secondaryDown) Decision(Action.ALERT_ONLY,
                 "Pinardin repair uncertain (listener still off)",
                 "changes submitted but unverified — check the dashboard")
+            else if (adminObservedOff) Decision(Action.ALERT_ONLY,
+                "Pinardin repair uncertain (device admin off)",
+                "changes submitted but unverified — device-admin is inactive")
             else Decision(Action.ALERT_ONLY, "Pinardin repair uncertain",
                 "changes submitted but unverified — check the dashboard")
         }
 
-        // 4. no submissions, affirmed-down field
+        // 4. no submissions, affirmed-down field — title SCOPED to the observed protection
+        //     (r17): master-only failure doesn't disable the whole app.
         if (criticalDown) {
-            return Decision(Action.ALERT_STILL_DOWN, "Pinardin still disabled",
-                "a required protection is off — check the dashboard")
+            val which = when {
+                !after.a11yServiceOn && after.serviceTriState == false -> "accessibility service"
+                after.masterTriState == false -> "accessibility master switch"
+                after.componentTriState == Enforcer.Tri.NO -> "service component"
+                else -> "a required protection"
+            }
+            return Decision(Action.ALERT_STILL_DOWN, "Pinardin protection off",
+                "$which is off — check the dashboard")
         }
-        // r16: listener-only failure gets its OWN diagnosis — the whole app is NOT disabled;
-        // notification destination matches the text (opens accessibility/notification-listen
-        // settings, not the generic dashboard tap-through).
+        // r16: listener-only failure gets its OWN diagnosis — the whole app is NOT disabled.
         if (secondaryDown) {
             return Decision(Action.LISTENER_DOWN, "Pinardin listener needs attention",
-                "the notification listener is off — open Settings to re-enable it")
+                "the notification listener is off — check the dashboard")
+        }
+        // r17: known-inactive admin (everything else healthy) is its OWN observed state too.
+        if (adminObservedOff) {
+            return Decision(Action.ADMIN_OFF, "Pinardin device-admin inactive",
+                "the device-admin component is off — check the dashboard")
         }
 
         // 5. no submissions, affirmatively healthy
