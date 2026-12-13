@@ -84,7 +84,8 @@ object Remediation {
                 before.masterTriState == false -> "a11y master OFF (observed)"
                 before.listenerTriState == false -> "notification listener OFF (observed)"
                 before.componentTriState == Enforcer.Tri.NO -> "service component disabled (observed)"
-                else -> "critical field down (see snapshot)"
+                // r21: unknown-only evidence must not wear a "down" claim.
+                else -> "no confirmed critical failure; verification incomplete"
             }
             Log.w(TAG, "pre-check: $observedDown; unverified: $unverifiedFields ($source)")
         }
@@ -195,7 +196,8 @@ object Remediation {
         val passReport = Reporter.freeze(finalized, after)
         lastPassReport = passReport
 
-        val summary = summarize(source, finalized, harden, null, after, passReport)
+        // r21: route DIRECTLY through the public five-arg formatter (no compat bypass).
+        val summary = summarize(source, finalized, harden, after, passReport)
         // r16: quiet-throttle ONLY genuinely quiet healthy reports. Status transitions INTO
         // unknown/uncertain/down ALWAYS persist — a suppressed failure next to a fresh OK
         // stamp is exactly the stale-success lie this reporter exists to prevent.
@@ -259,7 +261,8 @@ object Remediation {
         // Every entry is explicitly time-scoped so a healthy final snapshot can't sit next
         // to an unscoped "component disabled" claim, and no unproven OS-cause survives.
         val extra = buildList {
-            addAll(harden)
+            // r21: uniform historical scoping — harden entries are attempt facts too.
+            addAll(harden.map { "[mid-pass] $it" })
             addAll(outcome.blocked.map { "[mid-pass] $it" })
         }
         val detail = extra.distinct().joinToString("; ")
@@ -274,15 +277,6 @@ object Remediation {
         report: Reporter.PassReport?
     ): String = report?.let { summarize(source, outcome, harden, after, it) }
         ?: RingLog.line(nowMs(), source, outcome.verdict, null)
-
-    private fun summarize(
-        source: String,
-        outcome: EnforceOutcome,
-        harden: List<String>,
-        adminNote: String?,
-        after: Health?,
-        report: Reporter.PassReport?
-    ): String = summarizeLegacyCompat(source, outcome, harden, after, report)
 
     private fun qualifier(title: String): String = when {
         title.contains("critical item still down") -> " · critical item STILL DOWN"

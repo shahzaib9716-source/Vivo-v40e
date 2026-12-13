@@ -418,7 +418,7 @@ object Enforcer {
                                 true -> if (submitIdx >= 0) changed[submitIdx] = "a11y service (verified on re-read)"
                                         else changed += "a11y service (verified on re-read)"
                                 false -> {
-                                    blocked += "service write not honoured by the OS"
+                                    blocked += "service write submitted; immediate readback was OFF"
                                     if (submitIdx >= 0) changed.removeAt(submitIdx)
                                 }
                                 null -> {
@@ -466,7 +466,7 @@ object Enforcer {
                                 true -> if (submitIdx >= 0) changed[submitIdx] = "notification listener (verified on re-read)"
                                         else changed += "notification listener (verified on re-read)"
                                 false -> {
-                                    blocked += "listener write not honoured by the OS"
+                                    blocked += "listener write submitted; immediate readback was OFF"
                                     if (submitIdx >= 0) changed.removeAt(submitIdx)
                                 }
                                 null -> {
@@ -505,12 +505,12 @@ object Enforcer {
             }
             // Installation labelling distinguishes confirmed absence from unavailable evidence.
             when (isChildInstalledConfirmed(context)) {
-                false -> blocked += "child app not installed (confirmed absent)"
+                false -> blocked += "child package not found by this lookup; installation status unconfirmed"
                 null -> blocked += "child app installation unknown (package lookup failed)"
                 else -> {}
             }
             if (!before.serviceComponentReachable && !isPinardinServiceComponentEnabled(context)) {
-                blocked += "component disabled at the PackageManager level — needs a manual Enable on the app's details page"
+                blocked += "component disabled at the PackageManager level (observed mid-pass)"
             }
         }
 
