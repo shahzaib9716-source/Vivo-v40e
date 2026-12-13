@@ -156,16 +156,19 @@ test('a parent cannot create a blob for a retired child, but may still delete', 
   const retiredOwn = 'families/fam1/children/kid3/secure/bootstrap-1.bin';
   await assertFails(put(mom, retiredOwn, 64), 'retired profile: even the parent cannot create here');
   await assertFails(put(mom, `families/fam1/children/nosuch/secure/x-${uidCounter++}.bin`, 64), 'missing profile: no');
-  // cleanup rights survive retirement:
-  const kept = freshPath();
-  await assertSucceeds(put(kiddev, kept, 32));
-  await assertSucceeds(del(mom, kept));
+  // cleanup rights survive retirement: retire kid2, then its parent still deletes its blob
+  const sibBlob = 'families/fam1/children/kid2/secure/kept-1.bin';
+  await assertSucceeds(put(sib, sibBlob, 32)); // while kid2 is active
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection('families').doc('fam1').collection('children').doc('kid2').update({ retired: true });
+  });
+  await assertSucceeds(del(mom, sibBlob), 'parent delete survives retirement');
 });
 
 test('nobody anonymous touches the bucket, read or write', async () => {
   const p = freshPath();
   await assertSucceeds(put(kiddev, p, 64));
-  await assertFails(put(ghost, p, 64));
+  await assertFails(put(ghost, freshPath(), 64), 'anonymous CREATE denied on a fresh name (no overwrite masking)');
   await assertFails(meta(ghost, p));
   await assertFails(del(ghost, p));
 });
