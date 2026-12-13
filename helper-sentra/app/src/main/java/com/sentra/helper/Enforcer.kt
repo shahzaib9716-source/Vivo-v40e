@@ -324,6 +324,31 @@ object Enforcer {
         false
     }
 
+    /**
+     * r28: OBSERVATION-ONLY snapshot for the dashboard/rendering paths — computes the CURRENT
+     * episode WITHOUT writing episode state (stale dashboard reads can no longer overwrite a
+     * newer repair-pass observation). The pass path uses [health], which owns mutations.
+     */
+    fun healthObserveOnly(context: Context): Health {
+        val serviceTri = isPinardinEnabledTri(context)
+        val masterTri = isMasterAccessibilityOnTri(context)
+        val listenerTri = isNotificationListenerOnTri(context)
+        val componentTri = isPinardinServiceComponentEnabledTri(context)
+        val suspTri = Reviver.suspensionTri(context)
+        // Pure decode: derive episode WITHOUT persisting (mirror of episodeStatus decode side).
+        val stored = SafeStore.getString(context, Reviver.KEY_SUSPENSION_EPISODE_STATE, "")
+        val valid = stored in setOf("0|0", "0|1", "1|0", "1|1")
+        val episode = when {
+            suspTri == Enforcer.Tri.NO -> "OPEN_SUSPECTED" // live observation, no write needed
+            suspTri == Enforcer.Tri.YES && valid && stored.startsWith("1") -> "OPEN_UNCONFIRMED" // saw NO before; YES now — but don't close (that's health()'s job); display honest current YES + open history
+            !valid -> "OPEN_UNCONFIRMED"
+            stored.startsWith("1") && stored.endsWith("1") -> "OPEN_UNCONFIRMED"
+            stored.startsWith("1") -> "OPEN_SUSPECTED"
+            else -> "CLEAR"
+        }
+        return assembleHealth(context, serviceTri, masterTri, listenerTri, componentTri, suspTri, episode)
+    }
+
     fun health(context: Context): Health {
         // ONE SNAPSHOT: every probe runs exactly once HERE, storing its TRI-STATE result so
         // an unavailable read is never worn as ON or OFF anywhere downstream.
@@ -336,6 +361,19 @@ object Enforcer {
         // r26: episode stickiness — OPEN_UNCONFIRMED keeps a previously-observed suspension
         // visible without re-asserting it; only affirmative YES closes the episode.
         val episode = Reviver.episodeStatus(context, suspTri)
+        return assembleHealth(context, serviceTri, masterTri, listenerTri, componentTri, suspTri, episode.name)
+    }
+
+    /** r28: shared assembler so observe-only and mutating paths produce IDENTICAL shapes. */
+    private fun assembleHealth(
+        context: Context,
+        serviceTri: Boolean?,
+        masterTri: Boolean?,
+        listenerTri: Boolean?,
+        componentTri: Enforcer.Tri,
+        suspTri: Enforcer.Tri,
+        episodeName: String
+    ): Health {
         val unknownFields = buildList {
             if (serviceTri == null) add("a11y service row")
             if (masterTri == null) add("accessibility master switch")
@@ -372,7 +410,7 @@ object Enforcer {
             adminTriState = if (adminUnavailable) null else adminTri == Tri.YES,
             packageSuspensionTri = suspTri,
             /** r26: sticky episode state travels with the snapshot. */
-            suspensionEpisode = episode.name,
+            suspensionEpisode = episodeName,
             )
     }
 

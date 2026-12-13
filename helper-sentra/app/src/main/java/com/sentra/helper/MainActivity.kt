@@ -46,7 +46,7 @@ class MainActivity : Activity() {
         addTitle("Pinardin Helper")
         addBanner(tier)
 
-        val health = Enforcer.health(this)
+        val health = Enforcer.healthObserveOnly(this)
         addStatus("Pinardin accessibility service ON", health.a11yServiceOn, critical = true)
         addStatus("Accessibility master switch ON", health.a11yMasterOn, critical = true)
         addStatus("Notification listener granted", health.notifListenerOn)
