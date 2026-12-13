@@ -110,10 +110,11 @@ object Reporter {
             // r37: unresolved count is INDEPENDENT evidence — always appended when >0,
             // whichever primary diagnosis wins.
             val unresolvedFact = if (unresolved > 0) "$unresolved unresolved item(s)" else ""
+            val unresolvedSuffix = if (unresolved > 0) " · $unresolved unresolved" else ""
             return when {
                 criticalDown -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin partly restored (critical item down at final check)",
-                    "${finalized.verifiedCount} verified item(s) · a critical item is down at the final check",
+                    "${finalized.verifiedCount} verified item(s) · a critical item is down at the final check" + unresolvedSuffix,
                     Kind.PARTIAL,
                     listOfNotNull("a critical item is down at the final check", unresolvedFact)
                         .filter { it.isNotBlank() }.distinct().joinToString(" · "))
@@ -121,25 +122,25 @@ object Reporter {
                 // else open is neutral/unconfirmed.
                 currentNo -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin partly restored (child app suspended)",
-                    "${finalized.verifiedCount} verified · child app is suspended",
+                    "${finalized.verifiedCount} verified · child app is suspended" + unresolvedSuffix,
                     Kind.PARTIAL,
                     listOfNotNull("child app suspended (observed)", unresolvedFact)
                         .filter { it.isNotBlank() }.distinct().joinToString(" · "))
                 packageSuspended -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin partly restored (suspension state unconfirmed)",
-                    "${finalized.verifiedCount} verified · suspension state could not be re-verified",
+                    "${finalized.verifiedCount} verified · suspension state could not be re-verified" + unresolvedSuffix,
                     Kind.PARTIAL,
                     listOfNotNull("suspension state unconfirmed", unresolvedFact)
                         .filter { it.isNotBlank() }.distinct().joinToString(" · "))
                 secondaryDown -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin partly restored (listener off at final check)",
-                    "${finalized.verifiedCount} verified · notification listener off at final check",
+                    "${finalized.verifiedCount} verified · notification listener off at final check" + unresolvedSuffix,
                     Kind.PARTIAL,
                     listOfNotNull("notification listener off at the final check", unresolvedFact)
                         .filter { it.isNotBlank() }.distinct().joinToString(" · "))
                 adminObservedOff -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin partly restored (device admin off)",
-                    "${finalized.verifiedCount} verified · device-admin is inactive",
+                    "${finalized.verifiedCount} verified · device-admin is inactive" + unresolvedSuffix,
                     Kind.PARTIAL,
                     listOfNotNull("device-admin inactive (observed)", unresolvedFact)
                         .filter { it.isNotBlank() }.distinct().joinToString(" · "))
@@ -151,10 +152,20 @@ object Reporter {
                     Kind.SETTINGS_ONLY_VERIFIED,
                     listOfNotNull("suspension state could not be re-verified", unresolvedFact)
                         .filter { it.isNotBlank() }.distinct().joinToString(" · "))
+                // r38 CLEAN-SWEEP GUARD: affirmative health + ZERO contradicted/unclassified
+                // items — a mixed pass can NEVER wear unqualified full-restoration wording.
+                after.affirmativelyHealthy && unresolved == 0 ->
+                    Decision(Action.BUMP_AND_ALERT,
+                        "Pinardin restored (verified)",
+                        "${finalized.verifiedCount} verified repair(s)",
+                        Kind.FIXED_VERIFIED, "")
+                // Otherwise-healthy MIXED (e.g. accepted request with contradictory readback):
+                // explicit PARTIAL with both counts, never a full-success banner.
                 after.affirmativelyHealthy -> Decision(Action.BUMP_AND_ALERT,
-                    "Pinardin restored (verified)",
-                    "${finalized.verifiedCount} verified repair(s)",
-                    Kind.FIXED_VERIFIED, "")
+                    "Pinardin partly restored (some items unresolved)",
+                    "${finalized.verifiedCount} verified · $unresolved unresolved",
+                    Kind.PARTIAL,
+                    listOfNotNull("$unresolved unresolved item(s)").joinToString(" · "))
                 else -> Decision(Action.BUMP_AND_ALERT, "Pinardin partly restored",
                     "${finalized.verifiedCount} verified · secondary checks pending",
                     Kind.PARTIAL,
