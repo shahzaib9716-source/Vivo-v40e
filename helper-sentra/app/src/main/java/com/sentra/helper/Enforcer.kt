@@ -69,7 +69,9 @@ data class Health(
     val serviceTriState: Boolean? = null,
     val masterTriState: Boolean? = null,
     val listenerTriState: Boolean? = null,
-    val componentTriState: Enforcer.Tri? = null
+    val componentTriState: Enforcer.Tri? = null,
+    /** r18: null = admin probe UNAVAILABLE (not a definite inactive). */
+    val adminTriState: Boolean? = null
 ) {
     val criticalHealthy: Boolean get() = a11yServiceOn && a11yMasterOn && serviceComponentReachable
     /**
@@ -272,12 +274,18 @@ object Enforcer {
     fun isNotificationListenerOn(context: Context): Boolean =
         isNotificationListenerOnTri(context) ?: false
 
-    fun isPinardinAdminActive(context: Context): Boolean = try {
-        val dpm = context.getSystemService(DevicePolicyManager::class.java) ?: return false
-        dpm.isAdminActive(ComponentName(Pinardin.PACKAGE, Pinardin.ADMIN_CLASS))
+    /** r18: THREE-STATE admin evidence — ACTIVE / INACTIVE (both affirmative observations) /
+     *  UNAVAILABLE (DPM missing or threw; never worn as a definite negative). */
+    fun pinardinAdminTri(context: Context): Tri = try {
+        val dpm = context.getSystemService(DevicePolicyManager::class.java)
+            ?: return Tri.READ_FAILED
+        if (dpm.isAdminActive(ComponentName(Pinardin.PACKAGE, Pinardin.ADMIN_CLASS)))
+            Tri.YES else Tri.NO
     } catch (t: Throwable) {
-        false
+        Tri.READ_FAILED
     }
+
+    fun isPinardinAdminActive(context: Context): Boolean = pinardinAdminTri(context) == Tri.YES
 
     /** The child app really is on this device (package visibility is declared in the manifest). */
     fun isChildInstalled(context: Context): Boolean = try {
@@ -323,23 +331,30 @@ object Enforcer {
             if (componentTri !in listOf(Enforcer.Tri.YES, Enforcer.Tri.NO))
                 add("service component state (${componentTri.name})")
         }
+        // r18: admin joins the tri-state world. UNAVAILABLE probe goes into unknownFields so
+        // observationUnknown covers it — never worn as a definite "inactive".
+        val adminTri = pinardinAdminTri(context)
+        val adminUnavailable = adminTri !in listOf(Tri.YES, Tri.NO)
         return Health(
             a11yServiceOn = serviceTri ?: false,
             a11yMasterOn = masterTri ?: false,       // honest default: unknown ≠ affirmed ON
             notifListenerOn = listenerTri ?: false,
-            adminActive = isPinardinAdminActive(context),
-            serviceComponentReachable = componentTri == Enforcer.Tri.YES,
+            adminActive = adminTri == Tri.YES,
+            serviceComponentReachable = componentTri == Tri.YES,
             batteryIgnored = isBatteryIgnored(context),
-            observationUnknown = unknownFields.isNotEmpty(),
-            unknownObservationFields = unknownFields,
+            observationUnknown = unknownFields.isNotEmpty() || adminUnavailable,
+            unknownObservationFields =
+                if (adminUnavailable) unknownFields + "device-admin state (probe unavailable)"
+                else unknownFields,
             // Per-field tri-states (UNKNOWN-encoded, not collapsed): the DECISION boundary
             // (enforce) must distinguish "affirmed OFF" from "could not read" before it
             // authorizes a mutation — an unknown read alone never justifies a write.
             serviceTriState = serviceTri,
             masterTriState = masterTri,
             listenerTriState = listenerTri,
-            componentTriState = componentTri
-        )
+            componentTriState = componentTri,
+            adminTriState = adminTri == Tri.YES,
+            )
     }
 
     /** TRUE when a repair pass is worth running (pre-check so observers never thrash Settings). */
