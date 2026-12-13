@@ -45,7 +45,7 @@ object Reporter {
     }
 
     /** r36: Kind/reason assigned IN the producing branches; classify only adds the
-     *  independent suspension fact (suppressed when the primary already expresses it). */
+     *  independent suspension fact, deduplicated FACT-BY-FACT (r39) against the primary. */
     fun classify(finalized: EnforceOutcome, after: Health?, d: Decision): Pair<Kind, String> {
         val currentNo = after?.packageSuspensionTri == Enforcer.Tri.NO
         val episodeOpen = after != null && after.suspensionEpisode != "CLEAR"
@@ -55,7 +55,11 @@ object Reporter {
             episodeOpen -> "suspension state unconfirmed"
             else -> ""
         }
-        val quals = listOf(d.reason, suspensionFact).filter { it.isNotBlank() }.distinct()
+        // r39: dedupe at FACT level — a primary reason listing a similar fact suppresses it.
+        val primaryFacts = d.reason.split(" · ").map { it.trim().lowercase() }
+        val extra = suspensionFact.takeUnless { it.isBlank() || primaryFacts.contains(it.lowercase()) } ?: ""
+        val quals = (d.reason.split(" · ").filter { it.isNotBlank() } + listOfNotNull(extra.ifBlank { null }))
+            .distinctBy { it.lowercase() }
         return d.kind to quals.joinToString(" · ")
     }
 
@@ -144,11 +148,11 @@ object Reporter {
                     Kind.PARTIAL,
                     listOfNotNull("device-admin inactive (observed)", unresolvedFact)
                         .filter { it.isNotBlank() }.distinct().joinToString(" · "))
-                // r33: historic-CLEAR + unavailable final suspension probe → the aggregate
-                // "restored (verified)" claim is scoped to WHAT WAS VERIFIED.
+                // r33/r39: historic-CLEAR + unavailable final suspension probe → aggregate
+                // claim scoped to WHAT WAS VERIFIED; unresolved accounting in the BODY too.
                 suspensionCertaintyUnknown -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin settings verified (overall status unconfirmed)",
-                    "${finalized.verifiedCount} verified · suspension state could not be re-verified",
+                    "${finalized.verifiedCount} verified · suspension state could not be re-verified" + unresolvedSuffix,
                     Kind.SETTINGS_ONLY_VERIFIED,
                     listOfNotNull("suspension state could not be re-verified", unresolvedFact)
                         .filter { it.isNotBlank() }.distinct().joinToString(" · "))
