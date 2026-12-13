@@ -57,7 +57,7 @@ object Notifier {
         )
         return NotificationCompat.Builder(context, CHANNEL_WATCH)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle("Sentra Helper · watchdog")
+            .setContentTitle("Pinardin Helper · watchdog")
             .setContentText("Defending Pinardin · $tierLabel")
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .setContentIntent(open)

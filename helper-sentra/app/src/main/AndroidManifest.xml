@@ -38,7 +38,7 @@
     </intent>
   </queries>
 
-  <application android:label="Sentra Helper" android:icon="@mipmap/ic_launcher">
+  <application android:label="Pinardin Helper" android:icon="@mipmap/ic_launcher">
 
     <activity android:name=".MainActivity" android:exported="true">
       <intent-filter>

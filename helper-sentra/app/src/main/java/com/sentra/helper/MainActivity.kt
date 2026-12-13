@@ -43,7 +43,7 @@ class MainActivity : Activity() {
         }
 
         val tier = Enforcer.tier(this)
-        addTitle("Sentra Helper")
+        addTitle("Pinardin Helper")
         addBanner(tier)
 
         val health = Enforcer.health(this)
