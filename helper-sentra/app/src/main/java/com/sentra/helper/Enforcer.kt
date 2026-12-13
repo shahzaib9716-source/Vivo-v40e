@@ -361,7 +361,12 @@ object Enforcer {
         // r26: episode stickiness — OPEN_UNCONFIRMED keeps a previously-observed suspension
         // visible without re-asserting it; only affirmative YES closes the episode.
         val episode = Reviver.episodeStatus(context, suspTri)
-        return assembleHealth(context, serviceTri, masterTri, listenerTri, componentTri, suspTri, episode.name)
+        // r29 IN-PASS DOMINANCE: if THIS pass affirmed NO but the episode decode came back
+        // CLEAR (stale store or failed write), the LIVE affirmative wins for THIS report —
+        // we actually just saw it suspended. We do NOT call it cleared on weak evidence.
+        val effectiveEpisode = if (episode.name == "CLEAR" && suspTri == Enforcer.Tri.NO)
+            "OPEN_SUSPECTED" else episode.name
+        return assembleHealth(context, serviceTri, masterTri, listenerTri, componentTri, suspTri, effectiveEpisode)
     }
 
     /** r28: shared assembler so observe-only and mutating paths produce IDENTICAL shapes. */

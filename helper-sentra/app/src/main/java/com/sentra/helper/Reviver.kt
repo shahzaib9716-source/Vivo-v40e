@@ -42,30 +42,29 @@ object Reviver {
     enum class Episode { CLEAR, OPEN_SUSPECTED, OPEN_UNCONFIRMED }
 
     fun episodeStatus(context: android.content.Context, nowTri: Enforcer.Tri?): Episode {
-        // r28 STRICT GRAMMAR: only "0|0", "0|1", "1|0", "1|1" are valid. Anything else —
-        // malformed, unreadable, absent-with-legacy-open — decodes to UNKNOWN (rendered as
-        // OPEN_UNCONFIRMED: warning visible, no current-suspension assertion, no clearance).
+        // r29 SEMANTIC DECODE (strict grammar retained):
+        //  "1|1" = open episode WITH an affirmative NO observation at its root.
+        //  "1|0" = open episode WITHOUT any recorded affirmative NO (history-unknown, never
+        //          present-tense suspension).
+        //  "0|1" = previously-suspended, affirmatively cleared.
+        //  "0|0" = never suspended.
+        //  Absent/malformed = history unknown → OPEN_UNCONFIRMED (warning visible, neutral).
         val validStates = setOf("0|0", "0|1", "1|0", "1|1")
         val stored = SafeStore.getString(context, KEY_SUSPENSION_EPISODE_STATE, "")
         val storedValid = stored in validStates
-        val unknownHistory = !storedValid // includes "" (first-use marker handled below)
-        val open = stored.startsWith("1")
-        val seenNo = stored.endsWith("1")
         return when {
-            // Affirmative current observations OVERRIDE any history concern.
             nowTri == Enforcer.Tri.NO -> {
                 SafeStore.putString(context, KEY_SUSPENSION_EPISODE_STATE, "1|1")
-                Episode.OPEN_SUSPECTED
+                Episode.OPEN_SUSPECTED // affirmative CURRENT evidence: present tense is honest
             }
             nowTri == Enforcer.Tri.YES -> {
                 SafeStore.putString(context, KEY_SUSPENSION_EPISODE_STATE, "0|1")
                 Episode.CLEAR
             }
-            // Probe unavailable: decode history ONLY if it was strictly valid.
-            unknownHistory -> Episode.OPEN_UNCONFIRMED // cautious: warning visible, no assertion
-            open && seenNo -> Episode.OPEN_UNCONFIRMED
-            open -> Episode.OPEN_SUSPECTED
-            else -> Episode.CLEAR
+            !storedValid -> Episode.OPEN_UNCONFIRMED // history unknown: NEITHER tense asserted
+            stored == "1|1" -> Episode.OPEN_SUSPECTED // affirmative NO at root: 'suspended' OK
+            stored == "1|0" -> Episode.OPEN_UNCONFIRMED // no root evidence: neutral wording only
+            else -> Episode.CLEAR // "0|1" (cleared) or "0|0" (never)
         }
     }
 
