@@ -269,14 +269,8 @@ object Remediation {
         return RingLog.line(nowMs(), source, what, detail.ifEmpty { null })
     }
 
-    private fun summarizeLegacyCompat(
-        source: String,
-        outcome: EnforceOutcome,
-        harden: List<String>,
-        after: Health?,
-        report: Reporter.PassReport?
-    ): String = report?.let { summarize(source, outcome, harden, after, it) }
-        ?: RingLog.line(nowMs(), source, outcome.verdict, null)
+    // r22: summarizeLegacyCompat (nullable-report fallback) DELETED — the formatter requires
+    // a frozen report; both production call sites freeze before summarizing.
 
     private fun qualifier(title: String): String = when {
         title.contains("critical item still down") -> " · critical item STILL DOWN"

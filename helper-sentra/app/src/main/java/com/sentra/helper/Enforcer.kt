@@ -417,14 +417,15 @@ object Enforcer {
                             }) {
                                 true -> if (submitIdx >= 0) changed[submitIdx] = "a11y service (verified on re-read)"
                                         else changed += "a11y service (verified on re-read)"
-                                false -> {
-                                    blocked += "service write submitted; immediate readback was OFF"
-                                    if (submitIdx >= 0) changed.removeAt(submitIdx)
-                                }
-                                null -> {
-                                    blocked += "service write submitted; readback failed (verification unknown)"
-                                    if (submitIdx >= 0) changed.removeAt(submitIdx)
-                                }
+                                // r22 ACCOUNTING FIX: the submission STAYS in changed as an
+                                // unresolved-attempt entry — ItemVerifier's partition keeps it
+                                // visible (conservation over ACTUAL submissions, not survivors).
+                                false -> if (submitIdx >= 0)
+                                    changed[submitIdx] = "a11y service (submitted; immediate readback was OFF)"
+                                else changed += "a11y service (submitted; immediate readback was OFF)"
+                                null -> if (submitIdx >= 0)
+                                    changed[submitIdx] = "a11y service (submitted; readback unavailable)"
+                                else changed += "a11y service (submitted; readback unavailable)"
                             }
                         }
                     }
@@ -465,14 +466,13 @@ object Enforcer {
                             }) {
                                 true -> if (submitIdx >= 0) changed[submitIdx] = "notification listener (verified on re-read)"
                                         else changed += "notification listener (verified on re-read)"
-                                false -> {
-                                    blocked += "listener write submitted; immediate readback was OFF"
-                                    if (submitIdx >= 0) changed.removeAt(submitIdx)
-                                }
-                                null -> {
-                                    blocked += "listener write submitted; readback failed (verification unknown)"
-                                    if (submitIdx >= 0) changed.removeAt(submitIdx)
-                                }
+                                // r22 ACCOUNTING FIX: submission stays visible as unresolved.
+                                false -> if (submitIdx >= 0)
+                                    changed[submitIdx] = "notification listener (submitted; immediate readback was OFF)"
+                                else changed += "notification listener (submitted; immediate readback was OFF)"
+                                null -> if (submitIdx >= 0)
+                                    changed[submitIdx] = "notification listener (submitted; readback unavailable)"
+                                else changed += "notification listener (submitted; readback unavailable)"
                             }
                         }
                     }
@@ -536,7 +536,7 @@ object Enforcer {
                 dpm.setUninstallBlocked(admin, pkg, true)
                 done += "uninstall-block request submitted for $pkg"
             } catch (t: Throwable) {
-                Log.w(TAG, "setUninstallBlocked($pkg) refused", t)
+                Log.w(TAG, "setUninstallBlocked($pkg) request failed", t)
             }
         }
         return done
@@ -567,7 +567,7 @@ object Enforcer {
         changed: MutableList<String>, blocked: MutableList<String>, tier: Tier
     ): Boolean = try {
         val ok = Settings.Secure.putInt(context.contentResolver, key, value)
-        if (ok) changed += "$what rewritten (${tier.label})" else blocked += "$what write rejected"
+        if (ok) changed += "$what rewritten (${tier.label})" else blocked += "$what write returned false"
         ok
     } catch (se: SecurityException) {
         blocked += "$what denied (${se.javaClass.simpleName})"
@@ -582,7 +582,7 @@ object Enforcer {
         changed: MutableList<String>, blocked: MutableList<String>, tier: Tier
     ): Boolean = try {
         val ok = Settings.Secure.putString(context.contentResolver, key, value)
-        if (ok) changed += "$what rewritten (${tier.label})" else blocked += "$what write rejected"
+        if (ok) changed += "$what rewritten (${tier.label})" else blocked += "$what write returned false"
         ok
     } catch (se: SecurityException) {
         blocked += "$what denied (${se.javaClass.simpleName})"
