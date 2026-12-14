@@ -160,6 +160,35 @@ internal object FileJournal {
         /** Acquiring the session lock throws once (lock file area unwritable). */
         @Volatile var failLockOnce: Boolean = false
 
+        /* ---- r60-A (review 57 G1/G3/G4/G15) named publication/enumeration faults ---- */
+
+        /** The generation directory listing fails once (a storage fault, not "no generations"). */
+        @Volatile var failListingOnce: Boolean = false
+
+        /** The fin-page name listing of one generation fails once. */
+        @Volatile var failPageListingOnce: Boolean = false
+
+        /** Runs against the STAGED generation right before its witness is created. */
+        @Volatile var onStagingForTests: ((File) -> Unit)? = null
+
+        /** Runs against the PUBLISHED generation right after the switch, before verification. */
+        @Volatile var onPublishedForTests: ((File) -> Unit)? = null
+
+        /** The post-switch stat of the freshly published generation throws once. */
+        @Volatile var failPostSwitchStatOnce: Boolean = false
+
+        /** fsync of the STAGING directory fails once. */
+        @Volatile var failStagingDirFsyncOnce: Boolean = false
+
+        /** fsync of the PARENT directory (the rename durability barrier) fails once. */
+        @Volatile var failParentDirFsyncOnce: Boolean = false
+
+        /** Re-syncing a carried-forward (linked/copied) page fails once. */
+        @Volatile var failCarriedPageSyncOnce: Boolean = false
+
+        /** Reclaiming abandoned staging directories fails once. */
+        @Volatile var failStagingCleanupOnce: Boolean = false
+
         /** Clear every armed fault. */
         fun clear() {
             failCommitAttempts = 0
@@ -177,6 +206,15 @@ internal object FileJournal {
             failNextImageReadOnce = false
             failRenameOnce = false
             failLockOnce = false
+            failListingOnce = false
+            failPageListingOnce = false
+            onStagingForTests = null
+            onPublishedForTests = null
+            failPostSwitchStatOnce = false
+            failStagingDirFsyncOnce = false
+            failParentDirFsyncOnce = false
+            failCarriedPageSyncOnce = false
+            failStagingCleanupOnce = false
         }
     }
 
@@ -269,29 +307,78 @@ internal object FileJournal {
      */
     class Session internal constructor(internal val dir: File) {
 
-        /** Published generations, descending (0 for none). Staging debris is invisible. */
-        fun generations(): List<Long> = try {
-            dir.listFiles { f -> f.isDirectory && GEN_PATTERN.matches(f.name) }
-                ?.mapNotNull { it.name.removePrefix(GEN_PREFIX).toLongOrNull() }
-                ?.sortedDescending()
-                ?: emptyList()
-        } catch (t: Throwable) {
-            emptyList()
+        /* ------------------------------------------------------------ typed enumeration (r60-A G1) */
+
+        /** A directory listing is EVIDENCE: [Unreadable] is never "no such entries". */
+        sealed class Listing {
+            data class Ok(val generations: List<Long>) : Listing()
+            data class Unreadable(val reason: String) : Listing()
+        }
+
+        /** The page-name set of one generation, or the reason it could not be enumerated. */
+        sealed class PageNames {
+            data class Ok(val pages: Set<Int>) : PageNames()
+            data class Unreadable(val reason: String) : PageNames()
+        }
+
+        /**
+         * Published generations, descending. A listing that fails, or a `gen_` name that does
+         * not fit a Long, is [Listing.Unreadable] — NEVER an empty list, because an empty list
+         * is what authorizes the legacy migration over an initialized journal.
+         */
+        fun generationListing(): Listing {
+            if (FileJournal.faults.failListingOnce) {
+                FileJournal.faults.failListingOnce = false
+                return Listing.Unreadable("injected generation listing failure")
+            }
+            val entries = try {
+                dir.listFiles()
+            } catch (t: Throwable) {
+                null
+            } ?: return Listing.Unreadable("journal directory could not be listed")
+            val generations = ArrayList<Long>()
+            for (entry in entries) {
+                if (!entry.isDirectory || !GEN_PATTERN.matches(entry.name)) continue
+                val number = entry.name.removePrefix(GEN_PREFIX).toLongOrNull()
+                    ?: return Listing.Unreadable("unparseable generation name ${entry.name}")
+                generations.add(number)
+            }
+            generations.sortDescending()
+            return Listing.Ok(generations)
+        }
+
+        /** Published generations, descending (empty only on a SUCCESSFUL empty listing). */
+        fun generations(): List<Long> = when (val l = generationListing()) {
+            is Listing.Ok -> l.generations
+            is Listing.Unreadable -> emptyList()
         }
 
         fun generationDir(generation: Long): File = File(dir, generationName(generation))
 
-        /** The generation a new commit must be published AS (one above every directory seen). */
-        fun nextGeneration(): Long {
-            val published = generations().maxOrNull() ?: 0L
+        /**
+         * The generation a new commit must be published AS (one above every directory seen).
+         * null = the enumeration was unresolved OR the number space is exhausted; both refuse
+         * the write before a single committed byte is touched (never a wrapped negative name).
+         */
+        fun nextGeneration(): Long? {
+            val published = when (val l = generationListing()) {
+                is Listing.Ok -> l.generations.maxOrNull() ?: 0L
+                is Listing.Unreadable -> return null
+            }
             val staged = try {
                 dir.listFiles { f -> STAGING_PATTERN.matches(f.name) }
-                    ?.mapNotNull { STAGING_PATTERN.matchEntire(it.name)?.groupValues?.get(1)?.toLongOrNull() }
-                    ?.maxOrNull() ?: 0L
             } catch (t: Throwable) {
-                0L
+                null
+            } ?: return null
+            var highestStaged = 0L
+            for (entry in staged) {
+                val number = STAGING_PATTERN.matchEntire(entry.name)?.groupValues?.get(1)?.toLongOrNull()
+                    ?: return null
+                if (number > highestStaged) highestStaged = number
             }
-            return maxOf(published, staged) + 1L
+            val highest = maxOf(published, highestStaged)
+            if (highest == Long.MAX_VALUE) return null          // checked, never wraps
+            return highest + 1L
         }
 
         fun readImage(generation: Long): Read = guarded {
@@ -326,16 +413,25 @@ internal object FileJournal {
         }
 
         /** Names of every fin page file present in a generation (torn-debris detection, E6). */
-        fun presentPageNames(generation: Long?): Set<Int> {
+        fun pageNames(generation: Long?): PageNames {
             val where = if (generation == null) dir else generationDir(generation)
-            return try {
-                where.listFiles { f -> PAGE_PATTERN.matches(f.name) }
-                    ?.mapNotNull { it.name.substringAfter("fin_").toIntOrNull() }
-                    ?.toSet()
-                    ?: emptySet()
-            } catch (t: Throwable) {
-                emptySet()
+            if (FileJournal.faults.failPageListingOnce) {
+                FileJournal.faults.failPageListingOnce = false
+                return PageNames.Unreadable("injected page listing failure")
             }
+            val entries = try {
+                where.listFiles()
+            } catch (t: Throwable) {
+                null
+            } ?: return PageNames.Unreadable("page directory could not be listed")
+            val pages = HashSet<Int>()
+            for (entry in entries) {
+                if (!PAGE_PATTERN.matches(entry.name)) continue
+                val page = entry.name.substringAfter("fin_").toIntOrNull()
+                    ?: return PageNames.Unreadable("unparseable page name ${entry.name}")
+                pages.add(page)
+            }
+            return PageNames.Ok(pages)
         }
 
         private inline fun guarded(body: () -> Read): Read {
@@ -382,8 +478,22 @@ internal object FileJournal {
                 return Write.Rejected
             }
 
-            val generation = nextGeneration()
+            // r60-A (G1/G4): the enumeration AND the next number are resolved BEFORE anything is
+            // staged. An unresolved listing or an exhausted number space refuses the write; the
+            // published set is captured now so retention can keep the newest ACTUAL generations.
+            val publishedBefore = when (val l = generationListing()) {
+                is Listing.Ok -> l.generations
+                is Listing.Unreadable -> {
+                    Log.w(TAG, "commit refused: ${l.reason}")
+                    return Write.Rejected
+                }
+            }
+            val generation = nextGeneration() ?: run {
+                Log.w(TAG, "commit refused: generation enumeration unresolved or exhausted")
+                return Write.Rejected
+            }
             val staging = File(dir, generationName(generation) + STAGING_SUFFIX)
+            var switched = false
             try {
                 if (staging.exists()) staging.deleteRecursively()
                 if (!staging.mkdirs()) return Write.Rejected
@@ -423,6 +533,10 @@ internal object FileJournal {
                 }
                 writeDurably(File(staging, IMAGE_NAME), imageText)
                 // 4. The witness: generation + full integrity of the generation still staged.
+                f.onStagingForTests?.invoke(staging)
+                // r60-A (G3): the STAGED bytes are verified against the manifest BEFORE the
+                // switch — a page lost at this point must never reach a published generation.
+                verifyGenerationBytes(staging, imageText, null, pageShas)
                 if (f.failStagingWitnessOnce || attempts >= f.failWitnessFromCommit) {
                     f.failStagingWitnessOnce = false
                     // The generation is complete but unvouched: publishing it would be an
@@ -446,28 +560,37 @@ internal object FileJournal {
                     staging.deleteRecursively()
                     return Write.Indeterminate("generation switch failed")
                 }
+                switched = true
                 if (!published.isDirectory) {
                     return Write.Indeterminate("generation switch did not land")
                 }
+                if (f.failPostSwitchStatOnce) {
+                    f.failPostSwitchStatOnce = false
+                    throw IOException("injected post-switch stat failure")
+                }
+                f.onPublishedForTests?.invoke(published)
+                // r60-A (G3): the parent DIRECTORY barrier is required — the rename is only
+                // authoritative once the directory entry itself is synced.
                 fsyncDir(dir)
-                // 5b. READ-BACK: the switch must be verified from the published bytes before
-                //     anyone may call it Saved. A failed read-back is Indeterminate, never Saved.
+                // 5b. READ-BACK: the WHOLE published generation must verify from its bytes
+                //     (image, witness, page set, every page digest) before anyone may call it
+                //     Saved. A post-switch surprise is Indeterminate, never Rejected.
                 if (attempts >= f.failVerifyFromCommit) {
                     return Write.Indeterminate("published generation unreadable")
                 }
-                val backImage = readUtf8(File(published, IMAGE_NAME))
-                val backWitness = readUtf8(File(published, WITNESS_NAME))
-                if (backImage !is Read.Ok || backWitness !is Read.Ok ||
-                    backImage.text != imageText || backWitness.text != witness
-                ) {
-                    Log.w(TAG, "generation $generation did not read back as written")
-                    return Write.Indeterminate("published generation does not read back")
-                }
+                verifyGenerationBytes(published, imageText, witness, pageShas)
                 FileJournal.stats.commits.incrementAndGet()
-                // 6. Only now: obsolete generations (and the flat predecessor files).
-                collect(published, generation)
+                // 6. Only now: obsolete generations, abandoned staging dirs and the flat
+                //    predecessor files. Debris on failure, never authority.
+                collect(published, generation, publishedBefore)
                 return Write.Saved
             } catch (t: Throwable) {
+                if (switched) {
+                    // The rename happened: the generation may well be the durable outcome, so a
+                    // caller must reconcile instead of believing the old state is still current.
+                    Log.w(TAG, "journal published but could not be verified", t)
+                    return Write.Indeterminate("published generation unverified: ${t.javaClass.simpleName}")
+                }
                 Log.w(TAG, "journal commit failed — the committed generation is untouched", t)
                 try {
                     staging.deleteRecursively()
@@ -478,14 +601,63 @@ internal object FileJournal {
             }
         }
 
-        /** Delete every generation except the newest [GEN_KEEP] and the flat predecessor files. */
-        private fun collect(current: File, generation: Long) {
+        /**
+         * Verify one generation directory against the bytes it is supposed to hold: the image,
+         * (when given) its witness, the EXACT page-name set and every page digest under its
+         * manifest. Throws on any disagreement; used for the staged copy before the switch and
+         * for the published copy before Saved.
+         */
+        private fun verifyGenerationBytes(
+            where: File,
+            imageText: String,
+            witnessText: String?,
+            pageShas: Map<Int, String>,
+        ) {
+            val image = readUtf8(File(where, IMAGE_NAME))
+            if (image !is Read.Ok || image.text != imageText) {
+                throw IOException("staged image does not read back")
+            }
+            if (witnessText != null) {
+                val witness = readUtf8(File(where, WITNESS_NAME))
+                if (witness !is Read.Ok || witness.text != witnessText) {
+                    throw IOException("staged witness does not read back")
+                }
+            }
+            val names = try {
+                where.listFiles()
+            } catch (t: Throwable) {
+                null
+            } ?: throw IOException("staged generation could not be listed")
+            val present = HashSet<Int>()
+            for (entry in names) {
+                if (!PAGE_PATTERN.matches(entry.name)) continue
+                present.add(entry.name.substringAfter("fin_").toIntOrNull()
+                    ?: throw IOException("unparseable staged page ${entry.name}"))
+            }
+            if (present != pageShas.keys) throw IOException("staged page set does not match the manifest")
+            for ((page, sha) in pageShas) {
+                val r = readUtf8(File(where, pageName(page)))
+                if (r !is Read.Ok || sha256Hex(r.text) != sha) {
+                    throw IOException("staged page $page does not match the manifest")
+                }
+            }
+        }
+
+        /**
+         * Delete every generation except the newest ACTUAL [GEN_KEEP] (the live one and its
+         * nearest published parents, gap-aware), the flat predecessor files, and every
+         * abandoned staging directory. Best-effort after a verified publication — but a refused
+         * staging sweep is retried by the next successful commit.
+         */
+        private fun collect(current: File, generation: Long, publishedBefore: List<Long>) {
             try {
                 if (FileJournal.faults.failObsoleteDelete) {
                     FileJournal.faults.failObsoleteDelete = false
                     throw IOException("injected collection failure")
                 }
-                val keep = (1..GEN_KEEP).map { generationName(generation - it + 1) }.toSet()
+                val keep = HashSet<String>()
+                keep.add(generationName(generation))
+                for (previous in publishedBefore.take(GEN_KEEP - 1)) keep.add(generationName(previous))
                 dir.listFiles()?.forEach { entry ->
                     val obsolete = (entry.isDirectory && GEN_PATTERN.matches(entry.name) &&
                         entry.name !in keep) ||
@@ -499,6 +671,18 @@ internal object FileJournal {
             } catch (t: Throwable) {
                 // Debris only: the newest generation is durable and verified regardless.
                 Log.w(TAG, "obsolete journal generations not collected", t)
+                return
+            }
+            try {
+                if (FileJournal.faults.failStagingCleanupOnce) {
+                    FileJournal.faults.failStagingCleanupOnce = false
+                    throw IOException("injected staging cleanup failure")
+                }
+                dir.listFiles { f -> STAGING_PATTERN.matches(f.name) }?.forEach { debris ->
+                    if (!debris.deleteRecursively()) throw IOException("delete ${debris.name}")
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "abandoned journal staging directories not collected", t)
             }
         }
     }
@@ -513,12 +697,16 @@ internal object FileJournal {
         }
     }
 
+    /**
+     * Re-sync a carried page. A hard link shares the already-synced inode, so a failure here is
+     * a genuine durability loss, not a weaker platform — the commit must not claim Saved.
+     */
     private fun durable(target: File) {
-        try {
-            FileOutputStream(target, true).use { it.fd.sync() }
-        } catch (t: Throwable) {
-            // A linked page is a finished file; a failed re-fsync is the weaker platform, not wrong.
+        if (FileJournal.faults.failCarriedPageSyncOnce) {
+            FileJournal.faults.failCarriedPageSyncOnce = false
+            throw IOException("injected carried-page sync failure")
         }
+        FileOutputStream(target, true).use { it.fd.sync() }
     }
 
     private fun readUtf8(file: File): Read = try {
@@ -532,16 +720,21 @@ internal object FileJournal {
         Read.Unreadable(t.javaClass.simpleName)
     }
 
-    /** Best-effort directory fsync; unsupported platforms are simply weaker, not wrong. */
+    /**
+     * Directory fsync. The rename is only authoritative once the directory entry is on the
+     * plate, so a failure is surfaced to the caller (a staging failure refuses the switch, a
+     * parent failure after the switch classifies the outcome as Indeterminate).
+     */
     private fun fsyncDir(dir: File) {
-        try {
-            FileChannel.open(dir.toPath(), java.nio.file.StandardOpenOption.READ).use { ch ->
-                ch.force(true)
-            }
-        } catch (t: Throwable) {
-            // Directory fsync is unreachable on some JVMs/platforms; the rename + file fsyncs
-            // still give the commit its ordering.
+        if (FileJournal.faults.failStagingDirFsyncOnce && dir.name.endsWith(STAGING_SUFFIX)) {
+            FileJournal.faults.failStagingDirFsyncOnce = false
+            throw IOException("injected staging directory fsync failure")
         }
+        if (FileJournal.faults.failParentDirFsyncOnce && !dir.name.endsWith(STAGING_SUFFIX)) {
+            FileJournal.faults.failParentDirFsyncOnce = false
+            throw IOException("injected parent directory fsync failure")
+        }
+        FileChannel.open(dir.toPath(), java.nio.file.StandardOpenOption.READ).use { ch -> ch.force(true) }
     }
 
     /**

@@ -161,6 +161,16 @@ object PassJournal {
      */
     internal fun finShardOf(id: Long): Int = ((id - 1L) / FIN_PAGE_MAX).toInt()
 
+    /**
+     * r60-A (G4): page keys are Ints in the file/witness grammar, so the largest id this build
+     * may ever RESERVE is the last id of page [Int.MAX_VALUE] — 2^38. Allocation refuses above
+     * it (never a narrowed negative page key), and the boundary id itself still round-trips.
+     */
+    internal const val MAX_FIN_ID: Long = (Int.MAX_VALUE.toLong() + 1L) * FIN_PAGE_MAX
+
+    /** Page ownership of the flat predecessor layout (generation zero): id modulo 32. */
+    internal fun legacyFinShardOf(id: Long): Int = (id % FIN_SHARDS).toInt()
+
     /** Sequence room per boot. Far above any plausible number of passes in one process. */
     private const val BOOT_SPAN = 1_000_000L
 
@@ -497,6 +507,9 @@ object PassJournal {
             st.interruptNoted
         )
         if (floor < 0L) return null
+        // r60-A (G4): the id space is bounded by the Int page keys — refuse BEFORE reserving
+        // instead of publishing a generation whose page key narrowed into a negative number.
+        if (floor > MAX_FIN_ID) return null
         var seed = st.boot
         var seq = st.seq
         if (seed <= 0L || seq < 0L || seq >= BOOT_SPAN) {
@@ -521,6 +534,7 @@ object PassJournal {
             if (++guard > 4_096) break
         }
         if (candidate <= 0L) return null
+        if (candidate > MAX_FIN_ID) return null          // checked: no page key can narrow
         return candidate
     }
 
@@ -544,9 +558,25 @@ object PassJournal {
                         Log.w(TAG, "begin #$id refused: $why")
                         return@withSession false
                     }
+                    // r60-A (G5): an ACTIVE reservation belongs to its owner. Only an explicitly
+                    // authenticated idempotent retrigger (the SAME owner token) may replace a
+                    // live owner's START stamp; a second context must not steal a paused pass.
+                    val lease = reconciled.ownership[id]
+                    if (reconciled.pending?.id == id && lease != null &&
+                        lease.leaseUntilMs > nowMs() && lease.token != ownerFor(context)
+                    ) {
+                        Log.w(TAG, "begin #$id refused: a live owner holds the reservation")
+                        return@withSession false
+                    }
                     val next = reconciled.copy(
                         boot = id / BOOT_SPAN, seq = id % BOOT_SPAN, lastId = id,
                         pending = StartMarker(id, startedMs),
+                        // r60-A (G5): the SAME START construction as startPass — a durable
+                        // owner lease rides the marker, and a validated START supersedes any
+                        // historical malformed-start flag instead of persisting both.
+                        ownership = reconciled.ownership +
+                            (id to OwnerLease(ownerFor(context), nowMs() + OWNER_LEASE_MS)),
+                        startMalformed = false,
                         reserved = reconciled.reserved + id
                     )
                     commit(context, session, load, next) == Tx.Saved
@@ -1370,6 +1400,11 @@ object PassJournal {
             // set (dedup=0) or an id this store never issued cannot authorize a claim: the
             // alert would either duplicate a published pass or invent an identity.
             if (!st.dedupKnown) return@withSession DeliveryClaim.Unreadable("dedup evidence unreadable")
+            // r60-A (G7): a claim is a RECOVERY boundary too — an incomplete ring cannot
+            // authorize a publication, because the completion it would alert is not evidence.
+            if (!st.historyKnown) {
+                return@withSession DeliveryClaim.Unreadable("history evidence incomplete")
+            }
             if (!deliveryIdentityKnown(st, id)) {
                 return@withSession DeliveryClaim.Unreadable("pass #$id not known to this store")
             }
@@ -1400,7 +1435,7 @@ object PassJournal {
     /** r59-A (F6): an id may be claimed for delivery only if this store issued it. */
     private fun deliveryIdentityKnown(st: Snap, id: Long): Boolean =
         id <= st.lastId && (id in st.fin || id in st.finLegacy || id in st.reserved ||
-            st.completed?.id == id)
+            id in st.retired || st.completed?.id == id)
 
     /**
      * Record the outcome of the platform call that [beginDelivery] authorized.
@@ -1422,11 +1457,25 @@ object PassJournal {
             val load = loadState(context, session)
             if (load !is Load.Ok) return@withSession
             val st = load.state
+            // r60-A (G7): an acknowledgement is evidence about a REAL, issued identity. It is
+            // never recorded over incomplete dedup/history evidence nor for an identity this
+            // store never handed out — that is how a false FAILED warning used to be
+            // manufactured. A FAILED outcome of an issued-but-unsaved pass still records its
+            // attempt (the start survived even when the completion did not).
+            if (!st.dedupKnown || !st.historyKnown) return@withSession
+            if (!deliveryIdentityKnown(st, id)) return@withSession
             val attempts = if (st.delivery.id == id) st.delivery.attempts else 1
             val accepted = state == DeliveryState.ACCEPTED
             val next = if (st.delivery.id != 0L && id < st.delivery.id) {
                 // Superseded: the newer claim stands; only the posted marker may advance.
                 st.copy(alertPosted = if (accepted) maxOf(st.alertPosted, id) else st.alertPosted)
+            } else if (st.delivery.id == id && st.delivery.state == DeliveryState.ACCEPTED) {
+                // r60-A (G7): the accepted ack is MONOTONIC. A late failure of the same
+                // platform call cannot relabel a delivery that is already proven posted.
+                st.copy(
+                    delivery = st.delivery.copy(attempts = maxOf(st.delivery.attempts, attempts)),
+                    alertPosted = maxOf(st.alertPosted, id)
+                )
             } else {
                 st.copy(
                     delivery = Delivery(id, state, attempts),
@@ -1446,6 +1495,12 @@ object PassJournal {
      */
     fun pendingAlert(context: Context): Completion? {
         val st = snapshotOf(context) ?: return null
+        // r60-A (G7): recovery is a claim boundary — complete history and dedup evidence are
+        // REQUIRED. Separator-only or unknown history authorizes NO platform call at all.
+        if (!st.historyKnown || !st.dedupKnown) return null
+        // G7: an identity-less attempt counter is ambiguous legacy evidence. It authorizes NO
+        // recovery publication (it used to post 4102 straight out of `0:FAILED:1`).
+        if (st.delivery.state != DeliveryState.NONE && st.delivery.id <= 0L) return null
         val c = st.completed ?: return null
         if (c.id <= st.alertPosted) return null
         val d = st.delivery
@@ -1600,7 +1655,13 @@ object PassJournal {
     }
 
     private fun loadImage(context: Context, session: FileJournal.Session): Load {
-        val generations = session.generations()
+        // r60-A (G1): the listing is TYPED evidence. An UNREADABLE listing is never "no
+        // published generation" — it refuses the load (so no writer can migrate over the
+        // journal); only a SUCCESSFUL empty listing reaches the generation-zero flat layout.
+        val generations = when (val listing = session.generationListing()) {
+            is FileJournal.Session.Listing.Unreadable -> return Load.Unreadable
+            is FileJournal.Session.Listing.Ok -> listing.generations
+        }
         if (generations.isNotEmpty()) {
             // r59-A (F1): only PUBLISHED generations compete; staging debris from an interrupted
             // commit is invisible. The newest one is authoritative — if it does not verify, the
@@ -1608,9 +1669,10 @@ object PassJournal {
             // rolling back to a generation that knows less.
             return decodeGeneration(session, generations.first())
         }
-        // Pre-r59 flat layout (generation 0): the image directly in the journal directory.
+        // Pre-r59 flat layout (generation 0, written by the pinned 414152b release): the image
+        // directly in the journal directory, OWUHED by its v1 witness and modulo-32 pages.
         return when (val image = session.readLegacyImage()) {
-            is FileJournal.Read.Ok -> decodeWithPages(session, null, image.text)
+            is FileJournal.Read.Ok -> decodePredecessorFlat(session, image.text)
             is FileJournal.Read.Unreadable -> Load.Unreadable
             FileJournal.Read.Absent -> when (val witness = session.readLegacyWitness()) {
                 // E6: a WITNESS without the image means the store WAS initialized and the
@@ -1623,6 +1685,41 @@ object PassJournal {
                 FileJournal.Read.Absent -> migrate(context)
             }
         }
+    }
+
+    /**
+     * r60-A (G2): the generation-zero predecessor decoder.
+     *
+     * The immediately preceding release (414152b) wrote the SAME flat layout but kept fin
+     * entries on 32 MODULO shards and vouched for the image with a `witness v1` (image digest
+     * only). The block decoder refuses those pages, so a completed journal from the last
+     * build could not be opened at all. This decoder verifies the v1 witness and the image
+     * digest under the predecessor's original rules, accepts modulo-32 page ownership (and
+     * the already-compatible block page when they coincide), and REPARTITIONS the entries
+     * into the block layout in memory — the next commit publishes it as one generation.
+     */
+    private fun decodePredecessorFlat(session: FileJournal.Session, imageText: String): Load {
+        val witnessText = when (val w = session.readLegacyWitness()) {
+            is FileJournal.Read.Ok -> w.text
+            is FileJournal.Read.Unreadable -> return Load.Unreadable
+            FileJournal.Read.Absent -> return Load.Invalid("predecessor witness missing")
+        }
+        val witnessSha = parsePredecessorWitness(witnessText)
+            ?: return Load.Invalid("predecessor witness malformed")
+        if (FileJournal.sha256Hex(imageText) != witnessSha) {
+            return Load.Invalid("predecessor image does not match its witness")
+        }
+        return decodeWithPages(session, null, imageText, witness = null, predecessorOwnership = true)
+    }
+
+    /** The predecessor's witness: `witness v1` / `rev=<n>` / `sha256(image)` — nothing else. */
+    private fun parsePredecessorWitness(text: String): String? {
+        val lines = text.split('\n')
+        if (lines.size != 3 || lines[0] != "witness v1") return null
+        if (!lines[1].startsWith("rev=")) return null
+        if (lines[1].removePrefix("rev=").toLongOrNull()?.takeIf { it >= 0L } == null) return null
+        val sha = lines[2].removePrefix("sha=").takeIf { lines[2].startsWith("sha=") } ?: return null
+        return sha.takeIf { SHA256_HEX.matches(it) }
     }
 
     /**
@@ -1710,7 +1807,8 @@ object PassJournal {
         session: FileJournal.Session,
         generation: Long?,
         imageText: String,
-        witness: Witness? = null
+        witness: Witness? = null,
+        predecessorOwnership: Boolean = false
     ): Load {
         val parsed = decode(imageText, strict = true)
         val rec = when (parsed) {
@@ -1745,6 +1843,7 @@ object PassJournal {
         val pageShas = HashMap<Int, String>()
         val parsedPages = LinkedHashMap<Int, List<Pair<Long, String>>>()
         val seen = HashSet<Long>()
+        val predecessorEntries = LinkedHashMap<Long, String>()
         for ((page, expected) in manifestByPage) {
             val r = if (generation == null) session.readLegacyPage(page)
             else session.readPage(generation, page)
@@ -1756,21 +1855,33 @@ object PassJournal {
                         return Load.Invalid("fin page $page malformed")
                     }
                     val sha = FileJournal.sha256Hex(r.text)
-                    if (entries.size > FIN_PAGE_MAX) return Load.Invalid("fin page $page too large")
+                    if (entries.size > FIN_PAGE_MAX && !predecessorOwnership) {
+                        return Load.Invalid("fin page $page too large")
+                    }
                     if (entries.size != expected.first || sha != expected.second) {
                         return Load.Invalid("fin page $page manifest mismatch")
                     }
                     if (witness != null && witness.pageShas[page] != sha) {
                         return Load.Invalid("fin page $page does not match the witness")
                     }
-                    pages[page] = r.text
-                    pageShas[page] = sha
-                    parsedPages[page] = entries.toList()
+                    // r60-A (G2): a predecessor page is validated but NOT indexed under its
+                    // modulo shard — the entries are repartitioned into block pages below.
+                    if (!predecessorOwnership) {
+                        pages[page] = r.text
+                        pageShas[page] = sha
+                        parsedPages[page] = entries.toList()
+                    } else {
+                        for ((id, digest) in entries) predecessorEntries[id] = digest
+                    }
                     Work.pagesLoaded.incrementAndGet()
                     for ((id, digest) in entries) {
                         if (!seen.add(id)) return Load.Invalid("duplicate fin entry for #$id")
-                        // r59-A (F5): page OWNERSHIP — an entry belongs to its shard.
-                        if (finShardOf(id) != page) return Load.Invalid("fin entry #$id in wrong page")
+                        // r59-A (F5): page OWNERSHIP — an entry belongs to its shard. The flat
+                        // generation zero used modulo-32 ownership, which is the ONLY other
+                        // rule accepted here (its entries still repartition into block pages).
+                        val owned = finShardOf(id) == page ||
+                            (predecessorOwnership && legacyFinShardOf(id) == page)
+                        if (!owned) return Load.Invalid("fin entry #$id in wrong page")
                         if (!digestValid(digest)) return Load.Invalid("fin digest for #$id")
                     }
                 }
@@ -1779,16 +1890,32 @@ object PassJournal {
             }
         }
         // Foreign debris or a torn commit: a page file the image does not vouch for is fatal.
-        if (session.presentPageNames(generation) != manifestByPage.keys) {
+        // r60-A (G1): the page enumeration is TYPED as well — an unreadable listing is an
+        // unresolved authority, never an empty page set that matches nothing/everything.
+        val names = when (val l = session.pageNames(generation)) {
+            is FileJournal.Session.PageNames.Unreadable -> return Load.Unreadable
+            is FileJournal.Session.PageNames.Ok -> l.pages
+        }
+        if (names != manifestByPage.keys) {
             return Load.Invalid("fin page set does not match manifest")
         }
         // r59-B (F13): the pages were parsed ONCE above for validation — the index is built
         // from those parsed entries instead of re-parsing and re-sorting the payloads.
-        val fin = FinIndex.fromParsedPages(parsedPages, pages, pageShas)
+        // r60-A (G2): the flat predecessor's entries were verified under modulo-32 ownership;
+        // the BLOCK index is repartitioned from them in memory (published next commit).
+        val fin = if (predecessorOwnership) {
+            FinIndex.of(predecessorEntries.map { (id, digest) -> id to digest })
+        } else {
+            FinIndex.fromParsedPages(parsedPages, pages, pageShas)
+        }
         val state = rec.state.copy(fin = fin)
         // r59-A (F5): ONE validator, run here before Load.Ok and again before every commit.
         validateCandidate(state, fin)?.let { return Load.Invalid(it) }
-        return Load.Ok(state, pageShas, generation = generation)
+        return Load.Ok(
+            state,
+            if (predecessorOwnership) emptyMap() else pageShas,
+            generation = generation
+        )
     }
 
     /**
@@ -1810,13 +1937,23 @@ object PassJournal {
         if (st.lastId < 0L || st.interruptNoted < 0L || st.alertState < 0L || st.alertPosted < 0L) {
             return "watermark range"
         }
+        // r60-A (G4): ids this record claims must stay inside the representable page space.
+        if (st.lastId > MAX_FIN_ID || st.reserved.any { it > MAX_FIN_ID } ||
+            st.retired.any { it > MAX_FIN_ID } || st.finLegacy.any { it > MAX_FIN_ID }
+        ) {
+            return "identity above the supported id range"
+        }
+        // r60-A (G5): a malformed MARKER flag and a VALID record of the same group are a
+        // contradiction the strict decoder itself rejects — never adopt or commit both.
+        if (st.startMalformed && st.pending != null) return "startMalformed with a pending marker"
+        if (st.doneMalformed && st.completed != null) return "doneMalformed with a completion"
         if (st.reserved.any { it <= 0L } || st.retired.any { it <= 0L } || st.finLegacy.any { it <= 0L }) {
             return "identity range"
         }
         if (st.reserved.intersect(st.retired).isNotEmpty()) return "reservation is simultaneously retired"
         val finIds = HashSet<Long>()
         for ((id, digest) in fin.entries()) {
-            if (id <= 0L) return "fin identity"
+            if (id <= 0L || id > MAX_FIN_ID) return "fin identity"
             if (!digestValid(digest)) return "fin digest for #$id"
             if (!finIds.add(id)) return "duplicate fin entry for #$id"
         }
@@ -1854,11 +1991,17 @@ object PassJournal {
         return validateDeliveryTable(st)
     }
 
-    /** r59-A (F6): the full delivery transition table. */
+    /** r59-A (F6) → r60-A (G7): the full delivery transition table. */
     private fun validateDeliveryTable(st: Snap): String? {
         val d = st.delivery
         if (d.id < 0L || d.attempts < 0) return "delivery range"
         if (d.id > st.lastId) return "delivery above the ordering floor"
+        // r60-A (G7): the posted watermark is PROOF of a platform post, so it must name an id
+        // this store actually issued and completed (never 0 with a pending intent, never an
+        // identity that was never allocated).
+        if (st.alertPosted > 0L && !deliveryCompletionKnown(st, st.alertPosted)) {
+            return "posted watermark without a completion"
+        }
         when (d.state) {
             DeliveryState.NONE -> {
                 if (d.id != 0L) return "delivery NONE with an identity"
@@ -1866,45 +2009,95 @@ object PassJournal {
             }
             DeliveryState.ACCEPTED -> {
                 if (d.id <= 0L) return "accepted delivery without identity"
+                if (!deliveryCompletionKnown(st, d.id)) return "accepted delivery unissued"
                 if (d.attempts !in 1..MAX_DELIVERY_ATTEMPTS) return "accepted delivery without attempts"
                 if (st.alertPosted < d.id) return "accepted delivery not posted"
             }
             DeliveryState.ATTEMPTED, DeliveryState.FAILED, DeliveryState.UNCONFIRMED -> {
                 if (d.attempts !in 1..MAX_DELIVERY_ATTEMPTS) return "delivery attempts out of range"
-                if (d.id > 0L && st.alertState < d.id) return "delivery above the alert state"
+                if (d.id == 0L) {
+                    // E4's identity-less historical attempt COUNTER: durable evidence of failed
+                    // alerts, but no identity and therefore no claim/recovery authorization
+                    // (pendingAlert refuses to publish from it).
+                    return null
+                }
+                // r60-A (G7): a non-NONE state is an ATTEMPT on a REAL, issued identity —
+                // never an id this store never handed out.
+                if (!deliveryIdentityKnown(st, d.id)) return "delivery attempt unissued"
+                if (st.alertState < d.id) return "delivery above the alert state"
+                // An UNFINISHED attempt cannot sit on top of proof it was already posted.
+                if (st.alertPosted >= d.id) return "pending attempt already posted"
             }
         }
         if (st.alertPosted > st.alertState) return "posted above the alert state"
         return null
     }
 
+    /** r60-A (G7): the identity has durable COMPLETION evidence in this store. */
+    private fun deliveryCompletionKnown(st: Snap, id: Long): Boolean =
+        id > 0L && id <= st.lastId &&
+            (id in st.fin || id in st.finLegacy || st.completed?.id == id)
+
     /**
-     * r59-A (F5/F6): normalisation for MIGRATION ONLY. A predecessor record predates the
-     * strict relations: watermarks it never maintained are raised to cover the ids it did
-     * record (never lowered), the delivery tuple is put into its nearest strict-valid shape
-     * using only the evidence that exists, and the ordering floor covers every mentioned id.
+     * r59-A (F5/F6) → r60-A (G7): normalisation for MIGRATION ONLY, and it INVENTS NOTHING.
+     *
+     * A predecessor record predates the strict relations, so its delivery tuple is reduced to
+     * what its own evidence proves: no attempt counter and no posted proof means NO delivery
+     * (the old code promoted ACCEPTED with zero attempts into a fabricated attempt); a
+     * never-issued identity is dropped rather than adopted; the flat identity-less attempt
+     * COUNTER stays a counter and never authorizes a recovery publication; a pending attempt
+     * beside its own posted watermark keeps the attempt and drops the contradictory watermark;
+     * an accepted claim without posted proof is an UNCONFIRMED attempt, never a posted one.
+     * Watermarks only ever rise to cover ids the record itself mentions, and the ordering floor
+     * still covers every mentioned id so nothing is re-issued.
      */
     private fun normaliseMigrated(s: Snap): Snap {
         var d = s.delivery
-        if (d.attempts > MAX_DELIVERY_ATTEMPTS) d = d.copy(attempts = MAX_DELIVERY_ATTEMPTS)
         if (d.attempts < 0) d = d.copy(attempts = 0)
-        d = when {
-            d.state == DeliveryState.NONE && d.id > 0L ->
+        if (d.attempts > MAX_DELIVERY_ATTEMPTS) d = d.copy(attempts = MAX_DELIVERY_ATTEMPTS)
+        var alertPosted = s.alertPosted
+        if (d.state == DeliveryState.NONE) {
+            // A bare historical attempt counter / id with no state is failure evidence, not a
+            // delivery: it keeps its attempts and never gains a posted watermark.
+            d = if (d.id > 0L || d.attempts > 0) {
                 d.copy(state = DeliveryState.FAILED, attempts = maxOf(1, d.attempts))
-            d.state == DeliveryState.NONE && d.attempts > 0 -> d.copy(state = DeliveryState.FAILED)
-            d.state == DeliveryState.ACCEPTED && d.id <= 0L ->
-                d.copy(state = DeliveryState.UNCONFIRMED, attempts = maxOf(1, d.attempts))
-            d.state != DeliveryState.NONE && d.attempts < 1 -> d.copy(attempts = 1)
-            else -> d
+            } else Delivery()
         }
-        val alertState = maxOf(s.alertState, s.alertPosted, d.id, s.completed?.id ?: 0L)
-        val alertPosted = if (d.state == DeliveryState.ACCEPTED) maxOf(s.alertPosted, d.id)
-        else minOf(s.alertPosted, alertState)
+        if (d.state != DeliveryState.NONE && d.id <= 0L) {
+            // E4: the flat predecessor kept ONE identity-less attempt counter. It stays a
+            // counter (never an invented identity, never a posted/accepted fact) and, being
+            // ambiguous, it authorizes NO recovery publication (see pendingAlert).
+            d = d.copy(attempts = maxOf(1, d.attempts))
+            if (d.state == DeliveryState.ACCEPTED) d = d.copy(state = DeliveryState.UNCONFIRMED)
+        } else if (d.state != DeliveryState.NONE && !deliveryIdentityKnown(s, d.id)) {
+            // An identity this store never issued: there is no delivery RECORD to keep. The id
+            // still raises the ordering floor below.
+            d = Delivery()
+        } else if (d.state != DeliveryState.NONE && d.attempts < 1) {
+            // Zero attempt evidence. Only PROOF of posting keeps an accepted ack; everything
+            // else is simply "no delivery recorded" — never a fabricated attempt.
+            d = if (d.state == DeliveryState.ACCEPTED && alertPosted >= d.id) {
+                d.copy(attempts = 1)
+            } else Delivery()
+        } else if (d.state == DeliveryState.ACCEPTED && alertPosted < d.id) {
+            // An accepted outcome with no posted proof: the attempts are real, the acceptance
+            // is not — it stays an unconfirmed attempt and the watermark is NOT raised.
+            d = d.copy(state = DeliveryState.UNCONFIRMED)
+        } else if (d.state != DeliveryState.ACCEPTED && alertPosted >= d.id) {
+            // A pending attempt on top of its own posted watermark: keep the attempt, drop the
+            // contradictory watermark (recovery may genuinely post again).
+            alertPosted = 0L
+        }
+        val alertState = maxOf(
+            s.alertState, alertPosted, d.id, s.completed?.id ?: 0L
+        )
+        alertPosted = if (d.state == DeliveryState.ACCEPTED) maxOf(alertPosted, d.id)
+        else minOf(alertPosted, alertState)
         // r59-A (F3/F5): finalised evidence is part of the ordering floor too — a sharded or
         // adopted fin id above `last` must fence the next allocation, never be re-issued.
         val lastId = maxOf(
             s.lastId, alertState, alertPosted, d.id, s.interruptNoted,
-            s.completed?.id ?: 0L, s.creditId,
+            s.completed?.id ?: 0L, s.creditId, s.delivery.id,
             s.finLegacy.maxOrNull() ?: 0L, s.fin.lastId
         )
         return s.copy(delivery = d, alertState = alertState, alertPosted = alertPosted, lastId = lastId)
@@ -1950,7 +2143,7 @@ object PassJournal {
         val parsed = decode(blob, strict = false)
         val predecessor = when (parsed) {
             is Parsed.Ok -> parsed.result
-            is Parsed.Bad -> return Load.Invalid("predecessor journal malformed")
+            is Parsed.Bad -> return Load.Invalid("predecessor journal malformed: ${parsed.reason}")
         }
         var state = predecessor.state
         // E2: an ACKNOWLEDGED pending marker in a predecessor record is retired historical
@@ -2112,9 +2305,10 @@ object PassJournal {
         // PRESENT but unreadable refuses the adoption — defaulting it to zero reopened
         // retired ids. Absent keys stay legal (an older shape of the store).
         val startIdRead = SafeStore.readLongValue(context, KEY_START_ID)
-        // A readable-but-garbled marker stays the historical INVALID presentation (never a
-        // fake interruption); only a genuine storage fault on an existing key refuses.
-        if (startIdRead == SafeStore.ReadResult.Unreadable && SafeStore.contains(context, KEY_START_ID)) {
+        // r60-A (G6): read the member ONCE and trust its TYPE. Unreadable is unresolved
+        // evidence — it refuses the adoption; there is NO second contains() probe whose own
+        // failure would launder the fault into "no such key" and re-issue the identity.
+        if (startIdRead == SafeStore.ReadResult.Unreadable) {
             return refused("start marker")
         }
         val notedRead = SafeStore.readLongValue(context, KEY_INTERRUPT_NOTED)
@@ -2145,10 +2339,26 @@ object PassJournal {
         }
         // Ordering seed: adopt the legacy boot/seq mirrors when readable and sane; a corrupt
         // or missing seed is rebuilt from the ordering floor (see [allocate]).
-        val legacyBoot = (SafeStore.readLongValue(context, KEY_BOOT) as? SafeStore.ReadResult.Present)
-            ?.value?.takeIf { it > 0L } ?: 0L
-        val legacySeq = (SafeStore.readLongValue(context, KEY_SEQ) as? SafeStore.ReadResult.Present)
-            ?.value?.takeIf { it >= 0L } ?: 0L
+        // r60-A (G6): each member is read ONCE into a typed result. An UNREADABLE member
+        // refuses the adoption (it used to default to 0 and hand out 1000001). A readable but
+        // out-of-range seed is NORMALIZED to "no usable seed" before any commit — the ordering
+        // floor below still fences every imported id — instead of being committed as-is by an
+        // auxiliary writer and only then failing the strict cold decode.
+        val bootRead = SafeStore.readLongValue(context, KEY_BOOT)
+        val seqRead = SafeStore.readLongValue(context, KEY_SEQ)
+        if (bootRead !is SafeStore.ReadResult.Present && bootRead !is SafeStore.ReadResult.Absent) {
+            return refused("boot")
+        }
+        if (seqRead !is SafeStore.ReadResult.Present && seqRead !is SafeStore.ReadResult.Absent) {
+            return refused("sequence")
+        }
+        val bootValue = (bootRead as? SafeStore.ReadResult.Present)?.value ?: 0L
+        val seqValue = (seqRead as? SafeStore.ReadResult.Present)?.value ?: 0L
+        // `boot * BOOT_SPAN + seq` must stay inside Long, so an oversized boot is no seed too.
+        val seedUsable = bootValue > 0L && seqValue in 0L until BOOT_SPAN &&
+            bootValue <= (Long.MAX_VALUE / BOOT_SPAN) - 1
+        val legacyBoot = if (seedUsable) bootValue else 0L
+        val legacySeq = if (seedUsable) seqValue else 0L
         // Delivery watermarks: posted / alert-intent / delivery triple, validated as a WHOLE
         // group (E5): any member that is present-but-unreadable refuses the adoption instead
         // of defaulting to zero (which re-dispatched alerts and reused ids).
@@ -2182,7 +2392,15 @@ object PassJournal {
             SafeStore.ReadResult.Absent -> Count.Absent
             else -> Count.Unknown
         }
-        val explicitLegacy = (legacyRaw as? SafeStore.ReadResult.Present)?.value?.toIntOrNull()
+        val explicitLegacy = when (legacyRaw) {
+            // r60-A (G6): the provenance counter is read ONCE. Unreadable stays UNKNOWN and
+            // refuses the adoption (it used to become "unknown" yet still be committed over).
+            // A readable NEGATIVE/garbled total is not a count: it becomes EXPLICITLY UNKNOWN
+            // provenance (never a committed -1) while the readable live total still survives.
+            is SafeStore.ReadResult.Present -> legacyRaw.value.toIntOrNull()?.takeIf { it >= 0 }
+            SafeStore.ReadResult.Absent -> null
+            else -> return refused("legacy count")
+        }
         val countKnown = (count as? Count.Value)?.n
         val priorEvidence = count != Count.Absent || legacyRaw is SafeStore.ReadResult.Present ||
             finLegacy.isNotEmpty() || creditId > 0L || lastRun > 0L ||
@@ -2199,6 +2417,9 @@ object PassJournal {
         if (freshStore) liveCount = Count.Value(0)
         val legacy = when {
             explicitLegacy != null -> explicitLegacy
+            // r60-A (G6): a provenance counter that is PRESENT but not a non-negative count is
+            // explicitly UNKNOWN — the readable live total is never borrowed as provenance.
+            legacyRaw is SafeStore.ReadResult.Present -> null
             countKnown != null -> countKnown
             priorEvidence -> null
             else -> 0
