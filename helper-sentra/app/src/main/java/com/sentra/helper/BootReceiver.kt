@@ -36,6 +36,8 @@ class BootReceiver : BroadcastReceiver() {
         EnforcementWorker.schedule(app)                               // WorkManager twin (survives our kill)
         EnforcementWorker.kickOnce(app)                               // one immediate autonomous pass
         WatcherService.start(app)                                     // 2-min FG watchdog over the kill window
+        // P0-04: an interrupted pre-reboot check and an unposted alert are settled first.
+        Remediation.recover(app)
 
         if (Enforcer.isDeviceOwner(app)) {
             Enforcer.hardenIfDeviceOwner(app)                         // rebuild DO hardening after reboot

@@ -24,12 +24,16 @@ import android.widget.Toast
 class MainActivity : Activity() {
 
     private lateinit var root: LinearLayout
+    /** P0-04 test seam: the notes the last [render] produced, in order (JVM-assertable). */
+    val lastRenderedNotes = mutableListOf<String>()
     private val pad by lazy { (18 * resources.displayMetrics.density).toInt() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Notifier.ensureChannels(this)
         requestNotificationPermissionIfNeeded()
+        // P0-04: surface an interrupted check and re-post a lost alert before rendering.
+        Remediation.recover(this)
         EnforcementJob.schedule(this)
         EnforcementWorker.schedule(this)
         render()
@@ -94,24 +98,30 @@ class MainActivity : Activity() {
             )
         }
         addButton("Repair Pinardin NOW") {
-            val result = Remediation.run(this, "manual", force = true)
-            val msg = when {
-                // null now means ONLY "debounced" (skipped). Failed/crashed passes return a
-                // real outcome with an honest verdict — never dressed up as a skip.
-                result == null -> "Skipped (another repair ran just now) — try again in a second"
-                // r15: render OUR OWN PASS's frozen report — the Pair returned to us. A
-                // concurrent job's newer report can no longer hijack this toast, and our
-                // failure report replaces any stale success.
-                else -> when (result.second.action) {
-                    Reporter.Action.BUMP_AND_ALERT, Reporter.Action.ALERT_ONLY,
-                    Reporter.Action.ALERT_STILL_DOWN, Reporter.Action.LISTENER_DOWN,
-                    Reporter.Action.ADMIN_OFF, Reporter.Action.PACKAGE_SUSPENDED ->
-                        result.second.title.substringAfter("Pinardin ")
-                    Reporter.Action.CANCEL_AND_QUIET -> "No changes recorded" // not a health claim
+            // P0-04: off the UI thread — the pass and its publication run on the ordered queue,
+            // the result comes back on the main thread.
+            Toast.makeText(this, "Repair started", Toast.LENGTH_SHORT).show()
+            Remediation.request(this, "manual", force = true) { result ->
+                val msg = when {
+                    // null now means ONLY "debounced" (skipped). Failed/crashed passes return a
+                    // real outcome with an honest verdict — never dressed up as a skip.
+                    result == null -> "Skipped (another repair ran just now) — try again in a second"
+                    // r15: render OUR OWN PASS's frozen report — the Pair returned to us. A
+                    // concurrent job's newer report can no longer hijack this toast, and our
+                    // failure report replaces any stale success.
+                    else -> when (result.second.action) {
+                        Reporter.Action.BUMP_AND_ALERT, Reporter.Action.ALERT_ONLY,
+                        Reporter.Action.ALERT_STILL_DOWN, Reporter.Action.LISTENER_DOWN,
+                        Reporter.Action.ADMIN_OFF, Reporter.Action.PACKAGE_SUSPENDED ->
+                            result.second.title.substringAfter("Pinardin ") +
+                                if (result.second.saved) "" else " · result not saved"
+                        // not a health claim
+                        Reporter.Action.CANCEL_AND_QUIET -> "No changes recorded"
+                    }
                 }
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                render()
             }
-            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-            render()
         }
         addButton("Start 2-minute watchdog (foreground)") {
             WatcherService.start(this)
@@ -156,6 +166,38 @@ class MainActivity : Activity() {
             }
         }
         addButton("Open battery optimisation screen") { OemLauncher.launchBattery(this) }
+
+        addSection("Result")
+        // P0-04: the journal is rendered as its own block, so a saved result, an interrupted
+        // check and an unsaved result are never conflated with each other or with the log.
+        val journal = PassJournal.state(this)
+        when {
+            journal.inFlight -> addNote("Check in progress …")
+            journal.startState == EventLog.FieldState.UNREADABLE ->
+                addNote("⚠ Check state unavailable (storage unreadable) — a saved result, if any, is shown below.")
+            journal.interrupted -> addNote(
+                "⚠ Last check INTERRUPTED (started ${journal.start?.let { RingLog.stamp(it.startedMs) } ?: "time unknown"})" +
+                    " — no saved result for it. The completed check below is historical."
+            )
+            journal.startState == EventLog.FieldState.INVALID ->
+                addNote("⚠ Check start record malformed — an unfinished check cannot be ruled out.")
+        }
+        if (Remediation.lastPassUnsaved) {
+            addNote("⚠ Result not saved (storage unavailable) — the last completed check below is older.")
+        }
+        when {
+            journal.completed != null -> addNote(
+                "Last ${if (journal.interrupted) "historical" else "completed"} check: ${journal.completed.line}"
+            )
+            journal.completionState == EventLog.FieldState.UNREADABLE ->
+                addNote("Last completed check unavailable (storage unreadable).")
+            journal.completionState == EventLog.FieldState.INVALID ->
+                addNote("Last completed check unavailable (record malformed).")
+        }
+        if (journal.legacyCount != null) {
+            addNote("${journal.legacyCount} of the counted fixes predate the audit credit rule (provenance unverified).")
+        }
+        if (journal.legacyInvalid) addNote("Legacy fix count unreadable (record malformed).")
 
         addSection("Enforcement log (last ${RingLog.CAP})")
         // r47 (review 46): ONE snapshot, read once, rendered only from its validated fields.
@@ -236,6 +278,7 @@ class MainActivity : Activity() {
     }
 
     private fun addSection(text: String) {
+        lastRenderedNotes += "§ $text"
         val tv = TextView(this)
         tv.text = text.uppercase()
         tv.textSize = 13f
@@ -270,6 +313,7 @@ class MainActivity : Activity() {
     }
 
     private fun addNote(text: String) {
+        lastRenderedNotes += text
         val tv = TextView(this)
         tv.text = text
         tv.textSize = 13f

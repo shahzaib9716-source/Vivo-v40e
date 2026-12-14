@@ -502,10 +502,14 @@ object Reporter {
         /** r50: frozen, domain-labeled verified count wording ('' = none derived). */
         val counts: String = "",
         /** r50: the boot-log line frozen with the report — boot re-derives NOTHING. */
-        val bootLine: String = ""
+        val bootLine: String = "",
+        /** P0-04: the pass identity this report belongs to (0 = not pass-bound). */
+        val passId: Long = 0L,
+        /** P0-04: the outcome record could not be committed — never claim it was saved. */
+        val saved: Boolean = true
     )
 
-    fun freeze(finalized: EnforceOutcome, after: Health?): PassReport {
+    fun freeze(finalized: EnforceOutcome, after: Health?, passId: Long = 0L): PassReport {
         val d = decide(finalized, after)
         val (kind, qualification) = classify(finalized, after, d)
         // r50: the counts and the boot line are FROZEN here — boot consumes this wording
@@ -524,6 +528,6 @@ object Reporter {
             else -> "boot: ${d.title}"
         }
         return PassReport(d.action, d.title, d.body, kind, qualification,
-            scopeFacts(finalized, after), counts, bootLine)
+            scopeFacts(finalized, after), counts, bootLine, passId)
     }
 }

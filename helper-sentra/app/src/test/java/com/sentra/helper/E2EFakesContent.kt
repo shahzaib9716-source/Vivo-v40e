@@ -9,6 +9,8 @@ class ContentResolver
 class FakePrefs : android.content.SharedPreferences {
     val data = LinkedHashMap<String, Any>()
     var failWrites = false
+    /** Keys whose presence in a staged commit makes that commit fail (storage dies per record). */
+    var failWriteForKeys: Set<String> = emptySet()
     /** Number of durable write operations (commit/apply) that actually landed. */
     var writes = 0
     /** Key whose every read throws (persistent storage fault). */
@@ -56,16 +58,27 @@ class FakePrefs : android.content.SharedPreferences {
 
     inner class Editor : android.content.SharedPreferences.Editor {
         val ops = LinkedHashMap<String, Any>()
+        /** Keys removed in this transaction, applied after [ops] so a remove wins. */
+        val removed = LinkedHashSet<String>()
         override fun putString(k: String, v: String?) = apply { if (v != null) ops[k] = v }
         override fun putStringSet(k: String, v: MutableSet<String>?) = apply { if (v != null) ops[k] = v }
         override fun putInt(k: String, v: Int) = apply { ops[k] = v }
         override fun putLong(k: String, v: Long) = apply { ops[k] = v }
         override fun putFloat(k: String, v: Float) = apply { ops[k] = v }
         override fun putBoolean(k: String, v: Boolean) = apply { ops[k] = v }
-        override fun remove(k: String) = apply { ops.remove(k) }
+        override fun remove(k: String) = apply { removed.add(k); ops.remove(k) }
         override fun clear() = apply { ops.clear() }
-        override fun commit(): Boolean { if (failWrites) return false; data.putAll(ops); writes++; return true }
-        override fun apply() { if (!failWrites) { data.putAll(ops); writes++ } }
+        override fun commit(): Boolean {
+            if (failsNow()) return false
+            applyStaged(); return true
+        }
+        override fun apply() { if (!failsNow()) applyStaged() }
+        private fun failsNow() = failWrites || ops.keys.any { it in failWriteForKeys }
+        private fun applyStaged() {
+            data.putAll(ops)
+            removed.forEach { data.remove(it) }
+            writes++
+        }
     }
 }
 

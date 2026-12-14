@@ -152,9 +152,12 @@ object SafeStore {
  */
 object EventLog {
 
-    private const val KEY = "enforcement_log"
-    private const val KEY_LAST = "enforcement_last_run_ms"
-    private const val KEY_FIX_COUNT = "enforcement_fix_count"
+    internal const val KEY = "enforcement_log"
+    internal const val KEY_LAST = "enforcement_last_run_ms"
+    internal const val KEY_FIX_COUNT = "enforcement_fix_count"
+
+    /** P0-04: the id whose credit is already durable — the idempotency guard for credit. */
+    internal const val KEY_CREDIT_ID = "pass_credit_id"
 
     fun list(context: Context): List<String> = when (val r = SafeStore.readStringValue(context, KEY)) {
         is SafeStore.ReadResult.Present -> RingLog.decode(r.value)

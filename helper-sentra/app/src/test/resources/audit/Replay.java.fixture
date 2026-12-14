@@ -301,12 +301,17 @@ public class Replay {
     }
 
     private static String dashboard(MainActivity screen) throws Exception {
+        return rendered(screen).stream().filter(s -> s.startsWith("Manual/automatic fixes"))
+            .findFirst().orElseThrow();
+    }
+
+    /** Every note the real renderer produced, in order (the screen is cleared first). */
+    private static List<String> rendered(MainActivity screen) throws Exception {
         screen.notes.clear();
         Method render = MainActivity.class.getDeclaredMethod("render");
         render.setAccessible(true);
         render.invoke(screen);
-        return screen.notes.stream().filter(s -> s.startsWith("Manual/automatic fixes"))
-            .findFirst().orElseThrow();
+        return new ArrayList<>(screen.notes);
     }
 
     private static MainActivity priorPass() {
@@ -1446,5 +1451,89 @@ public class Replay {
         assertEquals("child app un-hidden (verified)", unHide.getLabel());
         // Production rule unchanged: no fresh hidden-state reader in Health → unresolved.
         assertEquals(List.of("child app un-hidden (verified)"), o.getUnclassifiedItems());
+    }
+
+    // ---------------------------------------------------------------- r52 / P0-04 honesty
+
+    /**
+     * A rejected commit must never reach the user as "saved": the frozen report is flagged, the
+     * dashboard says so, the START stays (the check is interrupted) and nothing is credited.
+     */
+    public static void unsavedResultIsRenderedAsUnsaved() throws Exception {
+        var c = new MainActivity();
+        c.rows.master = "0";                    // a repair WILL be accepted mid-pass
+        c.rejectKeys.add("pass_done_id");       // the START lands, the completion cannot
+
+        var p = run(c);
+
+        assertFalse("a rejected commit cannot be reported saved", p.getSecond().getSaved());
+        assertTrue(Remediation.INSTANCE.getLastPassUnsaved());
+        assertTrue("no result line without a commit",
+            log.list(c).stream().noneMatch(s -> s.contains("#") && !s.contains("REVIVE")));
+        assertNull("no counter credit without a commit", c.data.get("enforcement_fix_count"));
+        assertTrue("the START marker survives the failure", c.data.containsKey("pass_start_id"));
+        assertNull("no completion record", c.data.get("pass_done_id"));
+        assertTrue("the caveated alert was posted", PassJournal.INSTANCE.alertPostedId(c) > 0L);
+
+        var notes = rendered(c);
+        assertTrue(notes.toString(), notes.stream()
+            .anyMatch(s -> s.contains("Result not saved (storage unavailable)")));
+        assertTrue("the interrupted START must be rendered: " + notes, notes.stream()
+            .anyMatch(s -> s.contains("INTERRUPTED")));
+        assertFalse("no completed result may be claimed: " + notes, notes.stream()
+            .anyMatch(s -> s.startsWith("Last completed check")));
+        assertTrue("the alert carries the caveat: " + Notifier.INSTANCE.getLastAttemptedAlert(),
+            Notifier.INSTANCE.getLastAttemptedAlert().getSecond()
+                .contains("Result not saved (storage unavailable)"));
+    }
+
+    /**
+     * An interrupted pass (START, no completion) renders interrupted and leaves the previous
+     * completion clearly historical — the START time is never worn as a completion stamp.
+     */
+    public static void interruptedPassRendersPriorResultHistorical() throws Exception {
+        var c = new MainActivity();
+        c.rows.master = "0";                    // a real, committed completion to look back on
+        run(c);
+        long completedMs = ((PassJournal.Completion)
+            ((PassJournal.Read.Present) PassJournal.INSTANCE.readCompletion(c))
+                .getValue()).getCompletedMs();
+        PassJournal.INSTANCE.resetIdentityForTests();
+        assertTrue(PassJournal.INSTANCE.begin(c, PassJournal.INSTANCE.nextId(c), 7654321L));
+
+        var notes = rendered(c);
+
+        assertTrue("the interruption must be rendered: " + notes, notes.stream()
+            .anyMatch(s -> s.contains("INTERRUPTED")));
+        var last = notes.stream().filter(s -> s.startsWith("Last ")).findFirst().orElseThrow();
+        assertTrue(last, last.startsWith("Last historical check:"));
+        assertTrue("the historical completion keeps its own stamp: " + last,
+            last.contains(RingLog.INSTANCE.stamp(completedMs)));
+        assertFalse("the START stamp must not become a completion: " + last,
+            last.contains(RingLog.INSTANCE.stamp(7654321L)));
+        // and the prior result is still the completion record after a restart
+        var state = PassJournal.INSTANCE.state(c);
+        assertTrue(state.getInterrupted());
+        assertEquals(completedMs, state.getCompleted().getCompletedMs());
+    }
+
+    /**
+     * A pre-audit total keeps counting, but its unverifiable provenance is separated out — the
+     * counter is not reset and not silently re-attributed to the new rule.
+     */
+    public static void legacyCountStaysSeparated() throws Exception {
+        var c = new MainActivity();
+        c.data.put("enforcement_fix_count", "17");
+        c.rows.master = "0";                    // a credit-earning repair
+
+        var p = run(c);
+
+        assertTrue(p.getSecond().getSaved());
+        assertEquals("18", c.data.get("enforcement_fix_count"));
+        assertEquals("17", c.data.get("legacy_fix_count"));
+        assertTrue(p.getSecond().getSaved());
+        var notes = rendered(c);
+        assertTrue(notes.toString(), notes.stream()
+            .anyMatch(s -> s.contains("17") && s.contains("predate the audit")));
     }
 }

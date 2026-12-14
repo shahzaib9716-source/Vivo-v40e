@@ -34,8 +34,10 @@ class AuditReplayTest {
             }
             val cp = libraries.joinToString(File.pathSeparator) { File(it.toURI()).path }
             val compiler = checkNotNull(ToolProvider.getSystemJavaCompiler()) { "Run with a JDK" }
-            Assert.assertEquals(0, compiler.run(null, null, null, "-proc:none", "-encoding", "UTF-8",
-                "-classpath", cp, "-d", tmp.root.path, *sources.toTypedArray()))
+            val diagnostics = java.io.ByteArrayOutputStream()
+            val exit = compiler.run(null, null, diagnostics, "-proc:none", "-encoding", "UTF-8",
+                "-classpath", cp, "-d", tmp.root.path, *sources.toTypedArray())
+            Assert.assertEquals("fixture compile failed:\n" + diagnostics, 0, exit)
         }
     }
 
@@ -108,6 +110,12 @@ class AuditReplayTest {
         replay("conservationRejectsSameSizeSubstitution")
     @Test fun conservationRejectsWrongId() = replay("conservationRejectsWrongId")
     @Test fun netReturnLaunchLookupMissIsRecorded() = replay("netReturnLaunchLookupMissIsEvidence")
+
+    // ---- r52 / P0-04: durable START vs completion, storage failure and restart honesty
+    @Test fun rejectedCommitRendersNotSavedAndKeepsTheStart() = replay("unsavedResultIsRenderedAsUnsaved")
+    @Test fun interruptedPassRendersThePriorResultAsHistorical() =
+        replay("interruptedPassRendersPriorResultHistorical")
+    @Test fun legacyTotalStaysSeparatedFromVerifiedCredit() = replay("legacyCountStaysSeparated")
     @Test fun netReturnLaunchStartThrowIsRecorded() = replay("netReturnLaunchStartThrowsIsEvidence")
     @Test fun bothLaunchPathsKeepEarlierEvidence() = replay("bothLaunchPathsKeepEarlierEvidence")
 

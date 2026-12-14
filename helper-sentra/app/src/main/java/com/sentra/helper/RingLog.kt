@@ -34,9 +34,16 @@ object RingLog {
         )
     }
 
-    /** One log line: "<stamp> · <source> · <what happened>" (+ optional detail). */
-    fun line(nowMs: Long, source: String, what: String, detail: String? = null): String {
-        val base = "${stamp(nowMs)} · $source · $what"
+    /**
+     * One log line: "<stamp> · #<pass> · <source> · <what happened>" (+ optional detail).
+     *
+     * P0-04: a pass-carrying line names its pass, so a line in the ring log can be tied back to
+     * the completion record, its counter credit and its alert. Lines that do not belong to one
+     * pass (boot, self-hide, watchdog) leave [passId] null and keep the old shape.
+     */
+    fun line(nowMs: Long, source: String, what: String, detail: String? = null, passId: Long? = null): String {
+        val head = if (passId != null && passId > 0L) "$source · #$passId" else source
+        val base = "${stamp(nowMs)} · $head · $what"
         return if (detail.isNullOrBlank()) base else "$base — $detail"
     }
 }

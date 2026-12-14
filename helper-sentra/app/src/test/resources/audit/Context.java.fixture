@@ -21,6 +21,8 @@ public class Context {
     /** One-shot storage READ fault on the next read (whichever key). */
     public boolean failNextReadOnce;
     public boolean unreadable, rejectCommit, abortAtPackagePolicy, abortAfterRefusals;
+    /** Keys whose presence in a staged commit makes it fail (storage dies per record). */
+    public final Set<String> rejectKeys = new HashSet<>();
     public boolean metadataUnreadable, countUnreadable, timestampUnreadable, historyFault;
     public int policyReads, failedAt;
 
@@ -102,23 +104,27 @@ public class Context {
 
     private SharedPreferences.Editor editor() {
         Map<String, Object> staged = new HashMap<>();
+        java.util.Set<String> removed = new java.util.HashSet<>();
         return (SharedPreferences.Editor) Proxy.newProxyInstance(getClass().getClassLoader(),
             new Class<?>[]{SharedPreferences.Editor.class}, (p, method, args) -> {
                 switch (method.getName()) {
                     case "putString": case "putLong": case "putBoolean":
                         staged.put((String) args[0], args[1]); return p;
+                    case "remove":
+                        removed.add((String) args[0]); staged.remove((String) args[0]); return p;
                     case "commit":
-                        if (rejectCommit) return false;
-                        commitStaged(staged); return true;
-                    case "apply": commitStaged(staged); return null;
+                        if (rejectCommit || staged.keySet().stream().anyMatch(rejectKeys::contains)) return false;
+                        commitStaged(staged, removed); return true;
+                    case "apply": commitStaged(staged, removed); return null;
                     default: throw new UnsupportedOperationException(method.getName());
                 }
             });
     }
 
     /** Records the durable write itself, so 'no commit happened' is assertable per key. */
-    private void commitStaged(Map<String, Object> staged) {
+    private void commitStaged(Map<String, Object> staged, java.util.Set<String> removed) {
         data.putAll(staged);
+        for (String key : removed) data.remove(key);
         writes++;
         for (String key : staged.keySet()) {
             writesByKey.merge(key, 1, Integer::sum);

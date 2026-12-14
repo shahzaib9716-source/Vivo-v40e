@@ -1,7 +1,13 @@
 package com.sentra.helper
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 /**
  * The single funnel every trigger goes through — observers, boot receiver, unlock receiver,
@@ -10,6 +16,11 @@ import android.util.Log
  *
  * Triggers seen in the wild on OriginOS: the OEM rewrites ENABLED_ACCESSIBILITY_SERVICES when it
  * force-stops the child, flips the accessibility master switch, or disables the component itself.
+ *
+ * P0-04: the funnel is also the SERIALIZATION point. Every pass — execution AND publication —
+ * runs on one single-flight background queue, so two triggers that land together can no longer
+ * interleave their reports, their counter credit or their notifications. A forced trigger skips
+ * the time debounce but still queues behind whatever is already running.
  */
 object Remediation {
 
@@ -20,38 +31,139 @@ object Remediation {
     var lastPassReport: Reporter.PassReport? = null
         private set
 
+    /** Set when the newest pass produced a result that could NOT be made durable. */
+    @Volatile
+    var lastPassUnsaved: Boolean = false
+        private set
+
+    /** Test seam: a new process starts with no in-memory report and no debounce carry-over. */
+    fun resetForTests() {
+        lastPassReport = null
+        lastPassUnsaved = false
+        lastRunMono = 0L
+        PassJournal.resetIdentityForTests()
+    }
+
     /** Debounce: several triggers usually land together (settings write + state callback). */
     private const val MIN_GAP_MS = 1_500L
 
-    /** Do not pad the 10-line log with "nothing to do" every screen-on. */
-    private const val OK_LOG_THROTTLE_MS = 60_000L
-
-    private const val KEY_LAST_OK_LOG = "last_ok_log_ms"
+    private const val KEY_INTERRUPT_NOTED = "pass_interrupt_noted_id"
 
     private val lock = Any()
 
     @Volatile
-    private var lastRunAt = 0L
+    private var lastRunMono = 0L
+
+    /** One background thread, ordered FIFO: the whole pass and its publication are serialized. */
+    private val queue: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "sentra-pass").apply { isDaemon = true }
+    }
 
     /**
-     * One repair pass.
+     * One repair pass, blocking the CALLING (background) thread until it — and its publication —
+     * is finished. Safe to call from several triggers at once; the queue orders them.
      * @param source who called us — becomes the log's third column.
      * @return the finalized outcome **plus its own frozen PassReport**, or null ONLY when the
      *   pass was DEBOUNCED away (skipped, not failed). Exceptions and unusable probes return
      *   their own honest outcomes+reports, so a caller can never show a previous pass's result.
      */
-    fun run(context: Context, source: String, force: Boolean = false): Pair<EnforceOutcome, Reporter.PassReport>? {
+    fun run(context: Context, source: String, force: Boolean = false): Pair<EnforceOutcome, Reporter.PassReport>? =
+        try {
+            queue.submit(Callable { execute(context, source, force) }).get()
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            Log.w(TAG, "pass wait interrupted ($source)")
+            null
+        } catch (e: ExecutionException) {
+            throw e.cause ?: e
+        }
+
+    /**
+     * Non-blocking pass for the UI thread: enqueue, apply the debounce inside the queue, then
+     * hand the result back on the main thread (or on the worker when no looper exists, e.g. in
+     * JVM tests).
+     */
+    fun request(context: Context, source: String, force: Boolean = true,
+                done: (Pair<EnforceOutcome, Reporter.PassReport>?) -> Unit) {
+        val app = context.applicationContext
+        queue.execute {
+            val result = try {
+                execute(app, source, force)
+            } catch (t: Throwable) {
+                Log.e(TAG, "pass crashed outside its own handling ($source)", t)
+                null
+            }
+            val main = try { Looper.getMainLooper() } catch (t: Throwable) { null }
+            if (main != null) Handler(main).post { done(result) } else done(result)
+        }
+    }
+
+    /**
+     * Startup recovery (P0-04). Runs BEFORE any new pass:
+     *  - a start marker without a durable completion stays a visible interrupted/unverified
+     *    check (the completed result before it remains, clearly dated as historical);
+     *  - an alert that was persisted but never posted (crash between commit and post) is
+     *    re-posted from the stored record — with no second counter credit.
+     */
+    fun recover(context: Context) {
+        val app = context.applicationContext
+        try {
+            val state = PassJournal.state(app)
+            val marker = state.start
+            if (state.interrupted && marker != null &&
+                SafeStore.getLong(app, KEY_INTERRUPT_NOTED, 0L) < marker.id) {
+                EventLog.push(app, RingLog.line(
+                    nowMs(), "startup",
+                    "INTERRUPTED — check started ${RingLog.stamp(marker.startedMs)} left no saved result"
+                ))
+                SafeStore.putLong(app, KEY_INTERRUPT_NOTED, marker.id)
+            }
+            val pending = PassJournal.pendingAlert(app)
+            if (pending != null) {
+                if (pending.action == Reporter.Action.CANCEL_AND_QUIET.name) {
+                    Notifier.cancelAlert(app)
+                } else {
+                    Notifier.alert(app, pending.title, "${pending.body} · recovered", openSettings = false)
+                }
+                PassJournal.markPosted(app, pending.id)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "recovery failed", t)
+        }
+    }
+
+    private fun execute(context: Context, source: String, force: Boolean): Pair<EnforceOutcome, Reporter.PassReport>? {
+        val app = context.applicationContext
+        val mono = Monotonic.now()
         synchronized(lock) {
-            val now = System.currentTimeMillis()
-            if (!force && now - lastRunAt < MIN_GAP_MS) {
+            // A reset monotonic clock (reboot) reads as "long enough" — never as debounced.
+            val gap = if (mono < lastRunMono) Long.MAX_VALUE else mono - lastRunMono
+            if (!force && gap < MIN_GAP_MS) {
                 Log.d(TAG, "debounced ($source)")
                 return null
             }
-            lastRunAt = now
+            lastRunMono = mono
         }
 
-        val app = context.applicationContext
-        EventLog.noteRunStart(app, System.currentTimeMillis())
+        // P0-04: identity, then the durable START — both before any side effect.
+        val passId = PassJournal.nextId(app)
+        val startedMs = nowMs()
+        PassJournal.markInFlight(passId)
+        try {
+            PassJournal.begin(app, passId, startedMs)
+            EventLog.noteRunStart(app, startedMs)
+            return pass(app, source, passId)
+        } finally {
+            PassJournal.clearInFlight(passId)
+        }
+    }
+
+    /** The pass body. Every exit goes through [deliver], so no path can skip finalization. */
+    private fun pass(
+        app: Context,
+        source: String,
+        passId: Long
+    ): Pair<EnforceOutcome, Reporter.PassReport> {
 
         // Pre-pass probe unusable → an honest STATUS_UNKNOWN outcome, not a silent null.
         val before = try {
@@ -66,13 +178,11 @@ object Remediation {
                 verified = false,
                 postCheckUnknown = true
             )
-            EventLog.push(app, RingLog.line(nowMs(), source, unknown.verdict, unknown.blocked.first()))
+            EventLog.push(app, RingLog.line(nowMs(), source, unknown.verdict, unknown.blocked.first(), passId))
             // r15: FREEZE + carry this failure's own report — toast/boot render THESE words,
             // never a previous pass's success.
-            val report = Reporter.freeze(unknown, null)
-            lastPassReport = report
-            Notifier.alert(app, report.title, "${report.body} · $source", openSettings = false)
-            return unknown to report
+            val report = Reporter.freeze(unknown, null, passId)
+            return deliver(app, passId, source, unknown, report, emptyList(), null, forceLog = true)
         }
 
         if (!before.criticalHealthy) {
@@ -95,7 +205,7 @@ object Remediation {
             Enforcer.enforce(app, before)
         } catch (t: Throwable) {
             // A watchdog that dies on a surprise is worse than one that skips a beat.
-            EventLog.push(app, RingLog.line(nowMs(), source, "PASS_EXCEPTION", t.javaClass.simpleName))
+            EventLog.push(app, RingLog.line(nowMs(), source, "PASS_EXCEPTION", t.javaClass.simpleName, passId))
             val crashed = EnforceOutcome(
                 tier = Enforcer.tier(app),
                 changed = emptyList(),
@@ -104,12 +214,10 @@ object Remediation {
                 verified = false,
                 postCheckUnknown = true
             )
-            EventLog.push(app, RingLog.line(nowMs(), source, crashed.verdict, crashed.blocked.first()))
+            EventLog.push(app, RingLog.line(nowMs(), source, crashed.verdict, crashed.blocked.first(), passId))
             // r15: freeze + carry the crash's own report (same honesty rule as pre-pass).
-            val report = Reporter.freeze(crashed, null)
-            lastPassReport = report
-            Notifier.alert(app, report.title, "${report.body} · $source", openSettings = false)
-            return crashed to report
+            val report = Reporter.freeze(crashed, null, passId)
+            return deliver(app, passId, source, crashed, report, emptyList(), null, forceLog = true)
         }
 
         val harden = if (outcome.tier.isDeviceOwner && !outcome.postCheckUnknown) {
@@ -219,7 +327,7 @@ object Remediation {
                 ?: "child launch attempted; effect unknown — ${Reviver.lastLaunchBlockReason ?: "unknown reason"}"
             launchFact = firstAttempt
             EventLog.push(app, RingLog.line(nowMs(), source, "REVIVE",
-                kicked ?: "attempted launch failed — ${Reviver.lastLaunchBlockReason ?: "unknown reason"}"))
+                kicked ?: "attempted launch failed — ${Reviver.lastLaunchBlockReason ?: "unknown reason"}", passId))
         }
 
         // Owner mandate: once the helper is DEMONSTRABLY enforcing (device-owner + verified
@@ -268,7 +376,7 @@ object Remediation {
             launchFact = if (launchFact.isBlank()) netAttempt else "$launchFact · $netAttempt"
             EventLog.push(app, RingLog.line(nowMs(), source, "REVIVE",
                 if (second != null) "net back — $second"
-                else "net back — attempted launch failed — ${Reviver.lastLaunchBlockReason ?: "unknown reason"}"))
+                else "net back — attempted launch failed — ${Reviver.lastLaunchBlockReason ?: "unknown reason"}", passId))
         }
 
         // ONE finalized verdict first; EVERY surface below (summary/log, notification,
@@ -308,44 +416,83 @@ object Remediation {
 
         // r15/r30: FREEZE FIRST (single truth) against the ADJUSTED snapshot — the same-pass
         // suspension observation participates in the frozen report.
-        val passReport = Reporter.freeze(finalized, finalSnapshotOrAdjusted)
-        lastPassReport = passReport
+        val passReport = Reporter.freeze(finalized, finalSnapshotOrAdjusted, passId)
+        return deliver(app, passId, source, finalized, passReport, harden, finalSnapshotOrAdjusted)
+    }
 
-        // r21: route DIRECTLY through the public five-arg formatter (no compat bypass).
-        val summary = summarize(source, finalized, harden, finalSnapshotOrAdjusted, passReport)
-        // r16: quiet-throttle ONLY genuinely quiet healthy reports. Status transitions INTO
-        // unknown/uncertain/down ALWAYS persist — a suppressed failure next to a fresh OK
-        // stamp is exactly the stale-success lie this reporter exists to prevent.
-        val quietHealthy = passReport.action == Reporter.Action.CANCEL_AND_QUIET
-        val loud = !quietHealthy || finalized.changed.isNotEmpty()
-        if (loud || shouldLogQuiet(app, nowMs())) {
-            EventLog.push(app, summary)
-        }
-
-        when (passReport.action) {
-            Reporter.Action.BUMP_AND_ALERT -> {
-                EventLog.bumpFixCount(app)
-                Notifier.alert(app, passReport.title, "${passReport.body} · $source", openSettings = false)
-            }
-            Reporter.Action.ALERT_ONLY ->
-                Notifier.alert(app, passReport.title, "${passReport.body} · $source", openSettings = false)
-            // r17: ALERT_ONLY bodies already say "dashboard" and DON'T deep-link to a settings
-            // page — destination text alignment is the point; openSettings=false is neutral.
-            Reporter.Action.ALERT_STILL_DOWN ->
-                Notifier.alert(app, passReport.title, "${passReport.body} · $source", openSettings = false)
-            // r17: LISTENER_DOWN/ADMIN_OFF texts say "check the dashboard" → dashboard dest.
-            Reporter.Action.LISTENER_DOWN ->
-                Notifier.alert(app, passReport.title, "${passReport.body} · $source", openSettings = false)
-            Reporter.Action.ADMIN_OFF ->
-                Notifier.alert(app, passReport.title, "${passReport.body} · $source", openSettings = false)
-            // r25: observed child suspension → dashboard dest, own diagnosis.
-            Reporter.Action.PACKAGE_SUSPENDED ->
-                Notifier.alert(app, passReport.title, "${passReport.body} · $source", openSettings = false)
-            Reporter.Action.CANCEL_AND_QUIET -> Notifier.cancelAlert(app)
-        }
-
+    /**
+     * P0-04: the ONE finalization path. Builds the summary, decides (transition-aware) whether
+     * the line is recorded, commits the pass atomically, and only then publishes.
+     *
+     * A rejected commit keeps the current failure visible and returns the report flagged
+     * [Reporter.PassReport.saved] = false — no credit, no "saved" claim.
+     */
+    private fun deliver(
+        app: Context,
+        passId: Long,
+        source: String,
+        finalized: EnforceOutcome,
+        report: Reporter.PassReport,
+        harden: List<String>,
+        after: Health?,
+        forceLog: Boolean = false
+    ): Pair<EnforceOutcome, Reporter.PassReport> {
+        val summary = summarize(source, finalized, harden, after, report, passId)
+        val healthClass = healthClassOf(report)
+        val credit = report.action == Reporter.Action.BUMP_AND_ALERT
+        val log = forceLog || PassJournal.shouldLog(app, healthClass)
+        val result = PassJournal.finish(
+            app,
+            PassJournal.Finish(passId, nowMs(), source, report, summary, healthClass, credit, log)
+        )
         Log.i(TAG, summary)
-        return finalized to passReport
+        return when (result) {
+            is PassJournal.FinishResult.Saved -> {
+                lastPassUnsaved = false
+                lastPassReport = report
+                publish(app, passId, source, report, unsaved = false)
+                finalized to report
+            }
+            // Same pass finalized twice (retrigger, recovery): the first commit stands and no
+            // second credit or history line is written.
+            is PassJournal.FinishResult.Duplicate -> {
+                lastPassReport = report
+                finalized to report
+            }
+            is PassJournal.FinishResult.Unsaved -> {
+                Log.w(TAG, "result not saved (${(result as PassJournal.FinishResult.Unsaved).reason})")
+                val unsavedReport = report.copy(saved = false)
+                lastPassUnsaved = true
+                lastPassReport = unsavedReport
+                publish(app, passId, source, unsavedReport, unsaved = true)
+                finalized to unsavedReport
+            }
+        }
+    }
+
+    private fun healthClassOf(report: Reporter.PassReport): PassJournal.HealthClass = when (report.kind) {
+        Reporter.Kind.OK_HEALTHY -> PassJournal.HealthClass.HEALTHY
+        Reporter.Kind.STATUS_UNKNOWN,
+        Reporter.Kind.SUSPENSION_UNCONFIRMED,
+        Reporter.Kind.SUBMITTED_INCONCLUSIVE -> PassJournal.HealthClass.UNKNOWN
+        else -> PassJournal.HealthClass.WARNING
+    }
+
+    /**
+     * Publish the alert for [passId], never out of order: an older completion arriving late
+     * (recovery, duplicate) cannot relabel the state a newer pass already posted.
+     */
+    internal fun publish(app: Context, passId: Long, source: String, report: Reporter.PassReport, unsaved: Boolean) {
+        // Never out of order: an older completion arriving late cannot relabel a newer state.
+        if (!unsaved && (PassJournal.alertPostedId(app) > passId ||
+                passId < PassJournal.alertStateId(app))) {
+            PassJournal.markPosted(app, passId)
+            return
+        }
+        val body = if (unsaved) "${report.body} · Result not saved (storage unavailable)" else report.body
+        if (report.action == Reporter.Action.CANCEL_AND_QUIET) Notifier.cancelAlert(app)
+        else Notifier.alert(app, report.title, "$body · $source", openSettings = false)
+        PassJournal.markPosted(app, passId)
     }
 
     /** r15: tests exercise Reporter.decide directly; this legacy shim delegates to it. */
@@ -358,7 +505,8 @@ object Remediation {
         outcome: EnforceOutcome,
         harden: List<String>,
         after: Health?,
-        report: Reporter.PassReport
+        report: Reporter.PassReport,
+        passId: Long = 0L
     ): String {
         // r34: structured classification — NEVER title substrings. The frozen report's Kind
         // decides the summary line; its qualification text is appended verbatim.
@@ -410,7 +558,7 @@ object Remediation {
             if (outcome.launchOutcome.isNotBlank()) add("[mid-pass] ${outcome.launchOutcome}")
         }
         val detail = extra.distinct().joinToString("; ")
-        return RingLog.line(nowMs(), source, whatQualified, detail.ifEmpty { null })
+        return RingLog.line(nowMs(), source, whatQualified, detail.ifEmpty { null }, passId)
     }
 
     // r22: summarizeLegacyCompat (nullable-report fallback) DELETED — the formatter requires
@@ -425,10 +573,4 @@ object Remediation {
     }
 
     private fun nowMs(): Long = System.currentTimeMillis()
-
-    private fun shouldLogQuiet(context: Context, nowMs: Long): Boolean {
-        val lastOk = SafeStore.getLong(context, KEY_LAST_OK_LOG, 0L)
-        if (nowMs - lastOk < OK_LOG_THROTTLE_MS) return false
-        return SafeStore.putLong(context, KEY_LAST_OK_LOG, nowMs)
-    }
 }

@@ -60,6 +60,8 @@ class WatcherService : Service() {
         registerReceivers()
         registerSettingsObserver()
         registerA11yListener()
+        // P0-04: settle an interrupted check / unposted alert before the first new pass.
+        Remediation.recover(this)
         scheduleCheck("service-start")
     }
 

@@ -26,6 +26,23 @@ object Notifier {
     const val ONGOING_ID = 4101
     const val ALERT_ID = 4102
 
+    /**
+     * P0-04 test seam: what the pipeline last tried to publish, in order. Recorded before the
+     * platform call so the ORDER is assertable even when no NotificationManager exists (JVM).
+     */
+    @Volatile
+    var lastAttemptedAlert: Pair<String, String>? = null
+        private set
+
+    @Volatile
+    var cancelAttempts: Int = 0
+        private set
+
+    fun resetPublicationForTests() {
+        lastAttemptedAlert = null
+        cancelAttempts = 0
+    }
+
     fun ensureChannels(context: Context) {
         try {
             val nm = context.getSystemService(NotificationManager::class.java) ?: return
@@ -80,6 +97,7 @@ object Notifier {
 
     /** One-shot notice. [openSettings] deep-links the exact page that fixes it. */
     fun alert(context: Context, title: String, text: String, openSettings: Boolean = true) {
+        lastAttemptedAlert = title to text
         try {
             ensureChannels(context)
             if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
@@ -118,6 +136,7 @@ object Notifier {
     }
 
     fun cancelAlert(context: Context) {
+        cancelAttempts += 1
         try {
             NotificationManagerCompat.from(context).cancel(ALERT_ID)
         } catch (t: Throwable) {
