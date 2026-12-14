@@ -174,6 +174,16 @@ object Remediation {
                 suspensionSeenThisPass = true)
         } else after
 
+        // r48 (review 47 item 4): both automatic doors also require an AFFIRMATIVE CURRENT
+        // package observation. A stored CLEAR episode is history: when the FINAL suspension
+        // probe throws, the episode still decodes CLEAR and `observationUnknown` is false (the
+        // pre-pass probe was healthy), yet the pass holds no fresh package evidence at all and
+        // used to launch/hide anyway. Settings-only verification is NOT an authorization to
+        // touch the package — unknown fails closed. (The visibility door below already demands
+        // Tri.YES; this makes the launch doors say so explicitly too.)
+        val packageObservedNow = finalSnapshotOrAdjusted?.packageSuspensionTri == Enforcer.Tri.YES ||
+            finalSnapshotOrAdjusted?.packageSuspensionTri == Enforcer.Tri.NO
+
         // Owner mandate: after VERIFIED fixes only, submit a relaunch of the child app so it
         // re-registers its admin and reconnects its socket. Recorded as REQUESTED — whether it
         // actually did is unknown to us, and the log says so.
@@ -192,7 +202,8 @@ object Remediation {
             // listener, launch), must never auto-launch/hide — the submissions (or the state
             // they were meant to reach) were never validated.
             finalUnknown
-        if (reconciled.hasVerified && !contested && finalSnapshotOrAdjusted != null &&
+        if (reconciled.hasVerified && !contested && packageObservedNow &&
+            finalSnapshotOrAdjusted != null &&
             finalSnapshotOrAdjusted.observationUnknown.not() &&
             finalSnapshotOrAdjusted.suspensionEpisode == "CLEAR") {
             val kicked = try {
@@ -242,6 +253,9 @@ object Remediation {
             // r44/A2 + r47: same contended/abort discipline as the primary launch gate — and
             // the COMBINED uncertainty, so an unavailable listener read suppresses the kick.
             !contested &&
+            // r48: the current package observation must be affirmative, not merely a CLEAR
+            // episode left in storage by an earlier probe.
+            packageObservedNow &&
             finalSnapshotOrAdjusted?.suspensionEpisode == "CLEAR") {
             Reviver.launchChildRequest(app)?.let {
                 launchFact = it
@@ -348,7 +362,9 @@ object Remediation {
             Reporter.Kind.NEGATIVE_ATTEMPTS_REVIEW ->
                 // r47 (review 46): "not applied" over-claimed for a thrown exception; the
                 // shared category says failed-or-refused with the effect unverified.
-                "ATTEMPT FAILED/REFUSED — effect not verified, review advised"
+                // r48 (review 47): the qualification appended below already says "effect not
+                // verified", so the headline does not repeat it (one phrase per summary).
+                "ATTEMPT FAILED/REFUSED — review advised"
             Reporter.Kind.STATUS_UNKNOWN ->
                 // r23: keep the attempt visible without implying success.
                 "STATUS UNKNOWN (cause not determined)" +

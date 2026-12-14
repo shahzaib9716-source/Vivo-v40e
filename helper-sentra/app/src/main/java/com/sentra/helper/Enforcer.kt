@@ -638,6 +638,11 @@ object Enforcer {
             }
         }
 
+        // P0-02 (r48): a named seam AT the settings/package boundary — every settings attempt
+        // has been made (accepted or refused), the package stage has not run yet. A throw here
+        // must reach enforceInner's rescue with the FULL structured accounting intact.
+        PassFaults.maybeFail("settings-stage-complete")
+
         // 4 — component/package knocked out: device-owner un-hide + un-suspend (REAL levers,
         //     post-condition verified). Component-level ENABLED-state writes need a signature
         //     permission — reported honestly, never faked.

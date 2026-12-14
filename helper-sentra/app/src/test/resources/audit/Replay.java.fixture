@@ -19,6 +19,9 @@ public class Replay {
         var result = Remediation.INSTANCE.run(c, "audit", true);
         assertNotNull(result);
         assertSame(result.getSecond(), Remediation.INSTANCE.getLastPassReport());
+        // EVERY scenario conserves its accounting — the shared runner, not an ad-hoc call in
+        // the scenario bodies (review 47 item 5: abort()/netReturn skipped it).
+        assertConservation(c, result.getFirst());
         return result;
     }
 
@@ -27,35 +30,53 @@ public class Replay {
         assertEquals("visibility changes", 0, c.packages.visibilityChanges);
     }
 
-    /** Accepted-write text prefix (the fake records `key=value`, the code records prose). */
-    private static String prefixOf(String write) {
-        if (write.startsWith("accessibility_enabled")) return "accessibility master";
-        if (write.startsWith("enabled_accessibility_services")) return "a11y service";
-        if (write.startsWith("enabled_notification_listeners")) return "notification listener";
-        return write;
+    /** Canonical op identity: the fake records `key=value`, the code records prose. */
+    private static String prefixOf(String text) {
+        if (text.startsWith("accessibility_enabled") || text.startsWith("accessibility master")) {
+            return "accessibility master";
+        }
+        if (text.startsWith("enabled_accessibility_services") || text.startsWith("a11y service")) {
+            return "a11y service";
+        }
+        if (text.startsWith("enabled_notification_listeners")
+                || text.startsWith("notification listener")) {
+            return "notification listener";
+        }
+        return text;
     }
 
-    private static int countPrefix(List<String> items, String prefix) {
-        return (int) items.stream().filter(s -> s.startsWith(prefix)).count();
+    private static java.util.List<String> sorted(java.util.List<String> items) {
+        var copy = new java.util.ArrayList<>(items);
+        java.util.Collections.sort(copy);
+        return copy;
     }
 
     /**
      * CONSERVATION INVARIANT: every op the DEVICE accepted appears EXACTLY once across
      * verified+contradicted+unclassified, and a refused/failed attempt (never accepted) is
      * NOT also counted as a partition entry.
+     *
+     * Identity AND multiplicity are compared as multisets against the fake's own accepted-write
+     * record (and against the outcome's op record), so a duplicated or dropped op fails here.
      */
     private static void assertConservation(Context c, EnforceOutcome o) {
         var partitions = new java.util.ArrayList<String>();
         partitions.addAll(o.getVerifiedItems());
         partitions.addAll(o.getContradictedItems());
         partitions.addAll(o.getUnclassifiedItems());
-        assertEquals("partition cardinality vs ACCEPTED writes " + c.rows.acceptedWrites
-                + " (partitions " + partitions + ")",
-            c.rows.acceptedWrites.size(), partitions.size());
-        for (String write : c.rows.acceptedWrites) {
-            assertEquals("accepted write " + write + " must appear exactly once, partitions "
-                + partitions, 1, countPrefix(partitions, prefixOf(write)));
-        }
+
+        var expected = sorted(c.rows.acceptedWrites.stream().map(Replay::prefixOf)
+            .collect(java.util.stream.Collectors.toList()));
+        var actual = sorted(partitions.stream().map(Replay::prefixOf)
+            .collect(java.util.stream.Collectors.toList()));
+        assertEquals("partition identities+multiplicities vs ACCEPTED writes "
+            + c.rows.acceptedWrites + " (partitions " + partitions + ")", expected, actual);
+
+        // the code's own attempt record must line up 1:1 with the partitions as well.
+        var opLabels = sorted(o.getOps().stream().map(a -> prefixOf(a.getLabel()))
+            .collect(java.util.stream.Collectors.toList()));
+        assertEquals("op record vs partitions (partitions " + partitions + ")", actual, opLabels);
+
         for (String negative : o.getNegativeAttempts()) {
             assertFalse("refused/failed attempt leaked into a partition: " + negative,
                 partitions.contains(negative));
@@ -106,7 +127,6 @@ public class Replay {
         // REFUSALS ARE NOT PARTITION ENTRIES: zero accepted ops → zero partition entries.
         assertTrue("negatives leaked into partitions: " + o.getUnclassifiedItems(),
             o.getUnclassifiedItems().isEmpty());
-        assertConservation(c, o);
         assertEquals("ATTEMPT_FAILED", o.getVerdict());
         assertEquals(0, c.policy.refused);
         assertEquals(0, log.fixCount(c));
@@ -138,7 +158,6 @@ public class Replay {
         assertTrue(o.getVerifiedItems().get(0).startsWith("accessibility master"));
         // the ONE accepted write is conserved exactly once, the refusal lives OUTSIDE the
         // partitions — the mixed pass must still report partially.
-        assertConservation(c, o);
         assertEquals(0, o.getUnclassifiedItems().size());
         noLaunchOrVisibilityChange(c);
         var summary = log.list(c).get(0);
@@ -156,7 +175,6 @@ public class Replay {
         assertEquals(1, c.policy.refused);
         assertEquals(1, p.getFirst().getNegativeAttempts().size());
         assertEquals(1, p.getFirst().getVerifiedCount());
-        assertConservation(c, p.getFirst());
         assertEquals(Reporter.Kind.PARTIAL, p.getSecond().getKind());
         assertEquals("PARTIALLY_VERIFIED", p.getFirst().getVerdict());
         assertTrue(log.list(c).get(0).contains("1 failed/refused attempt(s)"));
@@ -216,15 +234,18 @@ public class Replay {
         assertEquals("push must not return undurable history as saved", persisted, returned);
     }
 
-    // ---------------------------------------------------------------- review-46 regressions
+    // ------------------------------------------------- review-46/47 regression scenarios
 
     /**
-     * Alert aborts AFTER both refusals. The exception lands in a defensive guard mid-pass, so
-     * the pass still finishes — but the two refusals must survive it (r47 rescue retention:
-     * they used to be dropped from the structured list whenever the rescue ran) and must not
-     * become partition entries.
+     * BOTH settings writes are refused and the DPM service disappears when the package stage
+     * asks for it. This is the GUARDED-failure case, not the enforceInner rescue: the throw is
+     * absorbed by [Enforcer.isDeviceOwner] itself (which catches Throwable → false), so the pass
+     * finishes as a refuse-only pass. (The genuine rescue-after-refusal lives in the two
+     * rescue scenarios below, driven through the PassFaults seam.)
+     *
+     * The two refusals must survive and must not become partition entries.
      */
-    public static void abortAfterRefusal() {
+    public static void absorbedPolicyFailure() {
         var c = new Context();
         c.rows.listener = "";
         c.rows.refuseMaster = true;
@@ -232,7 +253,7 @@ public class Replay {
         c.abortAfterRefusals = true;
         var p = run(c);
         var o = p.getFirst();
-        assertTrue("the abort must actually fire", c.failedAt > 0);
+        assertTrue("the DPM lookup must actually have failed", c.failedAt > 0);
         assertTrue(o.getChanged().isEmpty());
         assertEquals(List.of("accessibility master write returned false",
             "notification listener write returned false"), o.getNegativeAttempts());
@@ -258,14 +279,14 @@ public class Replay {
         assertTrue(c.notes.contains("No passes recorded yet."));
     }
 
-    /** ONE malformed counter value (wrong type) → metadata unavailable, no fabricated 0. */
+    /** ONE malformed counter value (wrong type) → readable but invalid: 'record incomplete'. */
     public static void malformedCount() throws Exception {
         var c = priorPass();
         c.data.put("enforcement_fix_count", "seventeen");
-        assertDash(c, "unavailable (storage unreadable)", RingLog.INSTANCE.stamp(1234567L));
+        assertDash(c, "unavailable (record incomplete)", RingLog.INSTANCE.stamp(1234567L));
     }
 
-    /** ONE wrong-typed counter (an Integer where a String is written) → unavailable. */
+    /** ONE wrong-typed counter (an Integer where a String is written) → unreadable, not 0. */
     public static void wrongTypeCount() throws Exception {
         var c = priorPass();
         c.data.put("enforcement_fix_count", 17);
@@ -294,14 +315,18 @@ public class Replay {
         assertFalse(c.notes.contains("No passes recorded yet."));
     }
 
-    /** A negative (non-(-1)) stored timestamp is not a date. */
+    /** A negative (-5) stored timestamp is readable but no date: 'record incomplete'. */
     public static void negativeTimestamp() throws Exception {
         var c = priorPass();
         c.data.put("enforcement_last_run_ms", -5L);
-        assertDash(c, "1", "unavailable (storage unreadable)");
+        assertDash(c, "1", "unavailable (record incomplete)");
     }
 
-    /** Stored 17 + one-shot read failure: the counter must survive as 17, never 1/0. */
+    /**
+     * Stored 17 + one-shot read failure: the counter must survive as 17, never 1/0. The
+     * timestamp key was never written, and one live field is present — so this is NOT a fresh
+     * install and the absent timestamp may not read 'never' (review 47 item 2).
+     */
     public static void transientCountFailureThenOk() throws Exception {
         var c = new MainActivity();
         c.data.put("enforcement_fix_count", "17");
@@ -310,7 +335,7 @@ public class Replay {
         assertEquals("a failed bump must be a refused write", 0, log.bumpFixCount(c));
         c.countUnreadable = false;
         assertEquals(17, log.fixCount(c));
-        assertDash(c, "17", "never");
+        assertDash(c, "17", "unavailable (record incomplete)");
     }
 
     /**
@@ -332,6 +357,258 @@ public class Replay {
         assertTrue("the combined uncertainty must be reported", o.getPostCheckUnknown());
         assertEquals(Reporter.Kind.STATUS_UNKNOWN, p.getSecond().getKind());
         assertEquals("STATUS_UNKNOWN", o.getVerdict());
+        noLaunchOrVisibilityChange(c);
+    }
+
+    // ------------------------------------------------------- review-47 regressions
+
+    /**
+     * Item 1: an unreadable PRIOR history used to be replaced by [new] (returning emptyList and
+     * dropping [second, first] on disk). Now the read failure returns BEFORE any write: the
+     * stored encoding and the key's write count are untouched, and a later readable pass still
+     * commits the whole list.
+     */
+    public static void pushAfterUnreadablePrior() {
+        var c = new Context();
+        var stored = RingLog.INSTANCE.encode(List.of("second", "first"));
+        c.data.put("enforcement_log", stored);
+        c.failNextReadOnce = true;
+
+        var returned = log.push(c, "new pass");
+
+        assertEquals("caller-visible result stays empty for an unproven read",
+            List.of(), returned);
+        assertEquals("the stored history must be untouched", stored,
+            c.data.get("enforcement_log"));
+        assertEquals("the log key must not be written", Integer.valueOf(0),
+            c.writesByKey.getOrDefault("enforcement_log", 0));
+        assertEquals(0, c.writes);
+        assertEquals(List.of("second", "first"), log.list(c));
+
+        // the successful path still commits and returns the whole durable list
+        var later = log.push(c, "later pass");
+        assertEquals(3, later.size());
+        assertEquals("later pass", later.get(0));
+        assertEquals(Integer.valueOf(1), c.writesByKey.get("enforcement_log"));
+    }
+
+    /** (i) live count 1, timestamp key never written → the absent stamp is NOT 'never'. */
+    public static void countPresentLastAbsent() throws Exception {
+        var c = priorPass();
+        c.data.remove("enforcement_last_run_ms");
+        assertDash(c, "1", "unavailable (record incomplete)");
+    }
+
+    /**
+     * (ii) history + timestamp there, count key never written (its first increment write was
+     * lost) → 'unavailable (record incomplete)', not a fabricated 0.
+     */
+    public static void countAbsentWithExistingHistory() throws Exception {
+        var c = priorPass();
+        c.data.remove("enforcement_fix_count");
+        assertDash(c, "unavailable (record incomplete)", RingLog.INSTANCE.stamp(1234567L));
+    }
+
+    /**
+     * (iii) initial commit rejected → history key absent, but count 1 + a real timestamp say
+     * this is no fresh install: 'No passes recorded yet.' would be a lie.
+     */
+    public static void absentHistoryWithLiveMetadata() throws Exception {
+        var c = priorPass();
+        c.data.remove("enforcement_log");
+        assertDash(c, "1", RingLog.INSTANCE.stamp(1234567L));
+        assertFalse("case (iii) must not claim a fresh install",
+            c.notes.contains("No passes recorded yet."));
+        assertTrue(c.notes.toString(),
+            c.notes.contains("Enforcement log unavailable (record incomplete) — "
+                + "previous passes cannot be displayed."));
+    }
+
+    private static String configurationFact(Reporter.PassReport report) {
+        return report.getFacts().stream()
+            .filter(f -> f.getType() == Reporter.ClaimType.CONFIGURATION)
+            .findFirst().orElseThrow().getText();
+    }
+
+    private static int occurrences(String haystack, String needle) {
+        int n = 0;
+        for (int i = haystack.indexOf(needle); i >= 0; i = haystack.indexOf(needle, i + 1)) n++;
+        return n;
+    }
+
+    /**
+     * Item 3: a write that was APPLIED and then threw (so it is a negative attempt, not an
+     * accepted submission) used to freeze the CONFIGURATION fact "no settings changed". All
+     * four surfaces must agree on the accounting-based wording instead.
+     */
+    public static void refusedConfigurationFact() {
+        var c = new Context();
+        c.rows.listener = "";
+        c.rows.refuseMaster = true;
+        c.rows.independentRecovery = true;   // another actor puts the master back: no critical down
+        var p = run(c);
+        var report = p.getSecond();
+
+        assertEquals("no accepted settings submission recorded; attempted effect unverified",
+            configurationFact(report));
+        assertEquals("Pinardin settings healthy, but an attempt failed or was refused",
+            report.getTitle());
+        assertEquals("an attempt this pass failed or was refused — its effect is NOT verified; "
+            + "check the dashboard", report.getBody());
+
+        var summary = log.list(c).get(0);
+        assertTrue(summary, summary.contains("ATTEMPT FAILED/REFUSED"));
+        for (String surface : List.of(configurationFact(report), report.getTitle(),
+                report.getBody(), summary)) {
+            assertFalse("'no settings changed' alongside an attempted effect: " + surface,
+                surface.contains("no settings changed"));
+        }
+        assertEquals("the 'effect not verified' qualification must not repeat",
+            1, occurrences(summary.toLowerCase(), "effect not verified"));
+    }
+
+    /** A genuinely quiet pass (nothing attempted) still says 'no settings changed'. */
+    public static void quietPassConfigurationFact() {
+        var c = new Context();
+        c.rows.master = "1";                 // everything already on → nothing to submit
+        var p = run(c);
+        assertEquals("no settings changed", configurationFact(p.getSecond()));
+        assertTrue(p.getFirst().getChanged().isEmpty());
+    }
+
+    /**
+     * Item 4a: NO submissions at all, network comes back, but the FINAL suspension probe
+     * throws (pre-pass was a healthy YES, so the episode still decodes CLEAR). The net-return
+     * door must fail closed on the unavailable CURRENT package observation.
+     */
+    public static void finalSuspensionProbeThrowsWithoutSubmissions() {
+        var c = new Context();
+        c.policy.owner = true;
+        c.rows.master = "1";
+        c.data.put("net_baseline_set", true);   // baseline: offline
+        c.data.put("net_was_online", false);
+        c.net.online = true;                    // ... now the network is back
+        c.policy.throwSuspendedFromRead = 2;    // 1 = pre-pass, 2 = the FINAL probe
+
+        var p = run(c);
+
+        assertEquals("the FINAL suspension probe must have thrown", 2,
+            c.policy.suspendedReads);
+        assertEquals("no DPM lookup failure — only the package probe was unavailable", 0,
+            c.failedAt);
+        assertTrue("no submission expected", p.getFirst().getChanged().isEmpty());
+        assertFalse("a stored CLEAR must not be worn as current evidence",
+            p.getFirst().getPostCheckUnknown());
+        noLaunchOrVisibilityChange(c);
+    }
+
+    /**
+     * Item 4b: same, WITH an accepted master submission (so settings verification is real).
+     * Verification credit stays — but neither the launch door nor the visibility door may run
+     * on an unavailable current package observation.
+     */
+    public static void finalSuspensionProbeThrowsWithSubmission() {
+        var c = new Context();
+        c.policy.owner = true;
+        c.rows.master = "0";                    // a submission WILL be accepted
+        c.data.put("net_baseline_set", true);
+        c.data.put("net_was_online", false);
+        c.net.online = true;                    // a net-return launch would also be due
+        // 1 = pre-pass, 2 = mid-pass revive, 3 = the FINAL probe
+        c.policy.throwSuspendedFromRead = 3;
+
+        var p = run(c);
+        var o = p.getFirst();
+
+        assertEquals("the FINAL suspension probe must have thrown", 3,
+            c.policy.suspendedReads);
+        assertEquals(0, c.failedAt);
+        assertEquals(1, o.getVerifiedCount());
+        assertTrue(o.getVerifiedItems().get(0).startsWith("accessibility master"));
+        // settings-only verification, NOT an action authorization
+        assertEquals(Reporter.Kind.SETTINGS_ONLY_VERIFIED, p.getSecond().getKind());
+        noLaunchOrVisibilityChange(c);
+    }
+
+    /**
+     * Item 5: multiple ACCEPTED writes stay conserved (identity AND multiplicity) through the
+     * shared runner's conservation check.
+     */
+    public static void multiAcceptedWrites() {
+        var c = new Context();
+        c.policy.owner = true;
+        c.rows.master = "0";
+        c.rows.service = "";
+        c.rows.listener = "";
+        c.rows.acceptStringWrites = true;
+
+        var p = run(c);
+
+        assertEquals(List.of("accessibility_enabled=1",
+            "enabled_accessibility_services=" + Pinardin.SERVICE_FLAT,
+            "enabled_notification_listeners=" + Pinardin.NOTIF_LISTENER_FLAT),
+            c.rows.acceptedWrites);
+        assertEquals(3, p.getFirst().getVerifiedCount());
+        assertEquals(Reporter.Kind.FIXED_VERIFIED, p.getSecond().getKind());
+        // every current observation is known → both automatic doors may run
+        assertEquals(1, c.packages.launchLookups);
+        assertEquals(1, c.packages.visibilityChanges);
+    }
+
+    /**
+     * Item 5: a genuine RESCUE-after-refusal — the master write is refused and the next
+     * operation (PassFaults "master-submit-accepted") throws inside enforceInner, so the rescue
+     * catch builds the outcome. The refusal must survive in negativeAttempts (removing the
+     * rescue's assignment empties it) and must stay out of the partitions.
+     */
+    public static void rescueAfterRefusal() {
+        var c = new Context();
+        c.rows.refuseMaster = true;
+        c.rows.listener = Pinardin.NOTIF_LISTENER_FLAT;   // only the master is attempted
+        PassFaults.INSTANCE.setFailPoint("master-submit-accepted");
+
+        var p = run(c);
+        var o = p.getFirst();
+
+        assertTrue(o.getChanged().isEmpty());
+        assertTrue("the rescue must have run: " + o.getBlocked(),
+            o.getBlocked().stream().anyMatch(s -> s.contains("aborted by exception")));
+        assertEquals(List.of("accessibility master write returned false"),
+            o.getNegativeAttempts());
+        assertTrue("negatives leaked into partitions: " + o.getUnclassifiedItems(),
+            o.getUnclassifiedItems().isEmpty());
+        assertTrue(o.getPostCheckUnknown());
+        assertEquals("STATUS_UNKNOWN", o.getVerdict());
+        assertNull(PassFaults.INSTANCE.getFailPoint());
+        noLaunchOrVisibilityChange(c);
+    }
+
+    /**
+     * Item 5: the mixed rescue — one accepted submission AND one refusal survive the throw;
+     * the accepted op is conserved exactly once (as unclassified, no credit) and the refusal
+     * stays out of the partitions.
+     */
+    public static void rescueMixedAcceptedAndRefused() {
+        var c = new Context();
+        c.rows.listener = "";
+        c.rows.denyListener = true;            // the listener write is DENIED
+        PassFaults.INSTANCE.setFailPoint("settings-stage-complete");
+
+        var p = run(c);
+        var o = p.getFirst();
+
+        assertTrue("the rescue must have run (failedAt=" + c.failedAt + ", verdict="
+            + o.getVerdict() + "): " + o.getBlocked(),
+            o.getBlocked().stream().anyMatch(s -> s.contains("aborted by exception")));
+        assertEquals(1, c.rows.acceptedWrites.size());
+        assertEquals(1, o.getChanged().size());
+        assertTrue(o.getChanged().get(0).startsWith("accessibility master"));
+        assertEquals(List.of("notification listener denied (SecurityException)"),
+            o.getNegativeAttempts());
+        assertEquals(1, o.getUnclassifiedItems().size());
+        assertTrue(o.getVerifiedItems().isEmpty());
+        assertTrue(o.getPostCheckUnknown());
+        assertEquals("SUBMITTED_UNVERIFIED", o.getVerdict());
         noLaunchOrVisibilityChange(c);
     }
 }

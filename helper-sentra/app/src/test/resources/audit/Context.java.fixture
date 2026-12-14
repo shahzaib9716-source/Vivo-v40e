@@ -14,6 +14,12 @@ public class Context {
     public final ConnectivityManager net = new ConnectivityManager();
     public final List<String> notes = new ArrayList<>();
     public final Map<String, Object> data = new HashMap<>();
+    /** Every durable commit/apply (how many times storage was actually written). */
+    public int writes;
+    /** Per-key commit/apply count — 'the key was not rewritten' is assertable. */
+    public final Map<String, Integer> writesByKey = new HashMap<>();
+    /** One-shot storage READ fault on the next read (whichever key). */
+    public boolean failNextReadOnce;
     public boolean unreadable, rejectCommit, abortAtPackagePolicy, abortAfterRefusals;
     public boolean metadataUnreadable, countUnreadable, timestampUnreadable, historyFault;
     public int policyReads, failedAt;
@@ -52,17 +58,26 @@ public class Context {
             || (historyFault && key.equals("enforcement_log"));
     }
 
+    /** True once: the store is genuinely failing — reads must be for real, not retried as text. */
+    private void guardRead(String key) {
+        if (failNextReadOnce) {
+            failNextReadOnce = false;
+            throw new IllegalStateException("read failed once");
+        }
+        if (faultForKey(key)) throw new IllegalStateException("read failed");
+    }
+
     public SharedPreferences getSharedPreferences(String file, int mode) {
         if (unreadable) throw new IllegalStateException("storage unavailable");
         return (SharedPreferences) Proxy.newProxyInstance(getClass().getClassLoader(),
             new Class<?>[]{SharedPreferences.class}, (p, method, args) -> {
                 switch (method.getName()) {
                     case "contains":
-                        if (faultForKey((String) args[0])) throw new IllegalStateException("read failed");
+                        guardRead((String) args[0]);
                         return data.containsKey(args[0]);
                     case "getString": case "getLong": case "getBoolean":
                         String key = (String) args[0];
-                        if (faultForKey(key)) throw new IllegalStateException("read failed");
+                        guardRead(key);
                         Object stored = data.get(key);
                         if (stored == null) return args[1];
                         // Strict like the platform: a wrong-typed value throws, never defaults.
@@ -86,10 +101,19 @@ public class Context {
                         staged.put((String) args[0], args[1]); return p;
                     case "commit":
                         if (rejectCommit) return false;
-                        data.putAll(staged); return true;
-                    case "apply": data.putAll(staged); return null;
+                        commitStaged(staged); return true;
+                    case "apply": commitStaged(staged); return null;
                     default: throw new UnsupportedOperationException(method.getName());
                 }
             });
+    }
+
+    /** Records the durable write itself, so 'no commit happened' is assertable per key. */
+    private void commitStaged(Map<String, Object> staged) {
+        data.putAll(staged);
+        writes++;
+        for (String key : staged.keySet()) {
+            writesByKey.merge(key, 1, Integer::sum);
+        }
     }
 }

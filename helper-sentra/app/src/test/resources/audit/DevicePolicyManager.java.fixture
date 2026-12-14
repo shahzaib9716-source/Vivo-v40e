@@ -5,9 +5,20 @@ import android.content.ComponentName;
 public class DevicePolicyManager {
     public boolean owner, hidden;
     public int refused;
+    /** How many times isPackageSuspended was asked (the suspension probe). */
+    public int suspendedReads;
+    /** Throw from the Nth suspension read on (0 = never): an unavailable FINAL package probe. */
+    public int throwSuspendedFromRead;
+
     public boolean isDeviceOwnerApp(String pkg) { return owner; }
     public boolean isAdminActive(ComponentName name) { return true; }
-    public boolean isPackageSuspended(ComponentName name, String pkg) { return false; }
+    public boolean isPackageSuspended(ComponentName name, String pkg) {
+        suspendedReads++;
+        if (throwSuspendedFromRead > 0 && suspendedReads >= throwSuspendedFromRead) {
+            throw new IllegalStateException("suspension probe unavailable");
+        }
+        return false;
+    }
     public boolean isApplicationHidden(ComponentName name, String pkg) { return hidden; }
     public boolean setApplicationHidden(ComponentName name, String pkg, boolean value) { refused++; return false; }
     public void setUninstallBlocked(ComponentName name, String pkg, boolean value) {}

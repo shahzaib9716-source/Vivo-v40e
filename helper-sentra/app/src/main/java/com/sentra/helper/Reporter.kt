@@ -339,6 +339,11 @@ object Reporter {
                 "${finalized.verifiedCount} setting item(s) verified against the final check"
             finalized.changed.isNotEmpty() ->
                 "settings submitted, not verified against a final check"
+            // r48 (review 47 item 3): "no settings changed" asserted continuity for a pass whose
+            // write was REFUSED — and for one that was applied-then-threw (the shadow write may
+            // have landed). Only a pass that attempted nothing may claim it.
+            finalized.negativeAttempts.isNotEmpty() ->
+                "no accepted settings submission recorded; attempted effect unverified"
             else -> "no settings changed"
         }),
         ScopedFact(ClaimType.PACKAGE_STATE, when (after?.packageSuspensionTri) {

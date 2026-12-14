@@ -6,7 +6,11 @@ import java.util.*;
 public class ContentResolver {
     public Context device;
     public String master = "0", listener = Pinardin.NOTIF_LISTENER_FLAT;
+    /** The enabled-a11y-services ledger row (default: Pinardin's service is on). */
+    public String service = Pinardin.SERVICE_FLAT;
     public boolean refuseMaster, denyListener, independentRecovery;
+    /** Accept String ledger writes too (default: the ledger writes are refused, as on a real ROM). */
+    public boolean acceptStringWrites;
     public final List<String> attempts = new ArrayList<>();
     public final List<String> masterReads = new ArrayList<>();
     /** Writes the DEVICE actually accepted (`key=value`) — the conservation reference. */

@@ -94,19 +94,26 @@ class SafeStoreReadTest {
         assertEquals("18", c.prefs.data[countKey])
     }
 
+    /**
+     * REVIEW 47 item 1: an unreadable prior must not be REPLACED. The old push committed
+     * [new] over [second, first] and merely returned emptyList — the two earlier passes were
+     * gone. Now there is no commit at all: return before writing, caller-visible result stays
+     * empty (unchanged contract), and the stored encoded history PLUS the key's write count
+     * are untouched.
+     */
     @Test
-    fun `unreadable history is not overwritten blindly but is reported as not surviving`() {
+    fun `unreadable prior push does not overwrite the stored history`() {
         val c = ctx()
-        c.prefs.data[logKey] = RingLog.encode(listOf("prior FIXED"))
+        val stored = RingLog.encode(listOf("second", "first"))
+        c.prefs.data[logKey] = stored
         c.prefs.failNextReadOnce = true
 
         val returned = EventLog.push(c, "new pass")
 
-        // the new entry IS durable (a pass may be force-stopped right after)...
-        assertTrue(EventLog.list(c).single().contains("new pass"))
-        // ...but the caller must not believe the prior history survived being read.
-        assertTrue("an unreadable prior must not be reported as a preserved history",
-            returned.isEmpty())
+        assertEquals("caller-visible result stays empty for an unproven read", emptyList<String>(), returned)
+        assertEquals("the stored history must be untouched", stored, c.prefs.data[logKey])
+        assertEquals("no commit may happen after an unreadable prior", 0, c.prefs.writes)
+        assertEquals(listOf("second", "first"), EventLog.list(c))
     }
 
     @Test
@@ -116,5 +123,41 @@ class SafeStoreReadTest {
         val returned = EventLog.push(c, "new pass")
         assertEquals(2, returned.size)
         assertTrue(returned.first().contains("new pass"))
+        assertEquals(1, c.prefs.writes)
+    }
+
+    // ------------------------------------------------------------------ review 47 item F
+
+    @Test
+    fun `legacy text timestamp still parses on a type mismatch`() {
+        val c = ctx()
+        c.prefs.data["enforcement_last_run_ms"] = "1234567"
+
+        assertEquals(SafeStore.ReadResult.Present(1234567L),
+            SafeStore.readLongValue(c, "enforcement_last_run_ms"))
+    }
+
+    /**
+     * The legacy String fallback must fire on a TYPE MISMATCH only. A genuine storage fault
+     * during the read stays Unreadable — the old code re-read as text on every Throwable and
+     * turned a transient fault into a confident value from the shadow read.
+     */
+    @Test
+    fun `storage fault during a long read stays unreadable even with a parseable legacy value`() {
+        val c = ctx()
+        c.prefs.data["enforcement_last_run_ms"] = "1234567" // would parse if the fallback ran
+        c.prefs.failNextReadOnce = true
+
+        assertEquals(SafeStore.ReadResult.Unreadable,
+            SafeStore.readLongValue(c, "enforcement_last_run_ms"))
+    }
+
+    @Test
+    fun `wrong typed long is unreadable, not absent`() {
+        val c = ctx()
+        c.prefs.data["enforcement_last_run_ms"] = 17 // an Integer where a Long is written
+
+        assertEquals(SafeStore.ReadResult.Unreadable,
+            SafeStore.readLongValue(c, "enforcement_last_run_ms"))
     }
 }

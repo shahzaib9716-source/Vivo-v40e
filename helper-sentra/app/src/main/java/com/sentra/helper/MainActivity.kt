@@ -163,28 +163,39 @@ class MainActivity : Activity() {
         // (a failed 2nd counter read used to print 0; a failed 1st history read used to print
         // "No passes recorded yet"). Unknown NEVER renders as healthy/0/never.
         val snap = EventLog.snapshot(this)
-        if (snap.history.isEmpty()) {
-            if (snap.historyReadable) addNote("No passes recorded yet.")
-            else addNote("Enforcement log unavailable (storage unreadable) — previous passes cannot be displayed.")
-        } else {
+        // The empty-log note must not claim a fresh install unless ALL THREE keys were
+        // readable-absent: a rejected first commit leaves the log key absent while the count
+        // and timestamp are live (r48/review 47 item 2, case iii).
+        if (snap.history.isNotEmpty()) {
             snap.history.forEach { addLogLine(it) }
+        } else when {
+            snap.freshInstall -> addNote("No passes recorded yet.")
+            snap.historyState == EventLog.FieldState.INVALID ->
+                addNote("Enforcement log unavailable (record malformed) — previous passes cannot be displayed.")
+            snap.historyState == EventLog.FieldState.ABSENT ->
+                addNote("Enforcement log unavailable (record incomplete) — previous passes cannot be displayed.")
+            else ->
+                addNote("Enforcement log unavailable (storage unreadable) — previous passes cannot be displayed.")
         }
         // An unreadable HISTORY masks BOTH metadata fields: the count/timestamp cannot be
         // presented as a dashboard of a history that is itself lost.
-        val metadataLost = !snap.historyReadable
-        val unavailable = "unavailable (storage unreadable)"
-        addNote(
-            "Manual/automatic fixes so far: " +
-                (if (metadataLost) unavailable else snap.fixCount?.toString() ?: unavailable) +
-                " · last pass: " +
-                when {
-                    metadataLost -> unavailable
-                    snap.lastRunMs == null -> unavailable
-                    // 0 is the genuine "never ran" value; only an ABSENT key yields it.
-                    snap.lastRunMs == 0L -> "never"
-                    else -> RingLog.stamp(snap.lastRunMs)
-                }
-        )
+        val metadataLost = snap.historyState == EventLog.FieldState.UNREADABLE
+        fun unavailableFor(state: EventLog.FieldState): String = when (state) {
+            EventLog.FieldState.UNREADABLE -> "unavailable (storage unreadable)"
+            else -> "unavailable (record incomplete)"
+        }
+        // A lost history masks both fields: their own reasons are unknowable behind it, so the
+        // masking cause (storage) is what the row states.
+        val countText = if (metadataLost) "unavailable (storage unreadable)"
+            else snap.fixCount?.toString() ?: unavailableFor(snap.countState)
+        val lastText = if (metadataLost) "unavailable (storage unreadable)"
+            else when {
+                snap.lastRunMs == null -> unavailableFor(snap.lastState)
+                // 0 is the genuine "never ran" value; only a fresh install yields it.
+                snap.lastRunMs == 0L -> "never"
+                else -> RingLog.stamp(snap.lastRunMs)
+            }
+        addNote("Manual/automatic fixes so far: $countText · last pass: $lastText")
 
         addButton("Refresh") { render() }
         if (SelfHide.isHidden(this)) {

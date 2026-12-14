@@ -12,7 +12,7 @@ public class Settings {
                     if (rows.independentRecovery && !rows.masterReads.isEmpty()) rows.master = "1";
                     rows.masterReads.add(rows.master);
                     return rows.master;
-                case "enabled_accessibility_services": return Pinardin.SERVICE_FLAT;
+                case "enabled_accessibility_services": return rows.service;
                 case "enabled_notification_listeners":
                     rows.listenerReads++;
                     if (rows.throwListenerFromRead > 0
@@ -37,7 +37,12 @@ public class Settings {
         public static boolean putString(ContentResolver rows, String key, String value) {
             rows.attempts.add(key);
             if (rows.denyListener) throw new SecurityException("denied");
-            return false;
+            if (!rows.acceptStringWrites) return false;
+            // The write LANDED: the row now reads back what was merged in.
+            if (key.equals("enabled_notification_listeners")) rows.listener = value;
+            if (key.equals("enabled_accessibility_services")) rows.service = value;
+            rows.acceptedWrites.add(key + "=" + value);
+            return true;
         }
     }
 }

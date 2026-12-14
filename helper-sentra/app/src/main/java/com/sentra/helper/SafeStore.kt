@@ -61,13 +61,19 @@ object SafeStore {
         val p = prefs(context) ?: return ReadResult.Unreadable
         if (!p.contains(key)) ReadResult.Absent
         else ReadResult.Present(p.getLong(key, 0L))
-    } catch (t: Throwable) {
+    } catch (cce: ClassCastException) {
+        // r48 (review 47): the legacy fallback is for a TYPE MISMATCH only — a value an older
+        // build wrote as text. A genuine storage fault is NOT retried as text: the second read
+        // may well succeed off a different path and would launder a transient failure into a
+        // confident value.
         when (val asText = readStringValue(context, key)) {
             is ReadResult.Present -> asText.value.toLongOrNull()?.let { ReadResult.Present(it) }
                 ?: ReadResult.Unreadable
             ReadResult.Unreadable -> ReadResult.Unreadable
             ReadResult.Absent -> ReadResult.Absent
         }
+    } catch (t: Throwable) {
+        ReadResult.Unreadable
     }
 
     fun putString(context: Context, key: String, value: String?): Boolean = try {
@@ -155,48 +161,92 @@ object EventLog {
      * result, and the rendering consumes only this. Nothing here re-probes with a fallback
      * getter, so a second read can no longer disagree with the first.
      *
-     *  - history: Present → decoded, Absent → empty (genuine fresh install), Unreadable → empty
-     *    with [Dashboard.historyReadable] = false.
-     *  - fixCount / lastRunMs: null = the value is unavailable or invalid (unreadable, wrong
-     *    type, malformed, negative counter, timestamp <= 0); 0 for fixCount / 0L for lastRunMs
-     *    when the key is genuinely ABSENT (readable "never").
+     * r48 (review 47 item 2): absence had been collapsed into validity — an ABSENT metadata key
+     * rendered as a confident 0 / "never", which claimed a fresh install for a store whose
+     * first increment or first timestamp write had merely failed. Each field now carries its own
+     * [FieldState], and only a store where ALL THREE keys are genuinely readable-absent is a
+     * fresh install:
+     *  - [freshInstall] — all three reads returned Absent (readable, nothing stored);
+     *  - fixCount — Present+valid → value, Absent+fresh → 0, otherwise null;
+     *  - lastRunMs — Present+positive → stamp, Absent+fresh → 0L ("never"), otherwise null.
+     * A null therefore means "unknown" and renders as 'unavailable' with the reason of the
+     * field's own state — never as 0 or never.
      */
     data class Dashboard(
         val history: List<String>,
-        val historyReadable: Boolean,
+        val historyState: FieldState,
         val fixCount: Int?,
-        val lastRunMs: Long?
-    )
+        val countState: FieldState,
+        val lastRunMs: Long?,
+        val lastState: FieldState
+    ) {
+        /** Convenience for callers that only need "can the log be trusted for display". */
+        val historyReadable: Boolean get() = historyState != FieldState.UNREADABLE
+        val freshInstall: Boolean
+            get() = historyState == FieldState.ABSENT &&
+                countState == FieldState.ABSENT && lastState == FieldState.ABSENT
+    }
+
+    /** Per-field outcome of a structured read (INVALID = readable but unusable). */
+    enum class FieldState { PRESENT, ABSENT, INVALID, UNREADABLE }
 
     fun snapshot(context: Context): Dashboard {
         val historyRead = SafeStore.readStringValue(context, KEY)
         val countRead = SafeStore.readStringValue(context, KEY_FIX_COUNT)
         val lastRead = SafeStore.readLongValue(context, KEY_LAST)
+
+        val historyState = when (historyRead) {
+            is SafeStore.ReadResult.Present -> FieldState.PRESENT
+            SafeStore.ReadResult.Absent -> FieldState.ABSENT
+            SafeStore.ReadResult.Unreadable -> FieldState.UNREADABLE
+        }
+        val countValue = (countRead as? SafeStore.ReadResult.Present)?.value?.toIntOrNull()
+            ?.takeIf { it >= 0 }
+        val countState = when {
+            countRead is SafeStore.ReadResult.Present ->
+                if (countValue != null) FieldState.PRESENT else FieldState.INVALID
+            countRead == SafeStore.ReadResult.Absent -> FieldState.ABSENT
+            else -> FieldState.UNREADABLE
+        }
+        val lastValue = (lastRead as? SafeStore.ReadResult.Present)?.value?.takeIf { it > 0L }
+        val lastState = when {
+            lastRead is SafeStore.ReadResult.Present ->
+                if (lastValue != null) FieldState.PRESENT else FieldState.INVALID
+            lastRead == SafeStore.ReadResult.Absent -> FieldState.ABSENT
+            else -> FieldState.UNREADABLE
+        }
+        val fresh = historyState == FieldState.ABSENT &&
+            countState == FieldState.ABSENT && lastState == FieldState.ABSENT
+
         return Dashboard(
             history = (historyRead as? SafeStore.ReadResult.Present)?.let { RingLog.decode(it.value) }
                 ?: emptyList(),
-            historyReadable = historyRead != SafeStore.ReadResult.Unreadable,
-            fixCount = when (countRead) {
-                is SafeStore.ReadResult.Present -> countRead.value.toIntOrNull()?.takeIf { it >= 0 }
-                SafeStore.ReadResult.Absent -> 0
-                SafeStore.ReadResult.Unreadable -> null
+            historyState = historyState,
+            fixCount = when {
+                countState == FieldState.PRESENT -> countValue
+                countState == FieldState.ABSENT && fresh -> 0
+                else -> null
             },
-            lastRunMs = when (lastRead) {
-                is SafeStore.ReadResult.Present -> lastRead.value.takeIf { it > 0L }
-                SafeStore.ReadResult.Absent -> 0L
-                SafeStore.ReadResult.Unreadable -> null
-            }
+            countState = countState,
+            lastRunMs = when {
+                lastState == FieldState.PRESENT -> lastValue
+                lastState == FieldState.ABSENT && fresh -> 0L
+                else -> null
+            },
+            lastState = lastState
         )
     }
 
     /**
-     * Appends one entry. If the PRIOR history could not be read, the new entry is still
-     * committed (a pass may be force-stopped right after), but the call returns an EMPTY list:
-     * the caller must not believe the earlier history survived a read that failed. An empty
-     * return therefore means "durable, but the prior content is unproven", never "nothing".
+     * Appends one entry. If the PRIOR history could not be read, nothing is written at all:
+     * committing `[new]` over an unread entry would DESTROY the earlier history (r48/review 47
+     * item 1 — the old code wrote anyway and only signalled it through an empty return that no
+     * caller checked). The return value still mirrors reality: an empty list means "the prior
+     * content is unproven and unmodified"; never "nothing".
      */
     fun push(context: Context, entry: String): List<String> {
         val prior = SafeStore.readStringValue(context, KEY)
+        if (prior == SafeStore.ReadResult.Unreadable) return emptyList()
         val priorList = (prior as? SafeStore.ReadResult.Present)?.let { RingLog.decode(it.value) }
             ?: emptyList()
         val next = RingLog.append(priorList, entry)
@@ -204,11 +254,7 @@ object EventLog {
         // the caller (and every assertion about durable history) relies on the return value
         // mirroring reality.
         val saved = SafeStore.putStringBlocking(context, KEY, RingLog.encode(next))
-        return when {
-            !saved -> priorList                    // rejected: the old history is what remains
-            prior == SafeStore.ReadResult.Unreadable -> emptyList()
-            else -> next
-        }
+        return if (saved) next else priorList          // rejected: the old history is what remains
     }
 
     fun noteRunStart(context: Context, nowMs: Long) {

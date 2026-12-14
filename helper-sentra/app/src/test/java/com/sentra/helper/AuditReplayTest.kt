@@ -62,7 +62,8 @@ class AuditReplayTest {
     @Test fun rejectedCommitCannotPublishSuccess() = replay("rejectedCommit")
 
     // ---- review 46: accepted-only partitions, rescue retention, snapshot rendering, net gate
-    @Test fun abortAfterRefusalRetainsNegativesWithoutPartitioningThem() = replay("abortAfterRefusal")
+    @Test fun absorbedPolicyFailureRetainsNegativesWithoutPartitioningThem() =
+        replay("absorbedPolicyFailure")
     @Test fun emptyReadableStoreRendersZeroAndNever() = replay("emptyReadable")
     @Test fun malformedCounterRendersUnavailable() = replay("malformedCount")
     @Test fun wrongTypedCounterRendersUnavailable() = replay("wrongTypeCount")
@@ -73,4 +74,19 @@ class AuditReplayTest {
     @Test fun transientCounterReadFailureDoesNotResurrectOne() = replay("transientCountFailureThenOk")
     @Test fun netReturnWithUnavailableFinalListenerDoesNotLaunch() =
         replay("netReturnGateUsesCombinedUncertainty")
+
+    // ---- review 47: non-destructive push, absence vs invalid, wording, fail-closed doors
+    @Test fun pushAfterUnreadablePriorKeepsStoredHistory() = replay("pushAfterUnreadablePrior")
+    @Test fun liveCounterAndAbsentTimestampIsNotNever() = replay("countPresentLastAbsent")
+    @Test fun absentCounterWithHistoryIsNotZero() = replay("countAbsentWithExistingHistory")
+    @Test fun absentHistoryWithLiveMetadataIsNoFreshInstall() = replay("absentHistoryWithLiveMetadata")
+    @Test fun refusedWriteDoesNotClaimNoSettingsChanged() = replay("refusedConfigurationFact")
+    @Test fun quietPassKeepsNoSettingsChanged() = replay("quietPassConfigurationFact")
+    @Test fun throwingFinalProbeBlocksNetReturnLaunchWithoutSubmissions() =
+        replay("finalSuspensionProbeThrowsWithoutSubmissions")
+    @Test fun throwingFinalProbeBlocksBothDoorwaysDespiteVerifiedSettings() =
+        replay("finalSuspensionProbeThrowsWithSubmission")
+    @Test fun multipleAcceptedWritesAreConserved() = replay("multiAcceptedWrites")
+    @Test fun rescueAfterRefusalRetainsTheRefusal() = replay("rescueAfterRefusal")
+    @Test fun mixedRescueConservesAcceptedOpAndRetainsRefusal() = replay("rescueMixedAcceptedAndRefused")
 }
