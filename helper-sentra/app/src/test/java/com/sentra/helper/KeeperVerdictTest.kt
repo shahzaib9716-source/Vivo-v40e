@@ -62,7 +62,7 @@ class KeeperVerdictTest {
         // returns before any confirmed insertion; this pins the data contract.
         val op = Reviver.Outcome(
             confirmed = emptyList(),
-            failed = listOf("un-suspend attempt failed (SecurityException)")
+            failed = listOf(Reviver.Entry(ItemVerifier.OpId.PACKAGE_UNSUSPEND, "un-suspend attempt failed (SecurityException)"))
         )
         assertFalse(op.hasConfirmedChange)
         assertTrue(op.describe().contains("failed"))
@@ -71,14 +71,14 @@ class KeeperVerdictTest {
 
     @Test
     fun `os-listed-not-changed is a refusal not a confirmation`() {
-        val op = Reviver.Outcome(refused = listOf("un-suspend not applied (OS listed the package as not-changed)"))
+        val op = Reviver.Outcome(refused = listOf(Reviver.Entry(ItemVerifier.OpId.PACKAGE_UNSUSPEND, "un-suspend not applied (OS listed the package as not-changed)")))
         assertFalse(op.hasConfirmedChange)
         assertTrue(op.describe().contains("refused"))
     }
 
     @Test
     fun `requested is distinct from confirmed`() {
-        val op = Reviver.Outcome(requested = listOf("un-hide submitted (post-state unverified)"))
+        val op = Reviver.Outcome(requested = listOf(Reviver.Entry(ItemVerifier.OpId.PACKAGE_UNHIDE, "un-hide submitted (post-state unverified)")))
         assertFalse(op.hasConfirmedChange)
         assertTrue(op.describe().contains("requested"))
         assertFalse(op.describe().contains("(verified)"))

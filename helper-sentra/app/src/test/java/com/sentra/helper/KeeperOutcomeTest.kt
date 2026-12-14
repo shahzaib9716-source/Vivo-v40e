@@ -20,29 +20,29 @@ class KeeperOutcomeTest {
     fun `refusals and failures never count as confirmed change`() {
         val refusedOnly = Reviver.Outcome(
             confirmed = emptyList(),
-            refused = listOf("un-hide not set (OS returned false)")
+            refused = listOf(Reviver.Entry(ItemVerifier.OpId.PACKAGE_UNHIDE, "un-hide not set (OS returned false)"))
         )
         assertFalse(refusedOnly.hasConfirmedChange)
 
-        val failedOnly = Reviver.Outcome(failed = listOf("un-suspend attempt failed (SecurityException)"))
+        val failedOnly = Reviver.Outcome(failed = listOf(Reviver.Entry(ItemVerifier.OpId.PACKAGE_UNSUSPEND, "un-suspend attempt failed (SecurityException)")))
         assertFalse(failedOnly.hasConfirmedChange)
 
-        val requestedOnly = Reviver.Outcome(requested = listOf("un-hide submitted (post-state unverified)"))
+        val requestedOnly = Reviver.Outcome(requested = listOf(Reviver.Entry(ItemVerifier.OpId.PACKAGE_UNHIDE, "un-hide submitted (post-state unverified)")))
         assertFalse(requestedOnly.hasConfirmedChange)
     }
 
     @Test
     fun `verified postcondition is the only change signal`() {
-        val verified = Reviver.Outcome(confirmed = listOf("child app un-hidden (verified)"))
+        val verified = Reviver.Outcome(confirmed = listOf(Reviver.Entry(ItemVerifier.OpId.PACKAGE_UNHIDE, "child app un-hidden (verified)")))
         assertTrue(verified.hasConfirmedChange)
     }
 
     @Test
     fun `describe lists sections in truth order`() {
         val out = Reviver.Outcome(
-            confirmed = listOf("un-suspended (verified)"),
-            refused = listOf("un-hide not set"),
-            failed = listOf("boom")
+            confirmed = listOf(Reviver.Entry(ItemVerifier.OpId.PACKAGE_UNSUSPEND, "un-suspended (verified)")),
+            refused = listOf(Reviver.Entry(ItemVerifier.OpId.PACKAGE_UNHIDE, "un-hide not set")),
+            failed = listOf(Reviver.Entry(ItemVerifier.OpId.PACKAGE_UNHIDE, "boom"))
         )
         val text = out.describe()
         assertTrue(text.contains("confirmed: un-suspended (verified)"))

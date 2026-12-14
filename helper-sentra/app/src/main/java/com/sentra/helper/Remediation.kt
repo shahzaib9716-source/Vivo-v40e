@@ -137,11 +137,10 @@ object Remediation {
             null
         }
 
-        // PER-ITEM final-evidence reconciliation (r10 fix): each submitted entry is judged by
-        // the FINAL snapshot's own tri-state for its field — never by the aggregate
-        // criticalHealthy (which excludes notifListenerOn and let contradicted listener
-        // repairs masquerade as verified).
-        val reconciled = ItemVerifier.reconcile(outcome.changed, after)
+        // PER-ITEM final-evidence reconciliation (r10 fix; P0-03 typed): each ISSUED attempt
+        // (stable op IDs minted in Enforcer/Reviver) is judged by the FINAL snapshot's OWN
+        // tri-state for its target — never by the aggregate criticalHealthy, never by wording.
+        val reconciled = ItemVerifier.typedReconcile(outcome.ops, after)
         val verifiedRepair = reconciled.hasVerified && after != null && !after.observationUnknown
         // r12: aggregate-restoration honesty — even a clean-sweep of submitted items is NOT a
         // "Pinardin restored" claim while the final snapshot affirmatively shows a critical
@@ -178,8 +177,13 @@ object Remediation {
         // launches nor hides. Computed before `finalized` exists; same facts feed it.
         val contested = reconciled.contradicted.isNotEmpty() ||
             reconciled.unverified.isNotEmpty() ||
-            outcome.negativeAttempts.isNotEmpty()
-        if (reconciled.hasVerified && !contested && finalSnapshotOrAdjusted?.suspensionEpisode == "CLEAR") {
+            outcome.negativeAttempts.isNotEmpty() ||
+            // r44b/A1 (audit replay): an ABORTED pass must never auto-launch/hide — the
+            // post-pass probe never validated the submissions.
+            outcome.postCheckUnknown
+        if (reconciled.hasVerified && !contested && finalSnapshotOrAdjusted != null &&
+            finalSnapshotOrAdjusted.observationUnknown.not() &&
+            finalSnapshotOrAdjusted.suspensionEpisode == "CLEAR") {
             val kicked = try {
                 Reviver.launchChildRequest(app)
             } catch (t: Throwable) {
@@ -201,6 +205,8 @@ object Remediation {
             reconciled.contradicted.isEmpty() && reconciled.unverified.isEmpty() &&
             // r43/A2: refused/failed attempts also block setup completion.
             outcome.negativeAttempts.isEmpty() &&
+            // r44b/A1 (audit replay): aborted pass never flips visibility.
+            !outcome.postCheckUnknown &&
             // r44/A5 (audit): full aggregation strength for a visibility change — an
             // unconfirmed suspension must NOT remove dashboard access.
             finalSnapshotOrAdjusted?.suspensionEpisode != "OPEN_UNCONFIRMED" &&

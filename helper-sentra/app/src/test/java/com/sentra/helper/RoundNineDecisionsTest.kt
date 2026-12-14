@@ -52,17 +52,17 @@ class RoundNineDecisionsTest {
             confirmed = emptyList(),
             refused = emptyList(),
             failed = emptyList(),
-            requested = listOf("un-hide submitted (post-state unverified)")
+            requested = listOf(Reviver.Entry(ItemVerifier.OpId.PACKAGE_UNHIDE, "un-hide submitted (post-state unverified)"))
         )
         assertFalse(requestedOnly.hasConfirmedChange)
         // Enforcer's mapping (post-71f3690-followups): requested → blocked line, changed empty.
         val changed = mutableListOf<String>()
         val blocked = mutableListOf<String>()
-        changed += requestedOnly.confirmed
-        blocked += requestedOnly.refused
-        blocked += requestedOnly.failed
+        changed += requestedOnly.confirmed.map { it.text }
+        blocked += requestedOnly.refused.map { it.text }
+        blocked += requestedOnly.failed.map { it.text }
         if (requestedOnly.requested.isNotEmpty()) {
-            blocked += "submitted but unverified: ${requestedOnly.requested.joinToString("; ")}"
+            blocked += "submitted but unverified: ${requestedOnly.requested.joinToString("; ") { it.text }}"
         }
         assertTrue(changed.isEmpty())
         assertTrue(blocked.any { it.startsWith("submitted but unverified") })

@@ -37,8 +37,14 @@ class SubmissionLossRegressionTest {
         assertEquals(1, outcome.changed.size)
         assertTrue(outcome.changed[0].startsWith("accessibility master"))
         // cross-check the accepted attempt against the FAKE's recorded writes, not the code's
-        // own bookkeeping: one accepted write was actually issued.
+        // own bookkeeping: one accepted write was actually issued, and its stable op id maps
+        // 1:1 onto the outcome's attempt record (test-side key→id table, independent of the
+        // production classifier).
         assertEquals(listOf("putInt:${Settings.Secure.ACCESSIBILITY_ENABLED}"), Settings.Secure.writes)
+        assertEquals(
+            listOf(ItemVerifier.OpId.MASTER_A11Y_SWITCH),
+            outcome.ops.map { it.opId }
+        )
 
         // 2. conservation: the submission is accounted for EXACTLY once across the partitions —
         //    no duplicated bookkeeping, nothing dropped.

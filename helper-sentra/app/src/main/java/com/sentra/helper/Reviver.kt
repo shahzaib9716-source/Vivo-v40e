@@ -112,12 +112,19 @@ object Reviver {
         return episode
     }
 
+    /**
+     * P0-03: one issued package operation — a STABLE [ItemVerifier.OpId] plus its
+     * human-readable fact text. Categories (confirmed/refused/failed/requested) stay
+     * separate; the op id travels WITH the entry so consumers never re-parse wording.
+     */
+    data class Entry(val op: ItemVerifier.OpId, val text: String)
+
     /** Structured outcome for one revival pass — each fact carries its own truth value. */
     data class Outcome(
-        val confirmed: List<String> = emptyList(),
-        val refused: List<String> = emptyList(),
-        val failed: List<String> = emptyList(),
-        val requested: List<String> = emptyList(),
+        val confirmed: List<Entry> = emptyList(),
+        val refused: List<Entry> = emptyList(),
+        val failed: List<Entry> = emptyList(),
+        val requested: List<Entry> = emptyList(),
         /** r30: TRUE iff THIS pass affirmatively observed the child suspended (mid-pass NO). */
         val suspendObservedThisPass: Boolean = false
     ) {
@@ -125,10 +132,10 @@ object Reviver {
         val hasConfirmedChange: Boolean get() = confirmed.isNotEmpty()
 
         fun describe(): String = buildList {
-            if (confirmed.isNotEmpty()) add("confirmed: ${confirmed.joinToString("; ")}")
-            if (requested.isNotEmpty()) add("requested: ${requested.joinToString("; ")}")
-            if (refused.isNotEmpty()) add("refused: ${refused.joinToString("; ")}")
-            if (failed.isNotEmpty()) add("failed: ${failed.joinToString("; ")}")
+            if (confirmed.isNotEmpty()) add("confirmed: ${confirmed.joinToString("; ") { it.text }}")
+            if (requested.isNotEmpty()) add("requested: ${requested.joinToString("; ") { it.text }}")
+            if (refused.isNotEmpty()) add("refused: ${refused.joinToString("; ") { it.text }}")
+            if (failed.isNotEmpty()) add("failed: ${failed.joinToString("; ") { it.text }}")
         }.joinToString(" · ").ifEmpty { "nothing needed doing" }
     }
 
@@ -152,10 +159,10 @@ object Reviver {
     }
 
     fun reviveChildPackage(context: Context): Outcome {
-        val confirmed = mutableListOf<String>()
-        val refused = mutableListOf<String>()
-        val failed = mutableListOf<String>()
-        val requested = mutableListOf<String>()
+        val confirmed = mutableListOf<Entry>()
+        val refused = mutableListOf<Entry>()
+        val failed = mutableListOf<Entry>()
+        val requested = mutableListOf<Entry>()
         // r30: did THIS pass affirmatively observe suspension? Dominates lost/stale history.
         var wasSuspendedObserved = false
 
@@ -185,24 +192,24 @@ object Reviver {
                 }
                 when {
                     // Operation itself failed: nothing may be credited afterwards.
-                    opFailed != null -> failed += opFailed
-                    !setResult -> refused += "un-hide not set (OS returned false)"
+                    opFailed != null -> failed += Entry(ItemVerifier.OpId.PACKAGE_UNHIDE, opFailed)
+                    !setResult -> refused += Entry(ItemVerifier.OpId.PACKAGE_UNHIDE, "un-hide not set (OS returned false)")
                     else -> when (try {
                         dpm.isApplicationHidden(admin, Pinardin.PACKAGE)
                     } catch (t: Throwable) {
                         Log.w(TAG, "post un-hide verify failed", t)
                         null
                     }) {
-                        false -> confirmed += "child app un-hidden (verified)"
+                        false -> confirmed += Entry(ItemVerifier.OpId.PACKAGE_UNHIDE, "child app un-hidden (verified)")
                         // r37: accepted command + negative post-read = unresolved submission.
-                        true -> requested +=
-                            "un-hide request accepted; immediate post-read reads hidden (unresolved)"
-                        null -> requested += "un-hide submitted (post-state unverified)"
+                        true -> requested += Entry(ItemVerifier.OpId.PACKAGE_UNHIDE,
+                            "un-hide request accepted; immediate post-read reads hidden (unresolved)")
+                        null -> requested += Entry(ItemVerifier.OpId.PACKAGE_UNHIDE, "un-hide submitted (post-state unverified)")
                     }
                 }
             }
         } catch (t: Throwable) {
-            failed += "un-hide path failed (${t.javaClass.simpleName})"
+            failed += Entry(ItemVerifier.OpId.PACKAGE_UNHIDE, "un-hide path failed (${t.javaClass.simpleName})")
         }
 
         // --- suspended → un-suspend. MUTUALLY EXCLUSIVE reporting: an operation that THREW or
@@ -239,10 +246,10 @@ object Reviver {
                 }
                 when {
                     // Operation itself failed: nothing may be credited afterwards.
-                    opFailed != null -> failed += opFailed
+                    opFailed != null -> failed += Entry(ItemVerifier.OpId.PACKAGE_UNSUSPEND, opFailed)
                     // OS explicitly listed the package as not-changed: a refusal, full stop.
                     opListedNotChanged ->
-                        refused += "un-suspend not applied (OS listed the package as not-changed)"
+                        refused += Entry(ItemVerifier.OpId.PACKAGE_UNSUSPEND, "un-suspend not applied (OS listed the package as not-changed)")
                     else -> {
                         // Clean return → verify with an independent post-read.
                         val verified = try {
@@ -252,20 +259,21 @@ object Reviver {
                             null
                         }
                         when (verified) {
-                            true -> confirmed += "child app un-suspend verified (post-read agrees)"
+                            true -> confirmed += Entry(ItemVerifier.OpId.PACKAGE_UNSUSPEND,
+                                "child app un-suspend verified (post-read agrees)")
                             // r37: accepted command + NEGATIVE post-read is NOT an explicit
                             // refusal — the request WAS accepted; the observation contradicts
                             // it. Classified as an unresolved submission (requested), with
                             // the observation stated, no cause invented.
-                            false -> requested +=
-                                "un-suspend request accepted; immediate post-read reads suspended (unresolved)"
-                            null -> requested += "un-suspend submitted (post-state unverified)"
+                            false -> requested += Entry(ItemVerifier.OpId.PACKAGE_UNSUSPEND,
+                                "un-suspend request accepted; immediate post-read reads suspended (unresolved)")
+                            null -> requested += Entry(ItemVerifier.OpId.PACKAGE_UNSUSPEND, "un-suspend submitted (post-state unverified)")
                         }
                     }
                 }
             }
         } catch (t: Throwable) {
-            failed += "un-suspend path failed (${t.javaClass.simpleName})"
+            failed += Entry(ItemVerifier.OpId.PACKAGE_UNSUSPEND, "un-suspend path failed (${t.javaClass.simpleName})")
         }
 
         // r30: expose the mid-pass affirmative observation for final reporting — it dominates

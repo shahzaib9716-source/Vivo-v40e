@@ -38,7 +38,14 @@ data class EnforceOutcome(
      * REQUEST whose effect is unknowable to this helper: this carries the exact fact text
      * ("... REQUESTED (effect unknown)" or the block reason); "" = no launch was attempted.
      */
-    val launchOutcome: String = ""
+    val launchOutcome: String = "",
+    /**
+     * P0-03: the stable-id attempt record for every submission ISSUED by this pass
+     * (accepted settings writes and requested/confirmed package ops). Reconciliation maps
+     * THESE to final observations by op type — never by English prefix matching. The rescue
+     * path keeps this list, so an aborted pass still carries its accepted attempts.
+     */
+    val ops: List<ItemVerifier.Attempt> = emptyList()
 ) {
     /** Submitted writes that the post-pass evidence could NOT back. */
     val unverifiedChanges: List<String>
@@ -482,6 +489,8 @@ object Enforcer {
         var suspensionSeenThisPass = false
         // r43/A2: explicit negative attempts tracked as structured evidence, not prose-only.
         val negativeAttempts = mutableListOf<String>()
+        // P0-03: typed attempts minted where each side effect is issued.
+        val ops = mutableListOf<ItemVerifier.Attempt>()
         // r43/A1: everything below runs inside this try so a surprise exception returns the
         // PARTIAL outcome (accepted submissions preserved as unresolved) instead of discarding
         // accounting. postCheckUnknown=true forbids any verification credit on this path.
@@ -495,7 +504,8 @@ object Enforcer {
             //     anything counts as a verified repair — a blind write is never evidence.
             when (before.masterTriState) {
                 false -> putInt("accessibility master", Settings.Secure.ACCESSIBILITY_ENABLED, 1,
-                    context, changed, blocked, tier, negativeAttempts)
+                    context, changed, blocked, tier, negativeAttempts,
+                    ItemVerifier.OpId.MASTER_A11Y_SWITCH, ops)
                 null -> blocked += "master switch unreadable — no write attempted (would be blind)"
                 else -> {} // affirmed ON: nothing to do
             }
@@ -522,7 +532,8 @@ object Enforcer {
                             Pinardin.SERVICE_FLAT
                         )
                         if (putString("a11y service", Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, merged,
-                                context, changed, blocked, tier, negativeAttempts)
+                                context, changed, blocked, tier, negativeAttempts,
+                                ItemVerifier.OpId.A11Y_SERVICE_LEDGER, ops)
                         ) {
                             val submitIdx = changed.indexOfFirst { it.startsWith("a11y service ") }
                             when (try {
@@ -571,7 +582,8 @@ object Enforcer {
                             currentRow, emptyList(), Pinardin.NOTIF_LISTENER_FLAT
                         )
                         if (putString("notification listener", SECURE_KEY_NOTIFICATION_LISTENERS, merged,
-                                context, changed, blocked, tier, negativeAttempts)
+                                context, changed, blocked, tier, negativeAttempts,
+                                ItemVerifier.OpId.NOTIF_LISTENER_LEDGER, ops)
                         ) {
                             val submitIdx = changed.indexOfFirst { it.startsWith("notification listener ") }
                             when (try {
@@ -632,18 +644,21 @@ object Enforcer {
             // r25 DISTINCTION: requested = a submission with no evidence → changed (unresolved);
             // refused/failed = the attempt ALREADY RESOLVED negatively → blocked (historical
             // fact). Neither can earn verification credit; their DIFFERENT meanings survive.
-            changed += revival.confirmed
+            changed += revival.confirmed.map { it.text }
+            ops += revival.confirmed.map { ItemVerifier.Attempt(it.op, it.text) }
             // r37: requested = unresolved submission (includes accepted-but-contradictory
             // post-reads). Entry text already self-describes; no extra suffix needed here.
-            for (req in revival.requested)
-                changed += req
+            for (req in revival.requested) {
+                changed += req.text
+                ops += ItemVerifier.Attempt(req.op, req.text)
+            }
             for (ref in revival.refused) {
-                blocked += "$ref (attempted; not changed per DPM result)"
-                negativeAttempts += ref
+                blocked += "${ref.text} (attempted; not changed per DPM result)"
+                negativeAttempts += ref.text
             }
             for (fail in revival.failed) {
-                blocked += "$fail (attempted; operation failed)"
-                negativeAttempts += fail
+                blocked += "${fail.text} (attempted; operation failed)"
+                negativeAttempts += fail.text
             }
             // Installation labelling distinguishes confirmed absence from unavailable evidence.
             when (isChildInstalledConfirmed(context)) {
@@ -658,7 +673,8 @@ object Enforcer {
 
         return EnforceOutcome(tier, changed, blocked, before.criticalHealthy,
             suspensionSeenThisPass = suspensionSeenThisPass,
-            negativeAttempts = negativeAttempts.toList())
+            negativeAttempts = negativeAttempts.toList(),
+            ops = ops.toList())
         } catch (t: Throwable) {
             // r43/A1: partial-accounting rescue — accepted submissions ride out as unresolved.
             Log.w(TAG, "enforce pass aborted mid-way", t)
@@ -666,7 +682,8 @@ object Enforcer {
                 "recorded submissions remain unresolved pending post-pass probe"
             return EnforceOutcome(tier, changed.toList(), blocked.toList(),
                 before.criticalHealthy, postCheckUnknown = true,
-                suspensionSeenThisPass = suspensionSeenThisPass)
+                suspensionSeenThisPass = suspensionSeenThisPass,
+                ops = ops.toList())
         }
     }
 
@@ -723,11 +740,16 @@ object Enforcer {
     private fun putInt(
         what: String, key: String, value: Int, context: Context,
         changed: MutableList<String>, blocked: MutableList<String>, tier: Tier,
-        negativeAttempts: MutableList<String>? = null
+        negativeAttempts: MutableList<String>? = null,
+        op: ItemVerifier.OpId? = null,
+        ops: MutableList<ItemVerifier.Attempt>? = null
     ): Boolean = try {
         val ok = Settings.Secure.putInt(context.contentResolver, key, value)
-        if (ok) changed += "$what rewritten (${tier.label})"
-        else {
+        if (ok) {
+            changed += "$what rewritten (${tier.label})"
+            // P0-03: the attempt record is minted HERE, at the accepted side effect.
+            if (op != null && ops != null) ops += ItemVerifier.Attempt(op, changed.last())
+        } else {
             blocked += "$what write returned false"
             negativeAttempts?.add("$what write returned false")
         }
@@ -745,11 +767,16 @@ object Enforcer {
     private fun putString(
         what: String, key: String, value: String, context: Context,
         changed: MutableList<String>, blocked: MutableList<String>, tier: Tier,
-        negativeAttempts: MutableList<String>? = null
+        negativeAttempts: MutableList<String>? = null,
+        op: ItemVerifier.OpId? = null,
+        ops: MutableList<ItemVerifier.Attempt>? = null
     ): Boolean = try {
         val ok = Settings.Secure.putString(context.contentResolver, key, value)
-        if (ok) changed += "$what rewritten (${tier.label})"
-        else {
+        if (ok) {
+            changed += "$what rewritten (${tier.label})"
+            // P0-03: the attempt record is minted HERE, at the accepted side effect.
+            if (op != null && ops != null) ops += ItemVerifier.Attempt(op, changed.last())
+        } else {
             blocked += "$what write returned false"
             negativeAttempts?.add("$what write returned false")
         }

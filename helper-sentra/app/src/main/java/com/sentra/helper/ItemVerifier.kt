@@ -1,23 +1,57 @@
 package com.sentra.helper
 
 /**
- * Per-item evidence reconciliation (r10 fix for the "aggregate criticalHealthy certifies
- * contradicted listener" bug).
+ * Per-item evidence reconciliation.
  *
- * Each submitted item claims exactly one Pinardin piece. Its verdict is decided by the FINAL
- * post-pass snapshot's own tri-state for THAT field — never by the aggregate criticalHealthy,
- * which famously excludes notifListenerOn (the r10-reported contradiction).
+ * P0-03: submissions are reconciled by STABLE OPERATION ID ([OpId]), minted at the moment the
+ * side effect is issued (Enforcer settings writes / Reviver package operations) and carried in
+ * [EnforceOutcome.ops]. The legacy English-prefix classifier is retired from production: only
+ * a deprecated shim kept for old pure-JVM tests still consults entry wording, and every NEW
+ * op requires extending [OpId] — the exhaustive `when` below then fails to compile until the
+ * mapping is decided explicitly.
  *
- * Verified-repair accounting:
- *  - item counted as verified  ⇔ its final tri-state AFFIRMATIVELY agrees with the write;
- *  - item contradicted         ⇔ final tri-state affirmatively disagrees → listed as blocked,
- *                                removed from verified, never counter-credited;
- *  - item unknown              ⇔ final snapshot could not read it (or overall unknown) →
- *                                listed as unverified, never counter-credited.
+ * Verified-repair accounting (unchanged):
+ *  - item verified    ⇔ the FINAL snapshot's tri-state for THAT op's target affirms the write
+ *                       (a fresh matching observation; never an immediate readback);
+ *  - item contradicted⇔ fresh affirmative disagreement → removed from verified, no credit;
+ *  - item unresolved  ⇔ missing / stale / ambiguous / unreadable observation → no credit,
+ *                       listed with its attempt preserved.
+ *
+ * SUSPENSION CONVENTION (documented, tested in both directions): Health.packageSuspensionTri
+ * is INVERTED relative to our repair intent — Tri.YES means the child is NOT suspended
+ * (i.e. an un-suspend repair reached its goal), Tri.NO means affirmatively still suspended
+ * (contradiction). Null / non-affirmative ⇒ unresolved, never a guess.
  */
 object ItemVerifier {
 
-    /** One reconciled item: the human label plus its finalized evidence class. */
+    /** Stable operation IDs. Exhaustive; adding one forces updating [typedReconcile]. */
+    enum class OpId {
+        /** Settings.Secure.ACCESSIBILITY_ENABLED master-switch write. */
+        MASTER_A11Y_SWITCH,
+
+        /** ENABLED_ACCESSIBILITY_SERVICES ledger merge for Pinardin's service. */
+        A11Y_SERVICE_LEDGER,
+
+        /** enabled_notification_listeners ledger merge for Pinardin's listener. */
+        NOTIF_LISTENER_LEDGER,
+
+        /** DPM.setApplicationHidden(pkg,false) un-hide operation. */
+        PACKAGE_UNHIDE,
+
+        /** DPM.setPackagesSuspended(pkg,false) un-suspend operation. */
+        PACKAGE_UNSUSPEND,
+
+        /** Non-repair maintenance entry with no own final observation (always unresolved). */
+        MAINTENANCE_UNTYPED
+    }
+
+    /** One issued submission: stable ID + human-readable attempt label for every surface. */
+    data class Attempt(val opId: OpId, val label: String) {
+        /** Compatibility alias used where pass consumers speak of "changed" entries. */
+        val text: String get() = label
+    }
+
+    /** One reconciled item set: the final evidence partitions (by attempt label). */
     data class Reconciled(
         val verified: List<String>,
         val contradicted: List<String>,
@@ -28,31 +62,65 @@ object ItemVerifier {
     }
 
     /**
-     * Map each submitted `changed` entry onto its final-snapshot tri-state and partition.
-     * Entry naming convention (owned by Enforcer): entries start with the field label
-     * ("a11y service ", "notification listener ", "accessibility master ").
+     * FINAL-evidence mapping per operation type. Returns:
+     *  true  → the fresh observation AFFIRMS the intended state (verified);
+     *  false → the fresh observation affirmatively DISAGREES (contradicted);
+     *  null  → observation missing/stale/ambiguous/unavailable (unresolved).
      */
-    fun reconcile(changed: List<String>, after: Health?): Reconciled {
-        if (after == null || after.observationUnknown) {
-            // The snapshot cannot arbitrate ANY item this pass — everything stays unverified.
-            return Reconciled(emptyList(), emptyList(), changed.toList())
+    private fun finalEvidenceFor(opId: OpId, after: Health?): Boolean? {
+        if (after == null || after.observationUnknown) return null // snapshot cannot arbitrate ANY op
+        return when (opId) {
+            OpId.MASTER_A11Y_SWITCH -> after.masterTriState
+            OpId.A11Y_SERVICE_LEDGER -> after.serviceTriState
+            OpId.NOTIF_LISTENER_LEDGER -> after.listenerTriState
+            // SUSPENSION INVERSION: Tri.YES == NOT suspended ⇒ the un-suspend intent held.
+            OpId.PACKAGE_UNSUSPEND -> when (after.packageSuspensionTri) {
+                Enforcer.Tri.YES -> true
+                Enforcer.Tri.NO -> false
+                else -> null
+            }
+            // The hidden/unhidden package state has no legitimate fresh reader in Health:
+            // report the attempt as unresolved instead of manufacturing evidence.
+            OpId.PACKAGE_UNHIDE -> null
+
+            // Maintenance records are kept visible but never arbitrated by any snapshot.
+            OpId.MAINTENANCE_UNTYPED -> null
         }
+    }
+
+    /**
+     * Partition every issued attempt by its OWN final observation. Aggregates never leak in:
+     * each attempt is judged only by [finalEvidenceFor]'s per-target tri-state.
+     */
+    fun typedReconcile(attempts: List<Attempt>, after: Health?): Reconciled {
         val verified = mutableListOf<String>()
         val contradicted = mutableListOf<String>()
         val unverified = mutableListOf<String>()
-        for (entry in changed) {
-            val final: Boolean? = when {
-                entry.startsWith("a11y service") -> after.serviceTriState
-                entry.startsWith("notification listener") -> after.listenerTriState
-                entry.startsWith("accessibility master") -> after.masterTriState
-                else -> null
-            }
-            when (final) {
-                true -> verified += entry
-                false -> contradicted += entry
-                null -> unverified += entry
+        for (attempt in attempts) {
+            when (val final = finalEvidenceFor(attempt.opId, after)) {
+                true -> verified += attempt.label
+                false -> contradicted += attempt.label
+                null -> unverified += attempt.label
             }
         }
         return Reconciled(verified, contradicted, unverified)
+    }
+
+    /*
+     * DEPRECATED string classifier — used only by legacy pure-JVM tests that predate stable
+     * op IDs. Production passes via [typedReconcile] on EnforceOutcome.ops. Do not extend.
+     */
+    @Deprecated("P0-03: use typedReconcile with stable OpIds carried in EnforceOutcome.ops")
+    fun reconcile(changed: List<String>, after: Health?): Reconciled {
+        val legacyAttempts = changed.map(::classifyLegacy)
+        return typedReconcile(legacyAttempts, after)
+    }
+
+    private fun classifyLegacy(entry: String): Attempt = when {
+        // The OLD matcher recognised exactly these prefixes; everything else was unresolved.
+        entry.startsWith("a11y service") -> Attempt(OpId.A11Y_SERVICE_LEDGER, entry)
+        entry.startsWith("notification listener") -> Attempt(OpId.NOTIF_LISTENER_LEDGER, entry)
+        entry.startsWith("accessibility master") -> Attempt(OpId.MASTER_A11Y_SWITCH, entry)
+        else -> Attempt(OpId.MAINTENANCE_UNTYPED, entry)
     }
 }
