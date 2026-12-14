@@ -29,6 +29,7 @@ class R58BFinCostTest {
         Monotonic.source = { mono.get() }
         FileJournal.resetForTests()
         Remediation.resetForTests()
+        PassJournal.Work.resetForTests()
         PassJournal.resetProcessForTests()
     }
 
@@ -90,7 +91,9 @@ class R58BFinCostTest {
         assertTrue("no per-entry inflation ($totalBytes)", totalBytes <= 4098 * 90)
         assertTrue("the image holds only the manifest ($imageBytes bytes)", imageBytes < 8_000)
         assertEquals("the pages partition the ids", 4098, entriesIn(pages))
-        assertEquals("one file per populated shard", pages.size, pages.keys.size)
+        assertEquals("one file per populated bounded page", pages.size, pages.keys.size)
+        assertTrue("no page exceeds the bounded work unit",
+            pages.values.all { it.lines().count { line -> line.isNotEmpty() } <= PassJournal.FIN_PAGE_MAX })
 
         // ONE more completion touches EXACTLY ONE shard — the cost per pass is bounded by the
         // shard, not by the size of the evidence.
@@ -124,9 +127,15 @@ class R58BFinCostTest {
 
         // Restart over the file boundary: every one of the 4,099 is still recognised, and the
         // refused id lands cleanly afterwards.
+        PassJournal.Work.resetForTests()
         PassJournal.resetProcessForTests()
         val cold = c.coldRestart()
         assertEquals(4099, PassJournal.state(cold).fixCount)
+        assertEquals("the strict reload parses each persisted entry once",
+            4099L, PassJournal.Work.entriesParsed.get())
+        assertEquals("canonical pages are not re-sorted", 0L, PassJournal.Work.entriesSorted.get())
+        assertTrue(PassJournal.Work.bytesRead.get() > 0L)
+        assertTrue(PassJournal.Work.digests.get() > 0L)
         assertEquals("the first id is still a duplicate after restart", true,
             PassJournal.finish(cold, request(cold, firstId, "p$firstId")) is
                 PassJournal.FinishResult.Duplicate)

@@ -575,7 +575,7 @@ class R58AStorageBoundaryTest {
         assertTrue(PassJournal.begin(c, done + 1, 5_000L))
 
         // A deleted page file mismatches the manifest.
-        val page = File(JournalFiles.live(c), "fin_${done % PassJournal.FIN_SHARDS}")
+        val page = File(JournalFiles.live(c), "fin_${PassJournal.finShardOf(done)}")
         val pageBytes = page.readText()
         page.delete()
         PassJournal.resetProcessForTests()
@@ -593,11 +593,11 @@ class R58AStorageBoundaryTest {
         page.writeText(pageBytes)
 
         // A FOREIGN page file the image does not vouch for is fatal too.
-        File(JournalFiles.live(c), "fin_${(done + 1) % PassJournal.FIN_SHARDS}").writeText("999999:v2:xx")
+        File(JournalFiles.live(c), "fin_${PassJournal.finShardOf(done) + 1}").writeText("999999:v2:xx")
         PassJournal.resetProcessForTests()
         assertTrue("a foreign page refuses the load",
             PassJournal.finish(c, request(c, done + 1, "torn")) is PassJournal.FinishResult.Indeterminate)
-        File(JournalFiles.live(c), "fin_${(done + 1) % PassJournal.FIN_SHARDS}").delete()
+        File(JournalFiles.live(c), "fin_${PassJournal.finShardOf(done) + 1}").delete()
         PassJournal.resetProcessForTests()
         val coherent = PassJournal.finish(c, request(c, done + 1, "ok"))
         assertTrue("a coherent evidence set loads again: $coherent",

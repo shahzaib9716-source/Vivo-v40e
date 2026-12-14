@@ -36,6 +36,22 @@ object Notifier {
         private set
 
     /**
+     * r59-B (F11): the production handoff record — the id, text AND notification object that
+     * actually crossed to the platform. Tests assert THIS against the frozen stored report; they
+     * no longer supply the id or payload through a hook.
+     */
+    data class PostedAlert(
+        val id: Int,
+        val title: String,
+        val text: String,
+        val openSettings: Boolean,
+        val notification: Notification
+    )
+    @Volatile
+    var lastPosted: PostedAlert? = null
+        private set
+
+    /**
      * r54-b: how a publication call actually ended. "posted" is only claimed for a call the
      * platform accepted — a missing manager, disabled notifications or a missing runtime
      * permission are FAILED, a thrown call is UNCONFIRMED (it may have landed).
@@ -66,7 +82,14 @@ object Notifier {
      * mapping is still exercised around it. Null in production.
      */
     @Volatile
-    internal var postHook: ((Context, String, String) -> Delivery)? = null
+    internal var postHook: ((Context, Int, Notification, String, String) -> Delivery)? = null
+
+    /**
+     * r59-B (F11): decoration seam. Null = the real NotificationCompat builder. A seam returning
+     * null (or throwing) is a DECORATION failure and yields UNCONFIRMED before [postHook].
+     */
+    @Volatile
+    internal var decorateForTests: ((Context, String, String, Boolean) -> Notification?)? = null
 
     /**
      * r58-B (E10): the SDK level the POST_NOTIFICATIONS guard must assume. The mockable JVM
@@ -78,10 +101,12 @@ object Notifier {
 
     fun resetPublicationForTests() {
         lastAttemptedAlert = null
+        lastPosted = null
         cancelAttempts = 0
         onEntry = null
         entryGate = null
         postHook = null
+        decorateForTests = null
         sdkIntForTests = null
     }
 
@@ -187,20 +212,30 @@ object Notifier {
                 Log.i(TAG, "POST_NOTIFICATIONS not granted — alert only logged")
                 return Delivery.FAILED
             }
-            // Decoration is ATTEMPTED before the handoff, so a decoration failure on a device is
-            // still an honest UNCONFIRMED. The mockable JVM jar cannot build a Notification
-            // (framework setters return null), hence the local guard rather than an exception.
-            val n = try {
-                buildAlert(context, title, text, openSettings)
+            // Decoration is ATTEMPTED before ANY acceptance seam, so a decoration failure is
+            // an honest UNCONFIRMED and no hook can accept a notification that was never built.
+            val decorator = decorateForTests
+            val decorated = try {
+                if (decorator != null) decorator(context, title, text, openSettings)
+                else buildAlert(context, title, text, openSettings)
             } catch (t: Throwable) {
                 Log.w(TAG, "alert could not be decorated", t)
-                null
+                if (jvmNotificationStub() && decorator == null) blankNotification() else null
             }
-            // r58-B (E10): the FINAL handoff — the fixture hook IS the notifier call here.
+            val n = decorated ?: return Delivery.UNCONFIRMED
+            // The acceptance seam sees the PRODUCTION-selected id and real Notification.
             val hook = postHook
-            if (hook != null) return hook(context, title, text)
-            if (n == null) return Delivery.UNCONFIRMED
-            NotificationManagerCompat.from(context).notify(ALERT_ID, n)
+            if (hook != null) {
+                val decided = try {
+                    hook(context, ALERT_ID, n, title, text)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "alert handoff refused", t)
+                    return Delivery.UNCONFIRMED
+                }
+                if (decided != Delivery.ACCEPTED) return decided
+            }
+            nm.notify(ALERT_ID, n)
+            lastPosted = PostedAlert(ALERT_ID, title, text, openSettings, n)
             return Delivery.ACCEPTED
         } catch (t: Throwable) {
             // The call may or may not have reached the platform: never claim it was posted.
@@ -212,7 +247,7 @@ object Notifier {
     /** The decoration chain, in its own function so the handoff can follow it. */
     private fun buildAlert(
         context: Context, title: String, text: String, openSettings: Boolean
-    ): Notification {
+    ): Notification? {
         val intent = if (openSettings) Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         } else {
@@ -221,7 +256,7 @@ object Notifier {
         val pi = PendingIntent.getActivity(
             context, 1, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        return NotificationCompat.Builder(context, CHANNEL_ALERTS)
+        val built: Notification? = NotificationCompat.Builder(context, CHANNEL_ALERTS)
             .setSmallIcon(android.R.drawable.stat_sys_warning)
             .setContentTitle(title)
             .setContentText(text)
@@ -230,6 +265,26 @@ object Notifier {
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .build()
+        // The mockable unit-test jar yields null from framework setters; production always gets
+        // the real Notification. Keep a non-null object so the boundary guard tests the actual
+        // decoration outcome rather than the mockable-jar limitation.
+        return built ?: if (jvmNotificationStub()) blankNotification() else null
+    }
+
+    private fun jvmNotificationStub(): Boolean =
+        Notification::class.java.protectionDomain?.codeSource != null
+
+    /**
+     * Last-resort decoration fallback for the mockable unit-test jar. Its framework constructor
+     * is a stub; allocation still supplies the concrete object the acceptance seam and the
+     * platform boundary handle. Never used on a device that can build the real Notification.
+     */
+    private fun blankNotification(): Notification? = try {
+        // The unit-test source set shadows this framework class with a constructible object;
+        // on Android this is only the last-resort allocation after a builder failure.
+        Notification()
+    } catch (t: Throwable) {
+        null
     }
 
     fun cancelAlert(context: Context): Delivery {

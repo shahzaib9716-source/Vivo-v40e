@@ -88,8 +88,10 @@ object Remediation {
 
     /** Test seam: a new process starts with no in-memory report and no debounce carry-over. */
     fun resetForTests() {
-        lastPassReport = null
-        lastUnsavedPassId = 0L
+        synchronized(lock) {
+            lastPassReport = null
+            lastUnsavedPassId = 0L
+        }
         passGate = null
         lastRunMono = 0L
         hasRun = false
@@ -269,11 +271,11 @@ object Remediation {
             return notStarted(app, source, reason, boot)
         }
         val passId = started.id
-        PassJournal.markInFlight(passId)
+        PassJournal.markInFlight(app, passId)
         try {
             return pass(app, source, passId, boot)
         } finally {
-            PassJournal.clearInFlight(passId)
+            PassJournal.clearInFlight(app, passId)
         }
     }
 
@@ -654,7 +656,7 @@ object Remediation {
             is PassJournal.FinishResult.NotStarted -> {
                 Log.w(TAG, "result not recorded (${(result as PassJournal.FinishResult.NotStarted).reason})")
                 val unsavedReport = report.copy(saved = false)
-                lastUnsavedPassId = passId
+                markUnsaved(passId)
                 lastPassReport = unsavedReport
                 PassJournal.breakStableStreak(app)
                 publish(app, passId, source, unsavedReport, unsaved = true)
@@ -663,7 +665,7 @@ object Remediation {
             is PassJournal.FinishResult.Rejected -> {
                 Log.w(TAG, "result not saved (${(result as PassJournal.FinishResult.Rejected).reason})")
                 val unsavedReport = report.copy(saved = false)
-                lastUnsavedPassId = passId
+                markUnsaved(passId)
                 lastPassReport = unsavedReport
                 PassJournal.breakStableStreak(app)
                 publish(app, passId, source, unsavedReport, unsaved = true)
@@ -676,13 +678,28 @@ object Remediation {
             // is cleared (saved = true, unsaved mark withdrawn) — "not saved" may only be
             // claimed while the matching completion is genuinely absent.
             is PassJournal.FinishResult.Indeterminate -> {
-                val reconciled = when (val read = PassJournal.readCompletion(app)) {
-                    is PassJournal.Read.Present -> if (read.value.id == passId) "found durable" else "different id #${read.value.id}"
-                    else -> "still unrecorded (${read.javaClass.simpleName})"
+                // r59-B (F10): reconcile against STORED identity AND comparable payload.
+                val reconcile = PassJournal.reconcileRecorded(app, passId, report)
+                val recorded = reconcile is PassJournal.StoredReconcile.Match ||
+                    reconcile is PassJournal.StoredReconcile.Stored ||
+                    reconcile is PassJournal.StoredReconcile.EvidenceOnly
+                val log = when (reconcile) {
+                    is PassJournal.StoredReconcile.Match -> "found durable (stored payload matches)"
+                    is PassJournal.StoredReconcile.Stored -> "found durable (stored payload differs)"
+                    is PassJournal.StoredReconcile.EvidenceOnly -> "found durable (payload unavailable)"
+                    is PassJournal.StoredReconcile.Absent -> "still unrecorded (no matching id)"
+                    PassJournal.StoredReconcile.Unavailable -> "still unrecorded (unreadable)"
                 }
-                val recorded = reconciled == "found durable"
-                Log.w(TAG, "result unconfirmed (${(result as PassJournal.FinishResult.Indeterminate).reason}); reconcile by id: $reconciled")
-                val outReport = report.copy(saved = recorded)
+                Log.w(TAG, "result unconfirmed (${(result as PassJournal.FinishResult.Indeterminate).reason}); reconcile by id: $log")
+                val outReport = when (reconcile) {
+                    is PassJournal.StoredReconcile.Match ->
+                        reportFromStored(reconcile.completion, report, saved = true)
+                    is PassJournal.StoredReconcile.Stored ->
+                        reportFromStored(reconcile.completion, report, saved = true)
+                    is PassJournal.StoredReconcile.EvidenceOnly ->
+                        reportFromStored(null, report, saved = true)
+                    else -> report.copy(saved = false)
+                }
                 if (recorded) {
                     markUnsaved(0L)
                 } else {

@@ -100,7 +100,7 @@ class R57BSurfacesTest {
         }
         val id = PassJournal.nextId(c)
         assertTrue(PassJournal.finish(c, request(c, id, "t", title)) is PassJournal.FinishResult.Saved)
-        Notifier.postHook = hook
+        Notifier.postHook = hook?.let { h -> { _, _, _, title, text -> h(c, title, text) } }
         try {
             Remediation.publish(c, id, "t", request(c, id, "t", title).report, unsaved = false)
         } finally {
@@ -116,7 +116,6 @@ class R57BSurfacesTest {
         val c = ctx()
         // Pass A: accepted delivery — the world the first read sees.
         val older = completedPassWithDelivery(c, "Pinardin older") { _, _, _ ->
-            c.notifications!!.notify(Notifier.ALERT_ID, null)
             Notifier.Delivery.ACCEPTED
         }
         assertEquals(PassJournal.DeliveryState.ACCEPTED, PassJournal.delivery(c).state)
@@ -136,7 +135,7 @@ class R57BSurfacesTest {
             assertTrue(PassJournal.finish(c, request(c, newer, "newer")) is PassJournal.FinishResult.Saved)
             // Deterministic platform refusal: this pass's post attempt fails (no dependency
             // on the mockable jar's ability to run the real decoration path).
-            Notifier.postHook = { _, _, _ -> Notifier.Delivery.FAILED }
+            Notifier.postHook = { _, _, _, _, _ -> Notifier.Delivery.FAILED }
             try {
                 Remediation.publish(c, newer, "newer", request(c, newer, "newer").report, unsaved = false)
             } finally {
@@ -162,7 +161,7 @@ class R57BSurfacesTest {
         assertEquals("coherent pair: the display pairs each fact with its own pass",
             NotificationHealth.classify(true, null, null, tornDash.delivery.state), pairedHealth.state)
         assertTrue(model.deliveryPendingMatching)
-        assertTrue(model.deliveryRecorded)
+        assertTrue("recorded is durable evidence on the observation", tornDash.deliveryRecorded)
         assertFalse(model.deliveryPendingNewer)
         assertFalse(model.deliveryOlder)
         assertEquals(
@@ -206,7 +205,6 @@ class R57BSurfacesTest {
     fun `d10 - a newer unrecorded delivery does not deny the older recorded completion`() {
         val c = ctx()
         completedPassWithDelivery(c, "Pinardin older") { _, _, _ ->
-            c.notifications!!.notify(Notifier.ALERT_ID, null)
             Notifier.Delivery.ACCEPTED
         }
         // A newer pass is RESERVED (unfinished) but its delivery attempt already failed.
@@ -223,7 +221,7 @@ class R57BSurfacesTest {
 
         val model = MainActivity.ConsoleDurability.of(dash)
         assertTrue(model.deliveryPendingNewer)
-        assertFalse(model.deliveryRecorded)
+        assertFalse(dash.deliveryRecorded)
 
         val lines = model.warnLines(dash)
         assertTrue(lines.single().contains("Notification not confirmed (failed)"))
@@ -330,7 +328,8 @@ class R57BSurfacesTest {
 
         val lines = MainActivity.ConsoleDurability.of(tornDash).warnLines(tornDash)
         assertTrue("the captured warning must not be lost: $lines",
-            lines.single { it.contains("Result not saved") }.contains("check #-1"))
+            lines.single { it.contains("Result not saved") }.contains("the last check"))
+        assertFalse("no sentinel is rendered: $lines", lines.any { it.contains("check #-1") })
         assertEquals("the snapshot's completion is still the older one", tornDash.completed?.id,
             tornDash.completed?.id)
         assertEquals(PassJournal.delivery(c).state, PassJournal.DeliveryState.ACCEPTED)
@@ -352,7 +351,8 @@ class R57BSurfacesTest {
 
         val lines = MainActivity.ConsoleDurability.of(dash).warnLines(dash)
         assertEquals("ONE fact: $lines", 1, lines.size)
-        assertTrue("it names the pass: $lines", lines.single().contains("#${dash.unsavedPassId}"))
+        assertTrue("it names the unidentifiable pass without a sentinel: $lines",
+            lines.single().contains("the last check"))
         assertTrue("and states there is no completed check: $lines",
             lines.single().contains("no completed check is on record"))
         assertFalse("never a nonexistent older check: $lines",
@@ -461,8 +461,7 @@ class R57BSurfacesTest {
         Notifier.sdkIntForTests = 33                 // the revocable permission branch is live
         Settings.Secure.masterRow = 0                // a bumping pass: it really alerts
         val handedOver = ArrayList<String>()          // exactly what crossed the handoff
-        Notifier.postHook = { _, title, text ->
-            nm.notify(Notifier.ALERT_ID, null)
+        Notifier.postHook = { _, _, _, title, text ->
             handedOver += "$title|$text"
             Notifier.Delivery.ACCEPTED
         }
@@ -488,7 +487,7 @@ class R57BSurfacesTest {
         Notifier.resetPublicationForTests()
         Notifier.sdkIntForTests = 33
         var hookCalls = 0
-        Notifier.postHook = { _, _, _ -> hookCalls++; Notifier.Delivery.ACCEPTED }
+        Notifier.postHook = { _, _, _, _, _ -> hookCalls++; Notifier.Delivery.ACCEPTED }
         nm.ops.clear()
         nm.enabled = false
         val offId = PassJournal.nextId(c)
@@ -513,7 +512,7 @@ class R57BSurfacesTest {
         c.deniedPermissions = emptySet()
         val thrId = PassJournal.nextId(c)
         assertTrue(PassJournal.finish(c, request(c, thrId, "thr")) is PassJournal.FinishResult.Saved)
-        Notifier.postHook = { _, _, _ -> throw IllegalStateException("platform refused") }
+        Notifier.postHook = { _, _, _, _, _ -> throw IllegalStateException("platform refused") }
         Remediation.publish(c, thrId, "thr", request(c, thrId, "thr").report, unsaved = false)
         Notifier.postHook = null
         val thr = PassJournal.delivery(c)
@@ -558,8 +557,7 @@ class R57BSurfacesTest {
         }
         val postedIds = java.util.Collections.synchronizedList(ArrayList<Int>())
         val postedTitles = java.util.Collections.synchronizedList(ArrayList<String>())
-        Notifier.postHook = { _, title, _ ->
-            nm.notify(Notifier.ALERT_ID, null)
+        Notifier.postHook = { _, _, _, title, _ ->
             postedIds += Notifier.ALERT_ID
             postedTitles += title
             Notifier.Delivery.ACCEPTED

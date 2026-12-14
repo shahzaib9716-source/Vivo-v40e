@@ -273,8 +273,7 @@ class JournalOrderingTest {
         // never persists and the posted count keeps climbing while the cap holds the loop.
         val nm = android.app.NotificationManager()
         c.notifications = nm
-        Notifier.postHook = { _, _, _ ->
-            nm.notify(Notifier.ALERT_ID, null)
+        Notifier.postHook = { _, _, _, _, _ ->
             Notifier.Delivery.ACCEPTED
         }
         val id = PassJournal.nextId(c)

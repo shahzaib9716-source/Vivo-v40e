@@ -22,6 +22,25 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
+ * r59-B (F12): the manual-completion UI effect gate. A submitted callback carries the exact
+ * render stamp it was issued for; it may show its Toast and request a repaint ONLY while the
+ * console lives AND that render is still the current generation. Destruction between submission
+ * and main-thread delivery therefore produces neither effect.
+ */
+internal object ManualCompletion {
+    fun deliver(
+        workers: MainActivity.ConsoleWorkers,
+        stamp: MainActivity.ConsoleWorkers.Stamp,
+        message: String,
+        showToast: (String) -> Unit,
+        rerender: () -> Unit
+    ): Boolean = workers.deliverIfCurrent(stamp) {
+        showToast(message)
+        rerender()
+    }
+}
+
+/**
  * Status console for the helper. Answers, without guesswork:
  *   - which of the three tiers we are running on (and the exact adb line that upgrades it),
  *   - the live state of every Pinardin piece the helper defends,
@@ -84,10 +103,8 @@ class MainActivity : Activity() {
                 dash.delivery.id > (dash.completed?.id ?: 0L),
             deliveryOlder = dash.delivery.pending &&
                 dash.completed != null && dash.delivery.id < dash.completed.id,
-            // r58-B (E9): the pass-scoped uncertainty comes FROM the observation — no second
-            // read under a monitor the writers do not take.
-            deliveryRecorded = dash.delivery.pending &&
-                dash.completed != null && dash.delivery.id == dash.completed.id,
+            // r59-B (F9): no duplicate tail flag — the dashboard's own matching-evidence fact is
+            // authoritative and is read directly by warnLines.
             unsaved = dash.unsaved
         )
 
@@ -96,7 +113,6 @@ class MainActivity : Activity() {
             val deliveryPendingMatching: Boolean,
             val deliveryPendingNewer: Boolean,
             val deliveryOlder: Boolean,
-            val deliveryRecorded: Boolean,
             val unsaved: Boolean
         ) {
             /**
@@ -114,26 +130,31 @@ class MainActivity : Activity() {
                     add("⚠ Notification not confirmed ($stateTxt) · Result not saved — check #" +
                         "${dash.delivery.id} never recorded its result.")
                 } else if (deliveryOlder) {
-                    // The delivery's own pass is the unsaved one: only a NEWER recorded check is
-                    // on screen, so "recorded below" would name the wrong pass.
-                    val verdict = if (dash.unsavedPassId == dash.delivery.id) {
-                        "its result is NOT recorded (that check never saved)"
-                    } else {
-                        "its result is recorded below"
+                    // r59-B (F9): derive "recorded" from the delivery pass's OWN durable
+                    // evidence, never from the absence of an unsaved mark. A superseded recorded
+                    // completion gets neutral wording (its text is no longer shown).
+                    val verdict = when {
+                        dash.unsavedPassId == dash.delivery.id ->
+                            "its result is NOT recorded (that check never saved)"
+                        dash.deliveryRecorded ->
+                            "its result was recorded; its completion is no longer the one shown"
+                        else ->
+                            "its result is NOT recorded (no durable completion for that check)"
                     }
                     add("⚠ Notification not confirmed ($stateTxt) for the EARLIER check #" +
                         "${dash.delivery.id} — $verdict.")
                 }
                 if (unsaved) {
+                    // No sentinel in the UI: -1 means "no durable identity", rendered as words.
+                    val subject = if (dash.unsavedPassId > 0L)
+                        "check #${dash.unsavedPassId}" else "the last check"
                     add(
                         if (dash.completed == null) {
-                            "⚠ Result not saved (storage unavailable) — check #" +
-                                "${dash.unsavedPassId} has no durable record and no completed " +
-                                "check is on record."
+                            "⚠ Result not saved (storage unavailable) — $subject has no durable " +
+                                "record and no completed check is on record."
                         } else {
-                            "⚠ Result not saved (storage unavailable) — check #" +
-                                "${dash.unsavedPassId} is not recorded; the last completed " +
-                                "check below is older."
+                            "⚠ Result not saved (storage unavailable) — $subject is not recorded; " +
+                                "the last completed check below is older."
                         }
                     )
                 }
@@ -155,6 +176,11 @@ class MainActivity : Activity() {
         private var draining: ExecutorService? = null
         /** r58-B (E11): life counter — a callback from an older life is stale by definition. */
         private var epoch = 0
+        /** r59-B (F12): per-render generation inside one life; older renders are stale too. */
+        private var renderEpoch = 0
+
+        /** r59-B (F12): one immutable guard token (life + render generation). */
+        data class Stamp(val life: Int, val render: Int)
         /** Test/inspection counters: created executors, still-live ones, discarded callbacks. */
         var executorsCreated = 0
             private set
@@ -174,6 +200,30 @@ class MainActivity : Activity() {
 
         /** True while the console still lives AND [gen] is the current life. */
         fun isCurrent(gen: Int): Boolean = synchronized(lock) { !shutdown && gen == epoch }
+
+        /** Begin a render: advances the render generation and returns its guard token. */
+        fun newRender(): Stamp = synchronized(lock) {
+            if (!shutdown) renderEpoch++
+            Stamp(epoch, renderEpoch)
+        }
+
+        /** True only while the console lives AND [stamp] is the CURRENT render generation. */
+        fun isCurrent(stamp: Stamp): Boolean = synchronized(lock) {
+            !shutdown && stamp.life == epoch && stamp.render == renderEpoch
+        }
+
+        /** Run [effect] only for a current render; stale effects are counted and dropped. */
+        fun deliverIfCurrent(stamp: Stamp, effect: () -> Unit): Boolean = synchronized(lock) {
+            if (!shutdown && stamp.life == epoch && stamp.render == renderEpoch) {
+                // Check and final effect are one lifetime generation decision: destroy() cannot
+                // slip between the guard and the Toast/view application.
+                effect()
+                true
+            } else {
+                staleCallbacksDiscarded.incrementAndGet()
+                false
+            }
+        }
 
         /** Submits [block]; false when the console is already destroyed (callback discarded). */
         fun post(block: () -> Unit): Boolean {
@@ -208,6 +258,7 @@ class MainActivity : Activity() {
             synchronized(lock) {
                 shutdown = true
                 epoch++
+                renderEpoch++
                 exec = executor
                 draining = executor
                 executor = null
@@ -282,9 +333,14 @@ class MainActivity : Activity() {
         }
         if (main == null) {
             val applied = java.util.concurrent.CountDownLatch(1)
+            val stamp = workers.newRender()
             val queued = workers.post {
                 try {
-                    applyModel(buildModel())
+                    if (workers.isCurrent(stamp)) {
+                        applyModel(buildModel(), stamp)
+                    } else {
+                        workers.staleCallbacksDiscarded.incrementAndGet()
+                    }
                 } finally {
                     applied.countDown()
                 }
@@ -296,15 +352,19 @@ class MainActivity : Activity() {
                 Thread.currentThread().interrupt()
             }
         } else {
-            // r58-B (E11): the render carries the life it was started for. A callback that is
-            // already at the main looper when the activity dies (or after a recreate) is
-            // discarded instead of drawing into a dead view tree.
-            val gen = workers.generation()
+            // r59-B (F12): each render carries BOTH its life and its render generation. A
+            // callback already at the main looper when the activity dies OR when a newer render
+            // supersedes this one is discarded instead of drawing a stale view tree.
+            val stamp = workers.newRender()
             workers.post {
+                if (!workers.isCurrent(stamp)) {
+                    workers.staleCallbacksDiscarded.incrementAndGet()
+                    return@post
+                }
                 val model = buildModel()
                 Handler(main).post {
-                    if (workers.isCurrent(gen)) {
-                        applyModel(model)
+                    if (workers.isCurrent(stamp)) {
+                        applyModel(model, stamp)
                     } else {
                         workers.staleCallbacksDiscarded.incrementAndGet()
                     }
@@ -347,7 +407,21 @@ class MainActivity : Activity() {
         )
     }
 
-    private fun applyModel(m: ConsoleModel) {
+    private fun manualMessage(result: Remediation.PassResult): String = when (result) {
+        // A distinct SKIPPED result now means debounced; interrupted / failed /
+        // completed all carry their own words.
+        Remediation.PassResult.Skipped ->
+            "Skipped (another repair ran just now) — try again in a second"
+        is Remediation.PassResult.Interrupted ->
+            "Check still running — result will appear below"
+        is Remediation.PassResult.Failed ->
+            "Check failed: ${result.reason}" +
+                (result.report?.takeIf { !it.saved }?.let { " · result not saved" } ?: "")
+        // r15: render OUR OWN PASS's frozen report — the result returned to us.
+        is Remediation.PassResult.Completed -> toastFor(result.report)
+    }
+
+    private fun applyModel(m: ConsoleModel, stamp: ConsoleWorkers.Stamp) {
         // m12: every note of THIS render lands in one local list, published atomically at the
         // end. A second render can no longer append to (and duplicate) the previous one.
         val out = ArrayList<String>()
@@ -459,23 +533,15 @@ class MainActivity : Activity() {
             // the result comes back on the main thread.
             Toast.makeText(this, "Repair started", Toast.LENGTH_SHORT).show()
             Remediation.request(this, "manual", force = true) { result ->
-                val msg = when (result) {
-                    // A distinct SKIPPED result now means debounced; interrupted / failed /
-                    // completed all carry their own words.
-                    Remediation.PassResult.Skipped ->
-                        "Skipped (another repair ran just now) — try again in a second"
-                    is Remediation.PassResult.Interrupted ->
-                        "Check still running — result will appear below"
-                    is Remediation.PassResult.Failed ->
-                        "Check failed: ${result.reason}" +
-                            (result.report?.takeIf { !it.saved }?.let { " · result not saved" } ?: "")
-                    // r15: render OUR OWN PASS's frozen report — the result returned to us. A
-                    // concurrent job's newer report can no longer hijack this toast, and our
-                    // failure report replaces any stale success.
-                    is Remediation.PassResult.Completed -> toastFor(result.report)
-                }
-                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-                render()
+                ManualCompletion.deliver(
+                    workers = workers,
+                    stamp = stamp,
+                    message = manualMessage(result),
+                    showToast = { msg ->
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    },
+                    rerender = { render() }
+                )
             }
         }
         addButton("Start 2-minute watchdog (foreground)") {

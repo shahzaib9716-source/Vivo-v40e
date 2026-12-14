@@ -99,10 +99,10 @@ class JournalTransactionTest {
         JournalFiles.rejectCommitsMatching { it.contains(Regex("\ndoneId=[1-9]")) }
         val rejected = PassJournal.finish(c, request(c, second, "rejected", mono.get()))
         JournalFiles.allowCommits()
-        PassJournal.clearInFlight(second)              // the rejected pass died with its process
         assertTrue("a rejected commit is Rejected", rejected is PassJournal.FinishResult.Rejected)
         assertEquals("the rejection left the durable directory byte-for-byte intact",
             dirBeforeRejection, JournalFiles.snapshot(c))
+        PassJournal.clearInFlight(second)              // the rejected pass died with its process
         assertEquals("the confirmed journal still holds ONE pass", firstId,
             (PassJournal.readCompletion(c) as PassJournal.Read.Present).value.id)
         assertEquals("the confirmed total did not advance", 1, PassJournal.state(c).fixCount)

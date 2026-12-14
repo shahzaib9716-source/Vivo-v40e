@@ -504,8 +504,10 @@ internal object FileJournal {
     }
 
     private fun writeDurably(target: File, content: String) {
+        val bytes = content.toByteArray(StandardCharsets.UTF_8)
+        PassJournal.Work.bytesWritten.addAndGet(bytes.size.toLong())
         FileOutputStream(target).use { fos ->
-            fos.write(content.toByteArray(StandardCharsets.UTF_8))
+            fos.write(bytes)
             fos.flush()
             fos.fd.sync()                       // the data is on the plate before it exists
         }
@@ -521,7 +523,11 @@ internal object FileJournal {
 
     private fun readUtf8(file: File): Read = try {
         if (!file.isFile) Read.Absent
-        else Read.Ok(String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8))
+        else {
+            val bytes = Files.readAllBytes(file.toPath())
+            PassJournal.Work.bytesRead.addAndGet(bytes.size.toLong())
+            Read.Ok(String(bytes, StandardCharsets.UTF_8))
+        }
     } catch (t: Throwable) {
         Read.Unreadable(t.javaClass.simpleName)
     }
@@ -558,6 +564,7 @@ internal object FileJournal {
     internal fun sha256Hex(text: String): String = sha256Hex(text.toByteArray(StandardCharsets.UTF_8))
 
     internal fun sha256Hex(bytes: ByteArray): String {
+        PassJournal.Work.digests.incrementAndGet()
         val md = MessageDigest.getInstance("SHA-256")
         return md.digest(bytes).joinToString("") { "%02x".format(it) }
     }

@@ -4,6 +4,10 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
+import java.util.Collections
+import java.util.UUID
+import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
 import java.util.TreeMap
 
 /**
@@ -105,13 +109,57 @@ object PassJournal {
      * a commit still pays for only the page(s) whose entries changed.
      */
 
-    /** Fixed page count: per-commit fin cost is bounded by entries/[FIN_SHARDS]. */
+    /**
+     * r59-B (F13): work instrumentation. Bytes, digests, parsed/sorted entries and named
+     * operation latency are measured directly, so the fin-cost tests assert real WORK rather
+     * than inferring it from file sizes. Test-only reset; inert counters in production.
+     */
+    object Work {
+        val bytesRead = java.util.concurrent.atomic.AtomicLong()
+        val bytesWritten = java.util.concurrent.atomic.AtomicLong()
+        val digests = java.util.concurrent.atomic.AtomicLong()
+        val entriesParsed = java.util.concurrent.atomic.AtomicLong()
+        val entriesSorted = java.util.concurrent.atomic.AtomicLong()
+        val pagesLoaded = java.util.concurrent.atomic.AtomicLong()
+        val calls = ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicLong>()
+        val latencyNanos = ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicLong>()
+
+        fun resetForTests() {
+            bytesRead.set(0); bytesWritten.set(0); digests.set(0)
+            entriesParsed.set(0); entriesSorted.set(0); pagesLoaded.set(0)
+            calls.clear(); latencyNanos.clear()
+        }
+
+        fun <T> timed(op: String, block: () -> T): T {
+            val t0 = System.nanoTime()
+            try {
+                return block()
+            } finally {
+                calls.computeIfAbsent(op) { java.util.concurrent.atomic.AtomicLong() }.incrementAndGet()
+                latencyNanos.computeIfAbsent(op) { java.util.concurrent.atomic.AtomicLong() }
+                    .addAndGet(System.nanoTime() - t0)
+            }
+        }
+    }
+
+    /**
+     * r59-B (F13): a fin page holds at most this many entries. Page identity is the id block,
+     * so the shard grows with subsequent ids instead of carrying the whole history forever.
+     */
+    internal const val FIN_PAGE_MAX = 128
+
+    /** Legged shard count of the predecessor's preference layout (0..FIN_SHARDS-1). */
     internal const val FIN_SHARDS = 32
 
     /** Fin page file stem inside the journal directory (r58-A; formerly a prefs key family). */
     internal fun finPageName(page: Int): String = "fin_$page"
 
-    internal fun finShardOf(id: Long): Int = (id % FIN_SHARDS).toInt()
+    /**
+     * r59-B (F13): page by ID BLOCK, not modulo. Every page carries at most [FIN_PAGE_MAX]
+     * contiguous ids, so its size is bounded by construction; the page count grows with the
+     * id space instead of any one shard growing without bound.
+     */
+    internal fun finShardOf(id: Long): Int = ((id - 1L) / FIN_PAGE_MAX).toInt()
 
     /** Sequence room per boot. Far above any plausible number of passes in one process. */
     private const val BOOT_SPAN = 1_000_000L
@@ -178,6 +226,9 @@ object PassJournal {
         data class Malformed(val raw: String) : Count()
     }
 
+    /** r59-B (F7): durable ownership lease for an in-progress START. */
+    private data class OwnerLease(val token: String, val leaseUntilMs: Long)
+
     private data class Snap(
         val boot: Long = 0L,
         val seq: Long = 0L,
@@ -202,6 +253,8 @@ object PassJournal {
          * the id here irreversibly and no writer (explicit [begin] included) reopens it.
          */
         val retired: Set<Long> = emptySet(),
+        /** r59-B (F7): durable owner token + lease per outstanding START id. */
+        val ownership: Map<Long, OwnerLease> = emptyMap(),
         val completed: Completion? = null,
         val doneMalformed: Boolean = false,
         /** r56-A (RC3) → r58-B (E12): permanent evidence, indexed by page (see [FinIndex]). */
@@ -258,19 +311,94 @@ object PassJournal {
 
     /* ------------------------------------------------------------------ identity */
 
-    /** The pass currently executing in THIS process (0 = none). */
+    /**
+     * r59-B (F7): the durable owner model. A START carries an owner token and a lease in the
+     * journal image. An observer (same process OR another process) treats a live lease as an
+     * in-progress pass; the local [inFlightId] is only a convenience hint and never decides
+     * interruption. A token whose pid is this process is live only while its issuer is alive in
+     * this process; a remote pid's token is honoured until its lease expires. A terminated
+     * process releases its lease explicitly or its lease expires.
+     */
+    private const val OWNER_LEASE_MS = 120_000L
+    private val ownerLock = Any()
+    private var processEpoch = 0
+    private val localOwnerTokens: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val contextOwners = Collections.synchronizedMap(
+        WeakHashMap<Context, Pair<Int, String>>()
+    )
+    private val flightContexts = ConcurrentHashMap<Long, Context>()
+
+    private fun ownerFor(context: Context): String = synchronized(ownerLock) {
+        val existing = contextOwners[context]
+        if (existing != null && existing.first == processEpoch) return existing.second
+        val token = "${android.os.Process.myPid()}-${UUID.randomUUID()}"
+        localOwnerTokens.add(token)
+        contextOwners[context] = processEpoch to token
+        token
+    }
+
+    private fun tokenAlive(token: String): Boolean {
+        val i = token.indexOf('-')
+        val pid = if (i > 0) token.substring(0, i).toLongOrNull() else null
+        if (pid == null) return false
+        return if (pid == android.os.Process.myPid().toLong()) token in localOwnerTokens else true
+    }
+
+    private fun leaseLive(st: Snap, id: Long, nowMs: Long): Boolean {
+        val lease = st.ownership[id] ?: return false
+        return lease.leaseUntilMs > nowMs && tokenAlive(lease.token)
+    }
+
+    /** The pass currently executing in THIS process (0 = none). Hint only; ownership is durable. */
     @Volatile
     var inFlightId: Long = 0L
         private set
 
     fun markInFlight(id: Long) { inFlightId = id }
-    fun clearInFlight(id: Long) { if (inFlightId == id) inFlightId = 0L }
+    fun markInFlight(context: Context, id: Long) {
+        inFlightId = id
+        flightContexts[id] = context
+    }
+    fun clearInFlight(id: Long) {
+        if (inFlightId == id) inFlightId = 0L
+        flightContexts.remove(id)?.let { releaseOwnership(it, id) }
+    }
+    fun clearInFlight(context: Context, id: Long) {
+        if (inFlightId == id) inFlightId = 0L
+        flightContexts.remove(id)
+        releaseOwnership(context, id)
+    }
+
+    /** Explicit owner termination: drop this owner's durable lease for [id]. */
+    fun releaseOwnership(context: Context, id: Long): Boolean {
+        val token = ownerFor(context)
+        return when (val outer = FileJournal.withSession(context) { session ->
+            when (val load = loadState(context, session)) {
+                is Load.Ok -> {
+                    val lease = load.state.ownership[id] ?: return@withSession true
+                    if (lease.token != token) return@withSession true
+                    val next = load.state.copy(ownership = load.state.ownership - id)
+                    commit(context, session, load, next) == Tx.Saved
+                }
+                else -> false
+            }
+        }) {
+            is FileJournal.SessionResult.Locked -> outer.value
+            is FileJournal.SessionResult.Unavailable -> false
+        }
+    }
 
     /** Test seam: simulate a cold process (every journaled process flag dies). */
     fun resetProcessForTests() {
         inFlightId = 0L
         streakBroken = false
         recordedInProcess = false
+        synchronized(ownerLock) {
+            processEpoch++
+            localOwnerTokens.clear()
+            contextOwners.clear()
+        }
+        flightContexts.clear()
     }
 
     /** Test seam kept from v1: identity lives durably now, so this is a process restart. */
@@ -290,6 +418,9 @@ object PassJournal {
      * read — a reused or invented id is worse than no id.
      */
     fun startPass(context: Context, startedMs: Long): StartResult =
+        Work.timed("start") { startPassImpl(context, startedMs) }
+
+    private fun startPassImpl(context: Context, startedMs: Long): StartResult =
         when (val outer = FileJournal.withSession(context) { session ->
             when (val load = loadState(context, session)) {
                 Load.Unreadable -> StartResult.Refused("journal unreadable")
@@ -303,16 +434,25 @@ object PassJournal {
                     // image allocates above it (the lock, not a cache, fences them).
                     // r58-A (E2): EVERYTHING — the reservation base included — derives from the
                     // RECONCILED snapshot, never from the pre-notice state.
-                    val reconciled = reconcileInto(load.state, startedMs, nowMs())
+                    val now = nowMs()
+                    val reconciled = reconcileInto(load.state, startedMs, now)
                     val next = reconciled.copy(
                         pending = StartMarker(id, startedMs),
+                        // F7: ONE owner token + lease per START, durable with the marker.
+                        ownership = reconciled.ownership +
+                            (id to OwnerLease(ownerFor(context), now + OWNER_LEASE_MS)),
+                        // F8: a validated START supersedes a malformed start marker.
+                        startMalformed = false,
                         boot = id / BOOT_SPAN,
                         seq = id % BOOT_SPAN,
                         lastId = maxOf(reconciled.lastId, id),
                         reserved = reconciled.reserved + id
                     )
                     when (val c = commit(context, session, load, next)) {
-                        Tx.Saved -> StartResult.Started(id, startedMs).also { markInFlight(id) }
+                        Tx.Saved -> {
+                            markInFlight(context, id)
+                            StartResult.Started(id, startedMs)
+                        }
                         Tx.Rejected -> StartResult.Refused("start not durable")
                         is Tx.Indeterminate -> StartResult.Refused("start unconfirmed")
                     }
@@ -487,6 +627,10 @@ object PassJournal {
      * two contending writers serialize — the loser answers from the winner's durable outcome.
      */
     fun finish(context: Context, req: Finish): FinishResult {
+        return Work.timed("finish") { finishImpl(context, req) }
+    }
+
+    private fun finishImpl(context: Context, req: Finish): FinishResult {
         val outer = FileJournal.withSession(context) { session ->
             val load = when (val l = loadState(context, session)) {
                 is Load.Ok -> l
@@ -511,7 +655,11 @@ object PassJournal {
                 }
                 // Byte-preserving no-op; only a leftover START of this same pass is repaired.
                 if (pending != null && pending.id == req.id) {
-                    val repaired = st.copy(pending = null, reserved = st.reserved - req.id)
+                    val repaired = st.copy(
+                        pending = null,
+                        reserved = st.reserved - req.id,
+                        ownership = st.ownership - req.id
+                    )
                     if (commit(context, session, load, repaired) != Tx.Saved) {
                         return@withSession FinishResult.Indeterminate("duplicate not acknowledged")
                     }
@@ -564,6 +712,7 @@ object PassJournal {
             var next = st.copy(
                 fin = fin,
                 reserved = st.reserved - req.id,
+                ownership = st.ownership - req.id,
                 count = when (val n = credit.next) {
                     null -> st.count
                     else -> Count.Value(n)
@@ -571,6 +720,10 @@ object PassJournal {
                 countEver = st.countEver || credit.next != null,
                 schema = 1,
                 pending = if (ownsStart) null else st.pending,
+                // r59-B (F8): a validated completion supersedes the malformed completion marker;
+                // a validated completion that owns its START also supersedes the start group.
+                doneMalformed = false,
+                startMalformed = if (ownsStart || st.pending == null) false else st.startMalformed,
                 lastHealth = req.healthClass,
                 // r54-b: the throttle anchor only advances when a line actually persisted —
                 // a suppressed pass must not postpone the next line by another minute.
@@ -708,6 +861,7 @@ object PassJournal {
     internal fun digestV2ForTests(req: Finish): String = digestOfV2(req)
 
     private fun sha256HexOf(text: String): String {
+        Work.digests.incrementAndGet()
         val md = java.security.MessageDigest.getInstance("SHA-256")
         val h = md.digest(text.toByteArray(Charsets.UTF_8))
         return h.joinToString("") { "%02x".format(it) }
@@ -741,8 +895,9 @@ object PassJournal {
         when (val outer = FileJournal.withSession(context) { session ->
             when (val load = loadState(context, session)) {
                 is Load.Ok -> {
-                    if (!needsNotice(load.state)) return@withSession true
-                    val next = notice(load.state, nowMs)
+                    val now = nowMs
+                    if (!needsNotice(load.state, now)) return@withSession true
+                    val next = notice(load.state, now)
                     // r56-A (RM5): nothing was acknowledged (unreadable history) — unreconciled.
                     if (next === load.state) return@withSession false
                     commit(context, session, load, next) == Tx.Saved
@@ -754,11 +909,13 @@ object PassJournal {
             is FileJournal.SessionResult.Unavailable -> false
         }
 
-    private fun needsNotice(st: Snap): Boolean {
+    private fun needsNotice(st: Snap, nowMs: Long = nowMs()): Boolean {
         val marker = st.pending ?: return false
-        if (marker.id == inFlightId) return false
         if (marker.id <= (st.completed?.id ?: 0L)) return false
-        return st.interruptNoted < marker.id
+        if (st.interruptNoted >= marker.id) return false
+        // r59-B (F7): a live durable lease means its owner is still working — no interruption.
+        if (leaseLive(st, marker.id, nowMs)) return false
+        return true
     }
 
     /**
@@ -775,7 +932,7 @@ object PassJournal {
      */
     private fun notice(st: Snap, nowMs: Long): Snap {
         val marker = st.pending ?: return st
-        if (!needsNotice(st)) return st
+        if (!needsNotice(st, nowMs)) return st
         if (!st.historyKnown) return st                       // no evidence ⇒ no acknowledgement
         val line = RingLog.line(
             nowMs, "startup",
@@ -787,7 +944,9 @@ object PassJournal {
             // E2: the retirement is one move: out of active membership, into the evidence set.
             reserved = st.reserved - marker.id,
             retired = st.retired + marker.id,
+            ownership = st.ownership - marker.id,
             pending = if (st.interruptNoted >= marker.id) st.pending else null,
+            startMalformed = if (st.interruptNoted >= marker.id) st.startMalformed else false,
             // r54-b: an interruption ends the stable streak — the next healthy pass is
             // recorded even if it lands inside the throttle window.
             lastHealth = null,
@@ -797,7 +956,7 @@ object PassJournal {
 
     /** Notice + new START are ONE transaction, so a trigger cannot swallow a dead pass. */
     private fun reconcileInto(st: Snap, startedMs: Long, nowMs: Long): Snap =
-        if (needsNotice(st)) notice(st, nowMs) else st
+        if (needsNotice(st, nowMs)) notice(st, nowMs) else st
 
     /** "time unknown" rather than an epoch date when the start stamp is missing. */
     fun stampOrUnknown(ms: Long): String = if (ms > 0L) RingLog.stamp(ms) else "time unknown"
@@ -826,18 +985,65 @@ object PassJournal {
     fun readCompletion(context: Context): Read<Completion> {
         val st = snapshotOf(context) ?: return Read.Unreadable
         return when {
+            st.completed != null -> Read.Present(st.completed)
             st.doneMalformed -> Read.Invalid
-            st.completed == null -> Read.Absent
-            else -> Read.Present(st.completed)
+            else -> Read.Absent
+        }
+    }
+
+    /**
+     * r59-B (F10): reconcile an INDETERMINATE finalization against the stored record BY ID and
+     * COMPARABLE PAYLOAD. The stored completion is the only evidence returned; the incoming
+     * report is never promoted merely because its id was found. If the completion slot has
+     * moved on but the permanent fin evidence still proves [id], [EvidenceOnly] is explicit
+     * "recorded, payload unavailable"; an unreadable store is [Unavailable].
+     */
+    sealed class StoredReconcile {
+        /** Same id and every comparable report field agrees with the stored completion. */
+        data class Match(val completion: Completion) : StoredReconcile()
+        /** Same id, stored payload differs: callers must render the STORED evidence. */
+        data class Stored(val completion: Completion) : StoredReconcile()
+        /** The id is finalized, but its completion text is no longer the display slot. */
+        data class EvidenceOnly(val id: Long) : StoredReconcile()
+        data class Absent(val id: Long) : StoredReconcile()
+        object Unavailable : StoredReconcile()
+    }
+
+    fun reconcileRecorded(
+        context: Context,
+        id: Long,
+        incoming: Reporter.PassReport
+    ): StoredReconcile {
+        val st = when (val outer = FileJournal.withSession(context) { session ->
+            when (val load = loadState(context, session)) {
+                is Load.Ok -> load.state
+                else -> null
+            }
+        }) {
+            is FileJournal.SessionResult.Locked -> outer.value
+            is FileJournal.SessionResult.Unavailable -> null
+        } ?: return StoredReconcile.Unavailable
+        val stored = st.completed
+        if (stored != null && stored.id == id) {
+            val same = stored.kind == incoming.kind.name &&
+                stored.action == incoming.action.name &&
+                stored.title == incoming.title &&
+                stored.body == incoming.body
+            return if (same) StoredReconcile.Match(stored) else StoredReconcile.Stored(stored)
+        }
+        return if (st.fin.get(id) != null || id in st.finLegacy) {
+            StoredReconcile.EvidenceOnly(id)
+        } else {
+            StoredReconcile.Absent(id)
         }
     }
 
     fun readStart(context: Context): Read<StartMarker> {
         val st = snapshotOf(context) ?: return Read.Unreadable
         return when {
+            st.pending != null -> Read.Present(st.pending)
             st.startMalformed -> Read.Invalid
-            st.pending == null -> Read.Absent
-            else -> Read.Present(st.pending)
+            else -> Read.Absent
         }
     }
 
@@ -910,7 +1116,13 @@ object PassJournal {
          * completion that landed mid-build.
          */
         val unsavedPassId: Long = 0L,
-        val unsaved: Boolean = false
+        val unsaved: Boolean = false,
+        /**
+         * r59-B (F9): the notification target's OWN pass has matching durable evidence in THIS
+         * observation (its completion or permanent fin digest). Never inferred from the absence
+         * of a warning or from a newer completion occupying the single display slot.
+         */
+        val deliveryRecorded: Boolean = false
     ) {
         val freshInstall: Boolean
             get() = historyState == EventLog.FieldState.ABSENT &&
@@ -918,7 +1130,11 @@ object PassJournal {
                 (countState == EventLog.FieldState.ABSENT || freshZero)
     }
 
-    fun dashboard(context: Context): Dashboard = synchronized(Remediation.lock) {
+    fun dashboard(context: Context): Dashboard = Work.timed("dashboard") {
+        dashboardImpl(context)
+    }
+
+    private fun dashboardImpl(context: Context): Dashboard = synchronized(Remediation.lock) {
         // r58-B (E9): the observation and the pass-scoped uncertainty reconcile are ONE
         // protocol, shared with every writer of the mark — the mark is sampled here, not by a
         // second read the caller performs afterwards under a different monitor.
@@ -927,19 +1143,23 @@ object PassJournal {
         val inFlight = observed.inFlightId
         val doneState = when {
             st == null -> EventLog.FieldState.UNREADABLE
+            // r59-B (F8): a validated record SUPERSEDES a historical malformed marker; the
+            // marker is cleared on write, and even a stale one can never invalidate evidence.
+            st.completed != null -> EventLog.FieldState.PRESENT
             st.doneMalformed -> EventLog.FieldState.INVALID
-            st.completed == null -> EventLog.FieldState.ABSENT
-            else -> EventLog.FieldState.PRESENT
+            else -> EventLog.FieldState.ABSENT
         }
         val startState = when {
             st == null -> EventLog.FieldState.UNREADABLE
+            st.pending != null -> EventLog.FieldState.PRESENT
             st.startMalformed -> EventLog.FieldState.INVALID
-            st.pending == null -> EventLog.FieldState.ABSENT
-            else -> EventLog.FieldState.PRESENT
+            else -> EventLog.FieldState.ABSENT
         }
         val marker = st?.pending
-        val interrupted = st != null && marker != null && marker.id != inFlight &&
-            marker.id >= (st.completed?.id ?: 0L)
+        val now = nowMs()
+        val markerLeaseLive = st != null && marker != null && leaseLive(st, marker.id, now)
+        val interrupted = st != null && marker != null &&
+            marker.id >= (st.completed?.id ?: 0L) && !markerLeaseLive
         // Journal-owned history: known ⇒ present; known-empty ⇒ readable-absent; unknown
         // provenance ⇒ the history cannot be trusted for display at all.
         val historyState = when {
@@ -977,13 +1197,19 @@ object PassJournal {
         val lastRun = st?.lastRunMs?.takeIf { it > 0L }
             ?: if (freshEverywhere) 0L else null
         val (unsaved, unsavedId) = Remediation.unsavedFor(st?.completed?.id)
+        val deliveryId = st?.delivery?.id ?: 0L
+        val deliveryRecorded = st != null && deliveryId > 0L && (
+            st.completed?.id == deliveryId ||
+                st.fin.get(deliveryId) != null ||
+                deliveryId in st.finLegacy
+            )
         return Dashboard(
             completed = st?.completed,
             completionState = doneState,
             start = marker,
             startState = startState,
             interrupted = interrupted,
-            inFlight = inFlight > 0L,
+            inFlight = inFlight > 0L || markerLeaseLive,
             delivery = st?.delivery ?: Delivery(),
             legacyCount = st?.legacy?.takeIf { it > 0 },
             legacyInvalid = st?.legacyKnown == false,
@@ -995,7 +1221,8 @@ object PassJournal {
             lastState = lastState,
             freshZero = freshZero,
             unsavedPassId = unsavedId,
-            unsaved = unsaved
+            unsaved = unsaved,
+            deliveryRecorded = deliveryRecorded
         )
     }
 
@@ -1128,6 +1355,9 @@ object PassJournal {
      * of writers, without test-side serialization.
      */
     fun beginDelivery(context: Context, id: Long): DeliveryClaim =
+        Work.timed("claim") { beginDeliveryImpl(context, id) }
+
+    private fun beginDeliveryImpl(context: Context, id: Long): DeliveryClaim =
         when (val outer = FileJournal.withSession(context) { session ->
             // One retry for a single lost read: a transient fault must not lose the guard.
             val load = when (val l = loadState(context, session, retryUnreadableOnce = true)) {
@@ -1183,6 +1413,10 @@ object PassJournal {
      * and writing it would replace the live pass delivery record.
      */
     fun completeDelivery(context: Context, id: Long, state: DeliveryState) {
+        Work.timed("ack") { completeDeliveryImpl(context, id, state) }
+    }
+
+    private fun completeDeliveryImpl(context: Context, id: Long, state: DeliveryState) {
         if (id <= 0L) return
         FileJournal.withSession(context) { session ->
             val load = loadState(context, session)
@@ -1251,7 +1485,7 @@ object PassJournal {
             return Tx.Rejected
         }
         // r58-B (E12): which fin PAGES this transaction must (re)write — a sha256 comparison
-        // against the shas the state was read from, O(FIN_SHARDS). A migrated predecessor
+        // against the shas the state was read from, O(number of pages). A migrated predecessor
         // record (or the flat pre-r59 layout) writes every populated page once: there is no
         // generation to link the unchanged ones from.
         val forceAll = load.migratedFromBlob || load.generation == null
@@ -1310,6 +1544,7 @@ object PassJournal {
             if (id == null || id <= 0L || digest.isNullOrEmpty()) {
                 throw IllegalArgumentException("malformed fin page entry")
             }
+            Work.entriesParsed.incrementAndGet()
             // r59-A (F5): duplicate ids are a contradiction, not a last-write-wins update.
             if (out.put(id, digest) != null) {
                 throw IllegalArgumentException("duplicate fin page entry #$id")
@@ -1457,7 +1692,7 @@ object PassJournal {
         val pageShas = LinkedHashMap<Int, String>()
         for ((key, value) in fields) {
             if (!key.startsWith("page:")) continue
-            val page = key.removePrefix("page:").toIntOrNull()?.takeIf { it in 0 until FIN_SHARDS }
+            val page = key.removePrefix("page:").toIntOrNull()?.takeIf { it >= 0 }
                 ?: return null
             if (!SHA256_HEX.matches(value)) return null
             pageShas[page] = value
@@ -1489,7 +1724,7 @@ object PassJournal {
             val page = parts.getOrNull(0)?.toIntOrNull()
             val count = parts.getOrNull(1)?.toIntOrNull()
             val sha = parts.getOrNull(2)
-            if (page == null || page < 0 || page >= FIN_SHARDS || count == null || count < 0 ||
+            if (page == null || page < 0 || count == null || count < 0 ||
                 sha.isNullOrEmpty() || !SHA256_HEX.matches(sha)
             ) {
                 return Load.Invalid("fin manifest")
@@ -1508,6 +1743,7 @@ object PassJournal {
         }
         val pages = LinkedHashMap<Int, String>()
         val pageShas = HashMap<Int, String>()
+        val parsedPages = LinkedHashMap<Int, List<Pair<Long, String>>>()
         val seen = HashSet<Long>()
         for ((page, expected) in manifestByPage) {
             val r = if (generation == null) session.readLegacyPage(page)
@@ -1520,6 +1756,7 @@ object PassJournal {
                         return Load.Invalid("fin page $page malformed")
                     }
                     val sha = FileJournal.sha256Hex(r.text)
+                    if (entries.size > FIN_PAGE_MAX) return Load.Invalid("fin page $page too large")
                     if (entries.size != expected.first || sha != expected.second) {
                         return Load.Invalid("fin page $page manifest mismatch")
                     }
@@ -1528,6 +1765,8 @@ object PassJournal {
                     }
                     pages[page] = r.text
                     pageShas[page] = sha
+                    parsedPages[page] = entries.toList()
+                    Work.pagesLoaded.incrementAndGet()
                     for ((id, digest) in entries) {
                         if (!seen.add(id)) return Load.Invalid("duplicate fin entry for #$id")
                         // r59-A (F5): page OWNERSHIP — an entry belongs to its shard.
@@ -1543,8 +1782,9 @@ object PassJournal {
         if (session.presentPageNames(generation) != manifestByPage.keys) {
             return Load.Invalid("fin page set does not match manifest")
         }
-        // r58-B (E12): the loaded pages ARE the index — parsed once, shas reused, never re-sorted.
-        val fin = FinIndex.fromPagePayloads(pages, pageShas)
+        // r59-B (F13): the pages were parsed ONCE above for validation — the index is built
+        // from those parsed entries instead of re-parsing and re-sorting the payloads.
+        val fin = FinIndex.fromParsedPages(parsedPages, pages, pageShas)
         val state = rec.state.copy(fin = fin)
         // r59-A (F5): ONE validator, run here before Load.Ok and again before every commit.
         validateCandidate(state, fin)?.let { return Load.Invalid(it) }
@@ -2167,6 +2407,11 @@ object PassJournal {
         append("res=").append(s.reserved.sorted().joinToString(",")).append('\n')
         // E2: historical interruption evidence, active-never-again — kept SEPARATE from res.
         append("retired=").append(s.retired.sorted().joinToString(",")).append('\n')
+        if (s.ownership.isNotEmpty()) {
+            append("owners=").append(s.ownership.entries.sortedBy { it.key }.joinToString(",") {
+                "${it.key}:${it.value.token}:${it.value.leaseUntilMs}"
+            }).append('\n')
+        }
         append("pending=").append(s.pending?.let { "${it.id}:${it.startedMs}" } ?: "").append('\n')
         if (s.startMalformed) append("startMalformed=1\n")
         s.completed?.let {
@@ -2355,6 +2600,18 @@ object PassJournal {
         if (strict && reserved.intersect(retired).isNotEmpty()) {
             return bad("reservation is simultaneously retired")
         }
+        val ownership = LinkedHashMap<Long, OwnerLease>()
+        for (part in (f["owners"] ?: "").split(',')) {
+            if (part.isEmpty()) continue
+            val bits = part.split(':')
+            if (bits.size != 3) return bad("owners entry")
+            val oid = bits[0].toLongOrNull()
+            val until = bits[2].toLongOrNull()
+            if (oid == null || oid <= 0L || bits[1].isEmpty() || until == null || until < 0L) {
+                return bad("owners entry")
+            }
+            ownership[oid] = OwnerLease(bits[1], until)
+        }
         val interruptNoted = f["noted"]?.toLongOrNull() ?: return bad("noted")
         if (strict && interruptNoted < 0L) return bad("noted range")
         val pending = when (val p = f["pending"]) {
@@ -2396,6 +2653,10 @@ object PassJournal {
             "0" -> false
             else -> return bad("startMalformed")
         } || (!strict && f["pending"] != null && f["pending"]!!.isNotEmpty() && pending == null)
+        if (strict && startMalformed && pending != null) return bad("startMalformed with pending")
+        // r59-B (F13): page identity is the id BLOCK (0,1,2,...). Page size is checked
+        // against the parsed entries in loadState and validateCandidate, not by a fixed
+        // shard range.
 
         // ---- completion group (consistent: the record stands or falls as a whole)
         val doneId = f["doneId"]?.toLongOrNull()
@@ -2462,6 +2723,7 @@ object PassJournal {
         if (strict && completed != null && (completed.id in retired)) {
             return bad("completed id is retired")
         }
+        if (strict && doneMalformed && completed != null) return bad("doneMalformed with completion")
 
         // ---- history (mandatory, validly encoded; known-broken never credits)
         val historyField = f["history"] ?: return bad("history")
@@ -2539,6 +2801,7 @@ object PassJournal {
                     count = count,
                     countEver = countEver,
                     pending = pending,
+                    ownership = ownership,
                     startMalformed = startMalformed,
                     completed = completed,
                     doneMalformed = doneMalformed,
@@ -2568,7 +2831,7 @@ object PassJournal {
     }
 
     private val OPTIONAL_KEYS = listOf(
-        "finL", "startMalformed", "doneMalformed", "historyKnown", "streakBreak",
+        "finL", "startMalformed", "doneMalformed", "historyKnown", "streakBreak", "owners",
         // the completion group (present only when a record exists — group-checked above)
         "doneId", "doneMs", "doneSource", "doneKind", "doneAction", "doneTitle", "doneBody",
         "doneLine", "doneClass", "doneCredit", "alertState"
@@ -2632,7 +2895,7 @@ internal class FinIndex private constructor(
         val sha: String
     ) {
         internal fun with(id: Long, digest: String): Page {
-            // Copy this page's list only (entries / FIN_SHARDS), insert in order.
+            // Copy this bounded page's list only, insert in order.
             val next = ArrayList<Pair<Long, String>>(entries.size + 1)
             var placed = false
             for (e in entries) {
@@ -2706,7 +2969,8 @@ internal class FinIndex private constructor(
 
     /** r59-A (F5): every entry sits on the page its id hashes to. */
     fun allEntriesOnOwnPages(): Boolean = pages.all { (shard, page) ->
-        page.entries.all { PassJournal.finShardOf(it.first) == shard }
+        page.entries.size <= PassJournal.FIN_PAGE_MAX &&
+            page.entries.all { PassJournal.finShardOf(it.first) == shard }
     }
 
     fun entries(): Sequence<Pair<Long, String>> =
@@ -2714,7 +2978,7 @@ internal class FinIndex private constructor(
 
     /**
      * The integrity manifest carried INSIDE the image (E6): `page:entries:sha256` per populated
-     * page, ascending. All shas are cached, so this is O(FIN_SHARDS) — never a re-hash.
+     * page, ascending. All shas are cached, so this is O(number of pages) — never a re-hash.
      */
     fun manifest(): String =
         pages.keys.sorted().joinToString(";") { k ->
@@ -2727,7 +2991,7 @@ internal class FinIndex private constructor(
 
         /**
          * r58-B (E12) test seam: how many shard pages have been materialised and hashed. One
-         * completion must cost ONE page; the old flat map re-hashed all FIN_SHARDS per commit.
+         * completion must cost ONE bounded page; the old flat map re-hashed every shard per commit.
          */
         internal val pageHashes = java.util.concurrent.atomic.AtomicLong()
 
@@ -2739,6 +3003,7 @@ internal class FinIndex private constructor(
             val pages = HashMap<Int, Page>(byShard.size)
             var n = 0
             for ((shard, list) in byShard) {
+                PassJournal.Work.entriesSorted.addAndGet(list.size.toLong())
                 list.sortBy { it.first }
                 pages[shard] = Page.of(list)
                 n += list.size
@@ -2746,14 +3011,35 @@ internal class FinIndex private constructor(
             return FinIndex(pages, n)
         }
 
-        /** Build straight from verified page payloads (the strict decoder's path). */
+        /** Build straight from verified page payloads (legacy callers). */
         fun fromPagePayloads(payloads: Map<Int, String>, shas: Map<Int, String>): FinIndex {
-            val pages = HashMap<Int, Page>(payloads.size)
-            var n = 0
+            val parsed = LinkedHashMap<Int, List<Pair<Long, String>>>()
             for ((shard, payload) in payloads) {
                 if (payload.isEmpty()) continue
-                val parsed = PassJournal.parseFinPage(payload)
-                val list = parsed.entries.sortedBy { it.key }.map { it.key to it.value }
+                val map = PassJournal.parseFinPage(payload)
+                parsed[shard] = map.entries.map { it.key to it.value }
+            }
+            return fromParsedPages(parsed, payloads, shas)
+        }
+
+        /**
+         * r59-B (F13): build from entries the strict decoder ALREADY parsed. Entries are sorted
+         * only when the page is not already ascending (canonical pages pay zero sorts).
+         */
+        fun fromParsedPages(
+            parsedPages: Map<Int, List<Pair<Long, String>>>,
+            payloads: Map<Int, String>,
+            shas: Map<Int, String>
+        ): FinIndex {
+            val pages = HashMap<Int, Page>(parsedPages.size)
+            var n = 0
+            for ((shard, entries) in parsedPages) {
+                val payload = payloads[shard] ?: continue
+                val sorted = entries.zipWithNext().all { (a, b) -> a.first < b.first }
+                val list = if (sorted) entries else {
+                    PassJournal.Work.entriesSorted.addAndGet(entries.size.toLong())
+                    entries.sortedBy { it.first }
+                }
                 val sha = shas[shard] ?: FileJournal.sha256Hex(payload)
                 pages[shard] = Page(list, payload, sha)
                 n += list.size
