@@ -160,7 +160,7 @@ object Reporter {
                 // items — a mixed pass can NEVER wear unqualified full-restoration wording.
                 after.affirmativelyHealthy && unresolved == 0 ->
                     Decision(Action.BUMP_AND_ALERT,
-                        "Pinardin restored (verified)",
+                        "Pinardin settings restored (verified)",
                         "${finalized.verifiedCount} verified repair(s)",
                         Kind.FIXED_VERIFIED, "")
                 // Otherwise-healthy MIXED (e.g. accepted request with contradictory readback):
@@ -218,7 +218,9 @@ object Reporter {
                 else -> "a required protection"
             }
             return Decision(Action.ALERT_STILL_DOWN, "Pinardin protection off",
-                "$which is off — check the dashboard", Kind.PROTECTION_OFF, "")
+                "$which is off — check the dashboard", Kind.PROTECTION_OFF,
+                // r42: the SPECIFIC protection must survive in the persisted summary.
+                "$which off (observed at final check)")
         }
         // r16: listener-only failure gets its OWN diagnosis — the whole app is NOT disabled.
         if (secondaryDown) {

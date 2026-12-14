@@ -219,7 +219,11 @@ object Remediation {
             postCheckUnknown = after == null || after.observationUnknown,
             verifiedItems = reconciled.verified,
             contradictedItems = reconciled.contradicted,
-            unclassifiedItems = reconciled.unverified
+            // r43 (audit): refused/failed package attempts = RESOLVED-NEGATIVE evidence; they
+            // join unclassifiedItems so a mixed pass (verified setting + refused package op)
+            // can NEVER qualify for the clean-sweep FIXED_VERIFIED branch.
+            unclassifiedItems = reconciled.unverified +
+                outcome.blocked.filter { it.contains("(attempted") }
         )
 
         // r15/r30: FREEZE FIRST (single truth) against the ADJUSTED snapshot — the same-pass

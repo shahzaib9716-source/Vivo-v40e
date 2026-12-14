@@ -75,7 +75,7 @@ class ReporterDecisionTest {
         )
         val d = Reporter.decide(o, healthy)
         assertEquals(Reporter.Action.BUMP_AND_ALERT, d.action)
-        assertEquals("Pinardin restored (verified)", d.title)
+        assertEquals("Pinardin settings restored (verified)", d.title)
     }
 
     @Test
@@ -117,7 +117,7 @@ class ReporterDecisionTest {
         )
         val d = Reporter.decide(o, halfKnown)
         // postCheckUnknown upstream would be true here; the selector never claims full success.
-        assertFalse(d.title == "Pinardin restored (verified)")
+        assertFalse(d.title == "Pinardin settings restored (verified)")
     }
 
     @Test

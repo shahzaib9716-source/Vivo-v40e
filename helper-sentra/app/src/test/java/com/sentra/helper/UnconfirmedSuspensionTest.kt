@@ -59,7 +59,7 @@ class UnconfirmedSuspensionTest {
     @Test
     fun `CLEAR episode with certain YES probe restores normally`() {
         val d = Reporter.decide(verifiedListener, health("CLEAR", Enforcer.Tri.YES))
-        assertEquals("Pinardin restored (verified)", d.title)
+        assertEquals("Pinardin settings restored (verified)", d.title)
     }
 
     @Test

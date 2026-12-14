@@ -55,9 +55,10 @@ class MainActivity : Activity() {
             when (health.componentTriState) {
                 Enforcer.Tri.YES -> true
                 Enforcer.Tri.NO -> false
+                // r42: DEFAULT/read-failed = state unconfirmed, not "read unavailable".
                 else -> null
             })
-        addStatusTri("Battery optimisation ignored", health.batteryIgnored)
+        addStatusTri("Battery optimisation ignored", health.batteryIgnoredTri)
         if (health.observationUnknown) {
             // Unknown evidence gets its OWN visual state — never a green checkmark.
             addNote("⚠ Unverified reads: ${health.unknownObservationFields.joinToString(", ")}")
@@ -74,7 +75,9 @@ class MainActivity : Activity() {
         if (tier.isDeviceOwner) {
             // Rendering is STRICTLY observational (per review): the uninstall-hardening pass
             // runs inside Remediation, never while drawing this screen. Here we only LOOK.
-            addStatus("Child app uninstall blocked", Enforcer.isUninstallBlocked(this, Pinardin.PACKAGE))
+            // r42: tri-state — DPM unavailable renders '?' not a false ✗.
+            addStatusTri("Child app uninstall blocked",
+                Enforcer.isUninstallBlockedTri(this, Pinardin.PACKAGE))
             addNote("Hardening is applied automatically by the background repair passes.")
         }
 
@@ -142,11 +145,12 @@ class MainActivity : Activity() {
                 addStatus("${screen.title} → ${target.flat}", true)
                 addButton("Open ${screen.title}") { OemLauncher.launchScreen(this, screen) }
             } else {
-                addStatus("${screen.title} → none on this ROM", false)
+                // r42: a resolution miss is not a ROM-wide fact.
+                addStatus("${screen.title} → not resolved by this check", false)
             }
         }
         if (!anyResolved) {
-            addNote("No OEM component resolved on this ROM — generic fallbacks below still work.")
+            addNote("No OEM component resolved by this check — try the generic fallback below (may or may not open on this ROM).")
             addButton("Open app details (fallback)") {
                 OemLauncher.launchGeneric(this, OemScreens.VIVO_AUTOSTART.id)
             }
@@ -223,7 +227,7 @@ class MainActivity : Activity() {
         tv.text = when (tri) {
             true -> "✓  $text"
             false -> "✗  $text"
-            null -> "?  $text (read unavailable)"
+            null -> "?  $text (state unconfirmed)"
         }
         tv.textSize = 15f
         tv.setTextColor(
@@ -270,8 +274,13 @@ class MainActivity : Activity() {
         b.setOnClickListener {
             try {
                 val cm = getSystemService(ClipboardManager::class.java)
-                cm?.setPrimaryClip(ClipData.newPlainText("sentra-grant", payload))
-                Toast.makeText(this, "Copied — paste it into an adb shell", Toast.LENGTH_LONG).show()
+                if (cm == null) {
+                    // r42: no clipboard service — fallback, NOT a "copied" claim.
+                    Toast.makeText(this, payload, Toast.LENGTH_LONG).show()
+                } else {
+                    cm.setPrimaryClip(ClipData.newPlainText("sentra-grant", payload))
+                    Toast.makeText(this, "Copied — paste it into an adb shell", Toast.LENGTH_LONG).show()
+                }
             } catch (t: Throwable) {
                 Toast.makeText(this, payload, Toast.LENGTH_LONG).show()
             }

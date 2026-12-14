@@ -97,6 +97,10 @@ object EventLog {
     fun list(context: Context): List<String> =
         RingLog.decode(SafeStore.getString(context, KEY, ""))
 
+    /** r42: distinct unreadable-storage probe for the dashboard's honest display. */
+    fun historyReadable(context: Context): Boolean =
+        SafeStore.getString(context, KEY, "\u0000MISSING") != "\u0000MISSING"
+
     fun push(context: Context, entry: String): List<String> {
         val next = RingLog.append(list(context), entry)
         SafeStore.putStringBlocking(context, KEY, RingLog.encode(next))

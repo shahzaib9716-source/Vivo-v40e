@@ -83,6 +83,8 @@ data class Health(
     val packageSuspensionTri: Enforcer.Tri? = null,
     /** r26: sticky episode — CLEAR / OPEN_SUSPECTED / OPEN_UNCONFIRMED. */
     val suspensionEpisode: String = "CLEAR",
+    /** r42: null = battery probe unavailable (dashboard renders '?'). */
+    val batteryIgnoredTri: Boolean? = null,
     /**
      * r30: TRUE when THIS pass (or its mid-pass work) affirmed NO at any point even if the
      * final probe then failed or a store write was lost. Makes same-pass evidence dominate
@@ -327,12 +329,16 @@ object Enforcer {
         else -> true
     }
 
-    fun isBatteryIgnored(context: Context, pkg: String = Pinardin.PACKAGE): Boolean = try {
+    /** r42: THREE-STATE battery evidence — null = PowerManager unavailable/threw. */
+    fun isBatteryIgnoredTri(context: Context, pkg: String = Pinardin.PACKAGE): Boolean? = try {
         val pm = context.getSystemService(PowerManager::class.java)
-        pm?.isIgnoringBatteryOptimizations(pkg) ?: false
+        pm?.isIgnoringBatteryOptimizations(pkg)
     } catch (t: Throwable) {
-        false
+        null
     }
+
+    fun isBatteryIgnored(context: Context, pkg: String = Pinardin.PACKAGE): Boolean =
+        isBatteryIgnoredTri(context, pkg) == true
 
     /**
      * r28: OBSERVATION-ONLY snapshot for the dashboard/rendering paths — computes the CURRENT
@@ -400,7 +406,9 @@ object Enforcer {
             notifListenerOn = listenerTri ?: false,
             adminActive = adminTri == Tri.YES,
             serviceComponentReachable = componentTri == Tri.YES,
-            batteryIgnored = isBatteryIgnored(context),
+            batteryIgnored = isBatteryIgnoredTri(context) == true,
+            /** r42: preserved for the dashboard tri-state row. */
+            batteryIgnoredTri = isBatteryIgnoredTri(context),
             observationUnknown = unknownFields.isNotEmpty() || adminUnavailable,
             unknownObservationFields =
                 if (adminUnavailable) unknownFields + "device-admin state (probe unavailable)"
@@ -603,12 +611,17 @@ object Enforcer {
     }
 
     /** Probes the real state behind the DO hardening (shown as a status row, never assumed). */
-    fun isUninstallBlocked(context: Context, pkg: String): Boolean = try {
-        val dpm = context.getSystemService(DevicePolicyManager::class.java) ?: return false
+    /** r42: THREE-STATE uninstall-block evidence — null = DPM unavailable/threw. */
+    fun isUninstallBlockedTri(context: Context, pkg: String): Boolean? = try {
+        val dpm = context.getSystemService(DevicePolicyManager::class.java)
+            ?: return null
         dpm.isUninstallBlocked(ComponentName(context, DeviceOwnerReceiver::class.java), pkg)
     } catch (t: Throwable) {
-        false
+        null
     }
+
+    fun isUninstallBlocked(context: Context, pkg: String): Boolean =
+        isUninstallBlockedTri(context, pkg) == true
 
     /** Tier-1 only: keep the child app (and this helper) from being uninstalled. */
     fun hardenIfDeviceOwner(context: Context): List<String> {

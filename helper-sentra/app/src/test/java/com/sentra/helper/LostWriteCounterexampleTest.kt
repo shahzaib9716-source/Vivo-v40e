@@ -81,7 +81,7 @@ class LostWriteCounterexampleTest {
             packageSuspensionTri = Enforcer.Tri.READ_FAILED
         )
         val d = Reporter.decide(verified, adjustedSnapshot)
-        assertFalse(d.title == "Pinardin restored (verified)")
+        assertFalse(d.title == "Pinardin settings restored (verified)")
         assertTrue(d.title.contains("unconfirmed") || d.title.contains("partly"))
     }
 }

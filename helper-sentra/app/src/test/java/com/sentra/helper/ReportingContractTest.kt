@@ -37,7 +37,7 @@ class ReportingContractTest {
         val o = outcome(changed = listOf("a11y service submitted"), verified = false)
         // r15: shim → Reporter.freeze; null after = verification impossible → status unknown.
         assertEquals("Pinardin status unknown", Remediation.notificationTitleFor(o, after = null))
-        assertNotEquals("Pinardin restored (verified)", Remediation.notificationTitleFor(o, after = null))
+        assertNotEquals("Pinardin settings restored (verified)", Remediation.notificationTitleFor(o, after = null))
     }
 
     @Test
