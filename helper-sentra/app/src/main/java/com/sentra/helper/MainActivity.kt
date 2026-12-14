@@ -165,9 +165,17 @@ class MainActivity : Activity() {
             log.forEach { addLogLine(it) }
         }
         val lastRun = EventLog.lastRun(this)
+        // r44/A5 (audit): unavailable storage must read as UNKNOWN, never "never"/zero.
+        val historyKnown = EventLog.historyReadable(this)
         addNote(
-            "Manual/automatic fixes so far: ${EventLog.fixCount(this)} · last pass: " +
-                (if (lastRun == 0L) "never" else RingLog.stamp(lastRun))
+            "Manual/automatic fixes so far: " +
+                (if (historyKnown) "${EventLog.fixCount(this)}" else "unavailable (storage unreadable)") +
+                " · last pass: " +
+                (when {
+                    !historyKnown -> "unavailable (storage unreadable)"
+                    lastRun == 0L -> "never"
+                    else -> RingLog.stamp(lastRun)
+                })
         )
 
         addButton("Refresh") { render() }

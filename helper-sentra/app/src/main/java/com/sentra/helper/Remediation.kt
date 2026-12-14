@@ -193,7 +193,11 @@ object Remediation {
         val cleanSweep = reconciled.hasVerified &&
             reconciled.contradicted.isEmpty() && reconciled.unverified.isEmpty() &&
             // r43/A2: refused/failed attempts also block setup completion.
-            outcome.negativeAttempts.isEmpty()
+            outcome.negativeAttempts.isEmpty() &&
+            // r44/A5 (audit): full aggregation strength for a visibility change — an
+            // unconfirmed suspension must NOT remove dashboard access.
+            finalSnapshotOrAdjusted?.suspensionEpisode != "OPEN_UNCONFIRMED" &&
+            finalSnapshotOrAdjusted?.packageSuspensionTri == Enforcer.Tri.YES
         if (cleanSweep && finalSnapshotOrAdjusted != null && finalSnapshotOrAdjusted.settingsAffirmativelyHealthy &&
             finalSnapshotOrAdjusted.suspensionEpisode == "CLEAR") {
             SelfHide.autoHideAfterSetup(app)
@@ -210,8 +214,8 @@ object Remediation {
         }
         if (netFlip == "came-online" && NetState.classify(app) == NetState.State.VALIDATED &&
             finalSnapshotOrAdjusted?.criticalHealthy == true &&
-            // r26/r30: don't auto-launch while a suspension episode is open — the report says
-            // "suspended"/"unconfirmed"; silently launching contradicts it.
+            // r44/A2: same contended/abort discipline as the primary launch gate.
+            !contested &&
             finalSnapshotOrAdjusted?.suspensionEpisode == "CLEAR") {
             Reviver.launchChildRequest(app)?.let {
                 EventLog.push(app, RingLog.line(nowMs(), source, "REVIVE", "net back — $it"))
@@ -223,8 +227,8 @@ object Remediation {
         // outcome so downstream consumers (toast/boot/summary) cannot reflate contradicted
         // items into a success claim.
         val finalized = outcome.copy(
-            verified = verifiedRepair,
-            postCheckUnknown = after == null || after.observationUnknown,
+            verified = verifiedRepair && !(outcome.postCheckUnknown && after != null && !after.observationUnknown),
+            postCheckUnknown = after == null || after.observationUnknown || outcome.postCheckUnknown,
             verifiedItems = reconciled.verified,
             contradictedItems = reconciled.contradicted,
             // r43 (audit): refused/failed package attempts = RESOLVED-NEGATIVE evidence; they

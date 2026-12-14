@@ -402,15 +402,17 @@ object Enforcer {
         // observationUnknown covers it — never worn as a definite "inactive".
         val adminTri = pinardinAdminTri(context)
         val adminUnavailable = adminTri !in listOf(Tri.YES, Tri.NO)
+        // r44/A5: single battery sample; BOTH representations derive from this local value.
+        val batteryTri = isBatteryIgnoredTri(context)
         return Health(
             a11yServiceOn = serviceTri ?: false,
             a11yMasterOn = masterTri ?: false,       // honest default: unknown ≠ affirmed ON
             notifListenerOn = listenerTri ?: false,
             adminActive = adminTri == Tri.YES,
             serviceComponentReachable = componentTri == Tri.YES,
-            batteryIgnored = isBatteryIgnoredTri(context) == true,
+            batteryIgnored = batteryTri == true,
             /** r42: preserved for the dashboard tri-state row. */
-            batteryIgnoredTri = isBatteryIgnoredTri(context),
+            batteryIgnoredTri = batteryTri,
             observationUnknown = unknownFields.isNotEmpty() || adminUnavailable,
             unknownObservationFields =
                 if (adminUnavailable) unknownFields + "device-admin state (probe unavailable)"
@@ -487,7 +489,7 @@ object Enforcer {
             //     anything counts as a verified repair — a blind write is never evidence.
             when (before.masterTriState) {
                 false -> putInt("accessibility master", Settings.Secure.ACCESSIBILITY_ENABLED, 1,
-                    context, changed, blocked, tier)
+                    context, changed, blocked, tier, negativeAttempts)
                 null -> blocked += "master switch unreadable — no write attempted (would be blind)"
                 else -> {} // affirmed ON: nothing to do
             }
@@ -508,7 +510,7 @@ object Enforcer {
                             Pinardin.SERVICE_FLAT
                         )
                         if (putString("a11y service", Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, merged,
-                                context, changed, blocked, tier)
+                                context, changed, blocked, tier, negativeAttempts)
                         ) {
                             val submitIdx = changed.indexOfFirst { it.startsWith("a11y service ") }
                             when (try {
@@ -557,7 +559,7 @@ object Enforcer {
                             currentRow, emptyList(), Pinardin.NOTIF_LISTENER_FLAT
                         )
                         if (putString("notification listener", SECURE_KEY_NOTIFICATION_LISTENERS, merged,
-                                context, changed, blocked, tier)
+                                context, changed, blocked, tier, negativeAttempts)
                         ) {
                             val submitIdx = changed.indexOfFirst { it.startsWith("notification listener ") }
                             when (try {
@@ -708,31 +710,45 @@ object Enforcer {
 
     private fun putInt(
         what: String, key: String, value: Int, context: Context,
-        changed: MutableList<String>, blocked: MutableList<String>, tier: Tier
+        changed: MutableList<String>, blocked: MutableList<String>, tier: Tier,
+        negativeAttempts: MutableList<String>? = null
     ): Boolean = try {
         val ok = Settings.Secure.putInt(context.contentResolver, key, value)
-        if (ok) changed += "$what rewritten (${tier.label})" else blocked += "$what write returned false"
+        if (ok) changed += "$what rewritten (${tier.label})"
+        else {
+            blocked += "$what write returned false"
+            negativeAttempts?.add("$what write returned false")
+        }
         ok
     } catch (se: SecurityException) {
         blocked += "$what denied (${se.javaClass.simpleName})"
+        negativeAttempts?.add("$what denied (${se.javaClass.simpleName})")
         false
     } catch (t: Throwable) {
         blocked += "$what failed (${t.javaClass.simpleName})"
+        negativeAttempts?.add("$what failed (${t.javaClass.simpleName})")
         false
     }
 
     private fun putString(
         what: String, key: String, value: String, context: Context,
-        changed: MutableList<String>, blocked: MutableList<String>, tier: Tier
+        changed: MutableList<String>, blocked: MutableList<String>, tier: Tier,
+        negativeAttempts: MutableList<String>? = null
     ): Boolean = try {
         val ok = Settings.Secure.putString(context.contentResolver, key, value)
-        if (ok) changed += "$what rewritten (${tier.label})" else blocked += "$what write returned false"
+        if (ok) changed += "$what rewritten (${tier.label})"
+        else {
+            blocked += "$what write returned false"
+            negativeAttempts?.add("$what write returned false")
+        }
         ok
     } catch (se: SecurityException) {
         blocked += "$what denied (${se.javaClass.simpleName})"
+        negativeAttempts?.add("$what denied (${se.javaClass.simpleName})")
         false
     } catch (t: Throwable) {
         blocked += "$what failed (${t.javaClass.simpleName})"
+        negativeAttempts?.add("$what failed (${t.javaClass.simpleName})")
         false
     }
 }

@@ -97,7 +97,7 @@ object EventLog {
     fun list(context: Context): List<String> =
         RingLog.decode(SafeStore.getString(context, KEY, ""))
 
-    /** r42: distinct unreadable-storage probe for the dashboard's honest display. */
+    /** r44/A5 (audit): distinct unreadable-storage probe for the dashboard's honest display. */
     fun historyReadable(context: Context): Boolean =
         SafeStore.getString(context, KEY, "\u0000MISSING") != "\u0000MISSING"
 
