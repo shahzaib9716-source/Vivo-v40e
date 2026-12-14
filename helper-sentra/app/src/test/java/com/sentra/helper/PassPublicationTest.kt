@@ -89,8 +89,9 @@ class PassPublicationTest {
         start.countDown()
         assertTrue(done.await(10, TimeUnit.SECONDS))
 
-        assertEquals(2, EventLog.fixCount(c))
-        assertEquals(2, passLines(c).size)
+        assertEquals("results=$results", 2, EventLog.fixCount(c))
+        val lines = passLines(c)
+        assertEquals("lines=$lines results=$results", 2, lines.size)
         assertEquals(2, results.count { it is PassJournal.FinishResult.Saved })
         // the newest completion record is the higher id, never the slower thread's
         val stored = (PassJournal.readCompletion(c) as PassJournal.Read.Present).value

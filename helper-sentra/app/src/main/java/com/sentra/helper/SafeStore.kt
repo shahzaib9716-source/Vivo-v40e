@@ -266,18 +266,15 @@ object EventLog {
      * content is unproven and unmodified"; never "nothing".
      */
     fun push(context: Context, entry: String): List<String> {
-        val prior = SafeStore.readStringValue(context, KEY)
-        if (prior == SafeStore.ReadResult.Unreadable) return emptyList()
-        val priorList = (prior as? SafeStore.ReadResult.Present)?.let { RingLog.decode(it.value) }
-            ?: emptyList()
-        val next = RingLog.append(priorList, entry)
-        // r44b (audit replay): a rejected commit must NOT be returned as if it persisted —
-        // the caller (and every assertion about durable history) relies on the return value
-        // mirroring reality.
-        val saved = SafeStore.putStringBlocking(context, KEY, RingLog.encode(next))
-        return if (saved) next else priorList          // rejected: the old history is what remains
+        // r54: the ring lives in the journal blob now, so the line is committed together with
+        // the rest of the state and a rejected commit leaves the previous history untouched.
+        return PassJournal.appendHistory(context, entry)
     }
 
+    /**
+     * Legacy seed writers (used by the replay fixtures). The journal owns these two keys now and
+     * rewrites them in every commit; nothing in the live path calls these.
+     */
     fun noteRunStart(context: Context, nowMs: Long) {
         SafeStore.putLong(context, KEY_LAST, nowMs)
     }

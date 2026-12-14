@@ -47,7 +47,7 @@ object Remediation {
     /** Debounce: several triggers usually land together (settings write + state callback). */
     private const val MIN_GAP_MS = 1_500L
 
-    private const val KEY_INTERRUPT_NOTED = "pass_interrupt_noted_id"
+    private const val KEY_INTERRUPT_NOTED = "pass_interrupt_noted_id"   // mirror, owned by PassJournal
 
     private val lock = Any()
 
@@ -104,20 +104,14 @@ object Remediation {
      *    check (the completed result before it remains, clearly dated as historical);
      *  - an alert that was persisted but never posted (crash between commit and post) is
      *    re-posted from the stored record — with no second counter credit.
+     *
+     * r54: the interruption evidence and its acknowledgement are ONE journal transaction, so a
+     * rejected write can never advance the acknowledged id past an unnoted pass.
      */
     fun recover(context: Context) {
         val app = context.applicationContext
         try {
-            val state = PassJournal.state(app)
-            val marker = state.start
-            if (state.interrupted && marker != null &&
-                SafeStore.getLong(app, KEY_INTERRUPT_NOTED, 0L) < marker.id) {
-                EventLog.push(app, RingLog.line(
-                    nowMs(), "startup",
-                    "INTERRUPTED — check started ${RingLog.stamp(marker.startedMs)} left no saved result"
-                ))
-                SafeStore.putLong(app, KEY_INTERRUPT_NOTED, marker.id)
-            }
+            PassJournal.reconcile(app, nowMs())
             val pending = PassJournal.pendingAlert(app)
             if (pending != null) {
                 if (pending.action == Reporter.Action.CANCEL_AND_QUIET.name) {
@@ -145,17 +139,48 @@ object Remediation {
             lastRunMono = mono
         }
 
-        // P0-04: identity, then the durable START — both before any side effect.
-        val passId = PassJournal.nextId(app)
-        val startedMs = nowMs()
+        // r54: the START is a PREREQUISITE. Identity, ordering and the START are reserved in one
+        // journal transaction (which also reconciles a dead predecessor) before any side effect.
+        val started = PassJournal.startPass(app, nowMs())
+        if (started !is PassJournal.StartResult.Started) {
+            val reason = (started as PassJournal.StartResult.Refused).reason
+            Log.w(TAG, "pass not started ($reason)")
+            return notStarted(app, source, reason)
+        }
+        val passId = started.id
         PassJournal.markInFlight(passId)
         try {
-            PassJournal.begin(app, passId, startedMs)
-            EventLog.noteRunStart(app, startedMs)
             return pass(app, source, passId)
         } finally {
             PassJournal.clearInFlight(passId)
         }
+    }
+
+    /** No confirmed START ⇒ zero mutations: the pass body never ran. */
+    private fun notStarted(
+        app: Context,
+        source: String,
+        reason: String
+    ): Pair<EnforceOutcome, Reporter.PassReport> {
+        val outcome = EnforceOutcome(
+            tier = Enforcer.tier(app),
+            changed = emptyList(),
+            blocked = listOf("check could not be started ($reason)"),
+            healthyAtStart = false,
+            verified = false,
+            postCheckUnknown = true
+        )
+        val report = Reporter.PassReport(
+            action = Reporter.Action.ALERT_ONLY,
+            title = "Pinardin check not started",
+            body = "The check could not be recorded ($reason) — nothing was changed",
+            kind = Reporter.Kind.STATUS_UNKNOWN,
+            saved = false
+        )
+        lastPassUnsaved = true
+        lastPassReport = report
+        publish(app, 0L, source, report, unsaved = true)
+        return outcome to report
     }
 
     /** The pass body. Every exit goes through [deliver], so no path can skip finalization. */
@@ -440,11 +465,14 @@ object Remediation {
         val summary = summarize(source, finalized, harden, after, report, passId)
         val healthClass = healthClassOf(report)
         val credit = report.action == Reporter.Action.BUMP_AND_ALERT
-        val log = forceLog || PassJournal.shouldLog(app, healthClass)
         val result = PassJournal.finish(
             app,
-            PassJournal.Finish(passId, nowMs(), source, report, summary, healthClass, credit, log)
+            PassJournal.Finish(
+                passId, nowMs(), source, report, summary, healthClass, credit,
+                log = true, force = forceLog
+            )
         )
+
         Log.i(TAG, summary)
         return when (result) {
             is PassJournal.FinishResult.Saved -> {
@@ -459,12 +487,38 @@ object Remediation {
                 lastPassReport = report
                 finalized to report
             }
-            is PassJournal.FinishResult.Unsaved -> {
-                Log.w(TAG, "result not saved (${(result as PassJournal.FinishResult.Unsaved).reason})")
+            // Same id, different payload: the stored record wins, nothing changes.
+            is PassJournal.FinishResult.Conflict -> {
+                Log.w(TAG, "result conflicts with the stored record for #$passId")
+                val conflicted = report.copy(saved = false)
+                lastPassUnsaved = true
+                lastPassReport = conflicted
+                publish(app, passId, source, conflicted, unsaved = true)
+                finalized to conflicted
+            }
+            is PassJournal.FinishResult.NotStarted -> {
+                Log.w(TAG, "result not recorded (${(result as PassJournal.FinishResult.NotStarted).reason})")
                 val unsavedReport = report.copy(saved = false)
                 lastPassUnsaved = true
                 lastPassReport = unsavedReport
                 publish(app, passId, source, unsavedReport, unsaved = true)
+                finalized to unsavedReport
+            }
+            is PassJournal.FinishResult.Rejected -> {
+                Log.w(TAG, "result not saved (${(result as PassJournal.FinishResult.Rejected).reason})")
+                val unsavedReport = report.copy(saved = false)
+                lastPassUnsaved = true
+                lastPassReport = unsavedReport
+                publish(app, passId, source, unsavedReport, unsaved = true)
+                finalized to unsavedReport
+            }
+            // The write may have landed but was not acknowledged: keep the caveat and publish
+            // nothing — a re-read reconciles it by pass id, so a recovery post is not lost.
+            is PassJournal.FinishResult.Indeterminate -> {
+                Log.w(TAG, "result unconfirmed (${(result as PassJournal.FinishResult.Indeterminate).reason})")
+                val unsavedReport = report.copy(saved = false)
+                lastPassUnsaved = true
+                lastPassReport = unsavedReport
                 finalized to unsavedReport
             }
         }
@@ -484,7 +538,8 @@ object Remediation {
      */
     internal fun publish(app: Context, passId: Long, source: String, report: Reporter.PassReport, unsaved: Boolean) {
         // Never out of order: an older completion arriving late cannot relabel a newer state.
-        if (!unsaved && (PassJournal.alertPostedId(app) > passId ||
+        // A passless (not-started) result is always its own, newest fact.
+        if (passId > 0L && !unsaved && (PassJournal.alertPostedId(app) > passId ||
                 passId < PassJournal.alertStateId(app))) {
             PassJournal.markPosted(app, passId)
             return

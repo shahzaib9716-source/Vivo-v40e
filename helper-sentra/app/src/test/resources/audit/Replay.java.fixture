@@ -1559,6 +1559,8 @@ public class Replay {
                 .getValue()).getCompletedMs();
         PassJournal.INSTANCE.resetIdentityForTests();
         assertTrue(PassJournal.INSTANCE.begin(c, PassJournal.INSTANCE.nextId(c), 7654321L));
+        // the simulated restart: nothing from the allocating process may look alive
+        PassJournal.INSTANCE.resetIdentityForTests();
 
         var notes = rendered(c);
 

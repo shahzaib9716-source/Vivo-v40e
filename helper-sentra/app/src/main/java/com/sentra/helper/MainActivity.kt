@@ -176,7 +176,7 @@ class MainActivity : Activity() {
             journal.startState == EventLog.FieldState.UNREADABLE ->
                 addNote("⚠ Check state unavailable (storage unreadable) — a saved result, if any, is shown below.")
             journal.interrupted -> addNote(
-                "⚠ Last check INTERRUPTED (started ${journal.start?.let { RingLog.stamp(it.startedMs) } ?: "time unknown"})" +
+                "⚠ Last check INTERRUPTED (started ${journal.start?.let { PassJournal.stampOrUnknown(it.startedMs) } ?: "time unknown"})" +
                     " — no saved result for it. The completed check below is historical."
             )
             journal.startState == EventLog.FieldState.INVALID ->

@@ -11,6 +11,18 @@ class FakePrefs : android.content.SharedPreferences {
     var failWrites = false
     /** Keys whose presence in a staged commit makes that commit fail (storage dies per record). */
     var failWriteForKeys: Set<String> = emptySet()
+    /**
+     * Real platform semantics: puts land in MEMORY immediately and `commit()` only reports
+     * whether DISK took them — so a rejected commit leaves the new values readable. The
+     * default (false) is the older atomic double, where a rejection rolls memory back too.
+     */
+    var memoryFirst = false
+    /** One-shot read fault on the first read AFTER any successful commit (lost read-back). */
+    var failReadAfterCommitOnce = false
+    /** Every commit after this many successful ones fails (start ok, finish rejected). */
+    var failWritesFromWrite = Int.MAX_VALUE
+    /** The read-back after a commit from this write index on is lost. */
+    var failReadFromWrite = Int.MAX_VALUE
     /** Number of durable write operations (commit/apply) that actually landed. */
     var writes = 0
     /** Key whose every read throws (persistent storage fault). */
@@ -60,24 +72,38 @@ class FakePrefs : android.content.SharedPreferences {
         val ops = LinkedHashMap<String, Any>()
         /** Keys removed in this transaction, applied after [ops] so a remove wins. */
         val removed = LinkedHashSet<String>()
-        override fun putString(k: String, v: String?) = apply { if (v != null) ops[k] = v }
-        override fun putStringSet(k: String, v: MutableSet<String>?) = apply { if (v != null) ops[k] = v }
-        override fun putInt(k: String, v: Int) = apply { ops[k] = v }
-        override fun putLong(k: String, v: Long) = apply { ops[k] = v }
-        override fun putFloat(k: String, v: Float) = apply { ops[k] = v }
-        override fun putBoolean(k: String, v: Boolean) = apply { ops[k] = v }
-        override fun remove(k: String) = apply { removed.add(k); ops.remove(k) }
+        override fun putString(k: String, v: String?) = apply {
+            if (v != null) { ops[k] = v; if (memoryFirst) data[k] = v }
+        }
+        override fun putStringSet(k: String, v: MutableSet<String>?) = apply {
+            if (v != null) { ops[k] = v; if (memoryFirst) data[k] = v }
+        }
+        override fun putInt(k: String, v: Int) = apply { ops[k] = v; if (memoryFirst) data[k] = v }
+        override fun putLong(k: String, v: Long) = apply { ops[k] = v; if (memoryFirst) data[k] = v }
+        override fun putFloat(k: String, v: Float) = apply { ops[k] = v; if (memoryFirst) data[k] = v }
+        override fun putBoolean(k: String, v: Boolean) = apply { ops[k] = v; if (memoryFirst) data[k] = v }
+        override fun remove(k: String) = apply {
+            removed.add(k); ops.remove(k); if (memoryFirst) data.remove(k)
+        }
         override fun clear() = apply { ops.clear() }
         override fun commit(): Boolean {
             if (failsNow()) return false
             applyStaged(); return true
         }
         override fun apply() { if (!failsNow()) applyStaged() }
-        private fun failsNow() = failWrites || ops.keys.any { it in failWriteForKeys }
+        private fun failsNow() = failWrites || writes + 1 > failWritesFromWrite ||
+            ops.keys.any { it in failWriteForKeys }
         private fun applyStaged() {
-            data.putAll(ops)
-            removed.forEach { data.remove(it) }
+            // In memory-first mode the values are already in memory; only disk lags.
+            if (!memoryFirst) data.putAll(ops)
+            removed.forEach { if (!memoryFirst) data.remove(it) }
             writes++
+            if (failReadAfterCommitOnce) {
+                failReadAfterCommitOnce = false
+                failNextReadOnce = true
+            } else if (writes >= failReadFromWrite) {
+                failNextReadOnce = true
+            }
         }
     }
 }
@@ -91,11 +117,11 @@ class Intent {
 }
 
 /** Shadow of android.content.Context exposing only what the pass pipeline touches. */
-class Context {
+class Context(private val store: FakePrefs = FakePrefs()) {
     val applicationContext: Context get() = this
     val packageName = "com.sentra.helper.e2e"
     val contentResolver = ContentResolver()
-    val prefs = FakePrefs()
+    val prefs = store
     val packageManager = PackageManager()
     val dpm = android.app.admin.DevicePolicyManagerShadow()
 
