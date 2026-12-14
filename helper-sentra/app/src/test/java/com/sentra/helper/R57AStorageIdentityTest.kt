@@ -50,6 +50,7 @@ class R57AStorageIdentityTest {
         Settings.Secure.masterRow = 1
         PassFaults.failPoint = null
         Monotonic.source = { mono.get() }
+        FileJournal.resetForTests()
         Notifier.resetPublicationForTests()
         Remediation.resetForTests()
     }
@@ -66,9 +67,9 @@ class R57AStorageIdentityTest {
     }
 
     private fun blob(c: android.content.Context): String? =
-        c.journal.data[PassJournal.KEY_BLOB] as? String
+        JournalFiles.image(c)
 
-    /** Canonical COMPLETE journal record (what [PassJournal] itself writes), with overrides. */
+    /** Canonical COMPLETE journal record of the PINNED PREDECESSOR, with overrides. */
     private fun canonical(vararg overrides: Pair<String, String>): String {
         val map = linkedMapOf(
             "boot" to "1", "seq" to "0", "last" to "0", "schema" to "1", "legacy" to "",
@@ -77,11 +78,13 @@ class R57AStorageIdentityTest {
             "delivery" to "0:NONE:0", "lastRunMs" to "0", "creditId" to "0", "logMono" to "0"
         )
         overrides.forEach { (k, v) -> map[k] = v }
-        return (listOf("1") + map.map { (k, v) -> "$k=$v" }).joinToString("\n")
+        return (listOf(PassJournal.MAGIC_V2) + map.map { (k, v) -> "$k=$v" }).joinToString("\n")
     }
 
     private fun seed(c: android.content.Context, vararg overrides: Pair<String, String>) {
-        c.journal.data[PassJournal.KEY_BLOB] = canonical(*overrides)
+        // A predecessor record lives in the predecessor's own authority; the file store is
+        // uninitialized — exactly the E4 upgrade entry point.
+        JournalFiles.seedPredecessor(c, canonical(*overrides))
         PassJournal.resetProcessForTests()
     }
 
@@ -139,15 +142,17 @@ class R57AStorageIdentityTest {
         assertTrue(PassJournal.finish(c, request(c, first, "kept")) is PassJournal.FinishResult.Saved)
         val second = PassJournal.nextId(c)
 
-        // …then storage rejects the completion commit. Memory runs ahead of disk.
-        c.journal.failWriteForKeys = setOf(PassJournal.KEY_BLOB)
+        // …then storage rejects the completion commit. r58-A (E1): the durable directory is
+        // the whole truth — there is no memory image a later unrelated writer could flush.
+        val dirBeforeRejection = JournalFiles.snapshot(c)
+        JournalFiles.rejectNextCommit()
         val rejected = PassJournal.finish(c, request(c, second, "rejected"))
-        c.journal.failWriteForKeys = emptySet()
+        JournalFiles.allowCommits()
         assertTrue(rejected is PassJournal.FinishResult.Rejected)
-        assertTrue("the memory image really ran ahead",
-            (c.journal.data[PassJournal.KEY_BLOB] as String).contains("rejected"))
+        assertEquals("the rejected commit left no durable trace at all",
+            dirBeforeRejection, JournalFiles.snapshot(c))
 
-        // An UNRELATED writer commits to the shared store — the flush vector.
+        // An UNRELATED writer commits to the shared store — the old flush vector.
         assertTrue(SafeStore.putStringBlocking(c, "unrelated_note", "x"))
 
         // Cold reload from the DURABLE image (the process died with its memory).
@@ -170,9 +175,9 @@ class R57AStorageIdentityTest {
         val first = PassJournal.nextId(c)
         assertTrue(PassJournal.finish(c, request(c, first, "kept")) is PassJournal.FinishResult.Saved)
         val second = PassJournal.nextId(c)
-        c.journal.failWriteForKeys = setOf(PassJournal.KEY_BLOB)
+        JournalFiles.rejectNextCommit()
         assertTrue(PassJournal.finish(c, request(c, second, "rejected")) is PassJournal.FinishResult.Rejected)
-        c.journal.failWriteForKeys = emptySet()
+        JournalFiles.allowCommits()
         assertTrue(SafeStore.putStringBlocking(c, "unrelated_note", "x"))
 
         val cold = c.coldRestart()
@@ -360,7 +365,7 @@ class R57AStorageIdentityTest {
             assertTrue(PassJournal.begin(c, done + 1, 5_000L))
             val base = blob(c)!!
             val edited = dropLine(base, prefix)
-            c.journal.data[PassJournal.KEY_BLOB] = edited
+            JournalFiles.write(c, edited)
             PassJournal.resetProcessForTests()             // cold reload of the edited record
 
             val res = PassJournal.finish(c, request(c, done + 1, "matrix"))
@@ -403,7 +408,7 @@ class R57AStorageIdentityTest {
             assertTrue(PassJournal.begin(c, done + 1, 5_000L))
             val base = blob(c)!!
             val edited = case.edit(base)
-            c.journal.data[PassJournal.KEY_BLOB] = edited
+            JournalFiles.write(c, edited)
             PassJournal.resetProcessForTests()
 
             val res = PassJournal.finish(c, request(c, done + 1, "malformed"))
@@ -422,7 +427,7 @@ class R57AStorageIdentityTest {
             assertTrue(PassJournal.finish(c, request(c, id, "kept")) is PassJournal.FinishResult.Saved)
             val base = blob(c)!!
             val edited = dropLine(base, prefix)
-            c.journal.data[PassJournal.KEY_BLOB] = edited
+            JournalFiles.write(c, edited)
             PassJournal.resetProcessForTests()
 
             assertTrue("the broken record is unreadable, not a usable completion",
@@ -546,7 +551,7 @@ class R57AStorageIdentityTest {
         val live = PassJournal.delivery(c)
         assertEquals(1, live.attempts)
 
-        c.journal.failWriteForKeys = setOf(PassJournal.KEY_START_ID, PassJournal.KEY_START_MS)
+        JournalFiles.rejectStartCommits()
         val refused = Remediation.run(c, "nostart", force = true)
         assertTrue(refused is Remediation.PassResult.Failed)
         assertNotNull("the identity-less caveat is still published", Notifier.lastAttemptedAlert)

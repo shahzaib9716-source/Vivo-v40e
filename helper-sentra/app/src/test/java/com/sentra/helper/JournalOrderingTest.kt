@@ -39,6 +39,7 @@ class JournalOrderingTest {
         Settings.Secure.reset()
         Settings.Secure.masterRow = 1                     // healthy: a quiet, cheap pass
         Monotonic.source = { mono.get() }
+        FileJournal.resetForTests()
         Notifier.resetPublicationForTests()
         Remediation.resetForTests()
     }
@@ -54,7 +55,7 @@ class JournalOrderingTest {
     }
 
     private fun seed(c: android.content.Context, vararg lines: String) {
-        c.journal.data[PassJournal.KEY_BLOB] = (listOf("1") + lines).joinToString("\n")
+        JournalFiles.seedPredecessor(c, (listOf(PassJournal.MAGIC_V2) + lines).joinToString("\n"))
         PassJournal.resetProcessForTests()
     }
 
@@ -110,7 +111,7 @@ class JournalOrderingTest {
         // r56-B (RM10): the fault is SELECTIVE — only the completion commit (whose record
         // carries KEY_DONE_ID) dies. Earlier and later writes survive, so the fixture really
         // isolates "the completion could not land" instead of switching storage off entirely.
-        c.journal.failWriteForKeys = setOf(PassJournal.KEY_DONE_ID)
+        JournalFiles.rejectDoneCommits()
 
         val result = Remediation.run(c, "boot:TEST", force = true, boot = true)
 
@@ -124,7 +125,7 @@ class JournalOrderingTest {
 
         // The fault was real, not a storage blackout: once cleared, the next boot pass
         // records normally — including its pass-owned boot line.
-        c.journal.failWriteForKeys = emptySet()
+        JournalFiles.allowCommits()
         mono.addAndGet(2_000L)
         val next = Remediation.run(c, "boot:TEST-2", force = true, boot = true)
         assertTrue("storage recovered ⇒ the retry completes: $next",
@@ -219,17 +220,18 @@ class JournalOrderingTest {
         Remediation.publish(c, newer, "newer", request(c, newer, "newer").report, unsaved = false)
         Notifier.resetPublicationForTests()
 
-        // r56-B (RM10): the fault must be REAL and CONSUMED. A warm confirmed cache bypasses
-        // storage entirely — the fault would stay armed forever and the guard's retry-once
-        // contract would go untested. Cool the journal first, then arm exactly one read fault.
+        // r56-B (RM10): the fault must be REAL and CONSUMED. Every read now hits the live
+        // authoritative file (no cache to bypass) — arm exactly one read fault and watch the
+        // guard's retry-once contract burn it.
         PassJournal.resetProcessForTests()
-        val readsBefore = c.journal.reads
-        c.journal.failNextReadOnce = true
+        val readsBefore = FileJournal.stats.reads.get()
+        FileJournal.faults.failNextImageReadOnce = true
         Remediation.publish(c, older, "older", request(c, older, "older").report, unsaved = false)
 
-        assertFalse("the one-shot fault really fired and was consumed", c.journal.failNextReadOnce)
-        assertTrue("the guard read storage (fault + retry), not its cache: ${c.journal.reads - readsBefore}",
-            c.journal.reads - readsBefore >= 2)
+        assertFalse("the one-shot fault really fired and was consumed",
+            FileJournal.faults.failNextImageReadOnce)
+        assertTrue("the guard read storage (fault + retry): ${FileJournal.stats.reads.get() - readsBefore}",
+            FileJournal.stats.reads.get() - readsBefore >= 2)
         assertNull("the retried read still sees the newer pass", Notifier.lastAttemptedAlert)
         assertEquals(newer, PassJournal.delivery(c).id)
     }
@@ -278,7 +280,8 @@ class JournalOrderingTest {
         val id = PassJournal.nextId(c)
         assertTrue(PassJournal.finish(c, request(c, id, "retry")) is PassJournal.FinishResult.Saved)
 
-        c.journal.failAlternateWritesFrom = c.journal.writes + 1
+        FileJournal.faults.failAlternateCommitsFrom =
+            FileJournal.stats.commitAttempts.get() + 1
         repeat(PassJournal.MAX_DELIVERY_ATTEMPTS + 2) { Remediation.recover(c) }
 
         assertEquals("the cap counts the DURABLE attempt claims, unconfirmed posts included",
@@ -353,10 +356,10 @@ class JournalOrderingTest {
         val lines = EventLog.list(c).size
 
         // A rejected commit: the pass produced a result the store never took.
-        c.journal.failWriteForKeys = setOf(PassJournal.KEY_DONE_ID)
+        JournalFiles.rejectDoneCommits()
         mono.addAndGet(2_000L)
         Remediation.run(c, "unsaved")
-        c.journal.failWriteForKeys = emptySet()
+        JournalFiles.allowCommits()
 
         mono.addAndGet(2_000L)
         Remediation.run(c, "after-unsaved")
@@ -450,7 +453,7 @@ class JournalOrderingTest {
         assertFalse("a drained queue settles all durability marks", Remediation.lastPassUnsaved)
 
         // Not started (no durable START) is a FAILED pass, not a completed one and not a skip.
-        c.journal.failWriteForKeys = setOf(PassJournal.KEY_START_ID)
+        JournalFiles.rejectStartCommits()
         val failed = Remediation.run(c, "nostart", force = true)
         assertTrue("a refused START is failed: $failed", failed is Remediation.PassResult.Failed)
         assertNotNull("a failed pass still has words to show", failed.report)
@@ -493,13 +496,13 @@ class JournalOrderingTest {
         // RM9b, real consumer chain: the START cannot be reserved (selective, later-writable
         // fault — not a storage blackout), the pass reports failed/unsaved, and it is DELIVER
         // itself that calls the durable breakStableStreak(app).
-        c.journal.failWriteForKeys = setOf(PassJournal.KEY_START_ID, PassJournal.KEY_START_MS)
+        JournalFiles.rejectStartCommits()
         mono.addAndGet(2_000L)
         val failed = Remediation.run(c, "unstartable", force = true)
         assertTrue("a refused START is a failed pass: $failed", failed is Remediation.PassResult.Failed)
         assertFalse((failed as Remediation.PassResult.Failed).report!!.saved)
         assertTrue(Remediation.lastPassUnsaved)
-        c.journal.failWriteForKeys = emptySet()
+        JournalFiles.allowCommits()
 
         PassJournal.resetProcessForTests()                      // every in-process flag dies
         mono.addAndGet(10_000L)                                 // inside the throttle window

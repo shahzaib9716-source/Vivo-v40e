@@ -32,6 +32,38 @@ public class Context {
     public boolean metadataUnreadable, countUnreadable, timestampUnreadable, historyFault;
     public int policyReads, failedAt;
 
+    /** r58-A: the private files area the transactional journal store lives under. */
+    public final java.io.File filesArea = createFilesArea();
+
+    /**
+     * r58-A: the journal's authority is the FILE store, so a whole-storage fault
+     * (`unreadable`) must strike the files area itself — reads, writes and locks then all
+     * refuse exactly like a dead prefs store used to.
+     */
+    public java.io.File getFilesDir() {
+        if (unreadable) throw new IllegalStateException("storage unavailable");
+        return filesArea;
+    }
+
+    private static java.io.File createFilesArea() {
+        try {
+            java.io.File d = java.nio.file.Files.createTempDirectory("sentra-audit-files").toFile();
+            // Each replay case must start from a FRESH journal: wipe the durable directory.
+            java.io.File journal = new java.io.File(d, "sentra_journal");
+            if (journal.exists()) deleteRecursively(journal);
+            return d;
+        } catch (Exception e) {
+            throw new IllegalStateException("audit files area", e);
+        }
+    }
+
+    private static void deleteRecursively(java.io.File f) {
+        java.io.File[] kids = f.listFiles();
+        if (kids != null) for (java.io.File k : kids) deleteRecursively(k);
+        //noinspection ResultOfMethodCallIgnored
+        f.delete();
+    }
+
     public Context getApplicationContext() { return this; }
     public String getPackageName() { return "mock.application"; }
     public ContentResolver getContentResolver() { return rows; }

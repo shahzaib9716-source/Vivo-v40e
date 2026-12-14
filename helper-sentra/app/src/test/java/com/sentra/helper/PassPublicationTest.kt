@@ -31,6 +31,7 @@ class PassPublicationTest {
         Settings.Secure.reset()
         PassFaults.failPoint = null
         Monotonic.source = { mono.get() }
+        FileJournal.resetForTests()
         Notifier.resetPublicationForTests()
         Remediation.resetForTests()
     }
@@ -198,7 +199,7 @@ class PassPublicationTest {
         val c = ctx()
         breakSettings()
         // r57-A (D1): the completion commit rides the journal's OWN store — the fault aims there.
-        c.journal.failWriteForKeys = setOf(PassJournal.KEY_DONE_ID)   // the START still lands
+        JournalFiles.rejectDoneCommits()   // the START still lands
 
         val report = Remediation.run(c, "reject", force = true)!!.report!!
 
@@ -384,8 +385,9 @@ class PassPublicationTest {
         Remediation.run(c, "migrate", force = true)
 
         assertEquals("legacy value keeps counting", "18", c.prefs.data[EventLog.KEY_FIX_COUNT])
-        assertEquals("17", c.journal.data[PassJournal.KEY_LEGACY_COUNT])
-        assertEquals("1", c.journal.data[PassJournal.KEY_COUNT_SCHEMA])
+        assertEquals(17, PassJournal.state(c).legacyCount)
+        assertTrue("schema is carried in the v3 image",
+            JournalFiles.image(c)!!.lines().any { it == "schema=1" })
     }
 
     /* --------------------------------------------------------------- helpers */

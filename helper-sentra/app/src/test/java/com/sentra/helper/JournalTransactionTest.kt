@@ -44,6 +44,7 @@ class JournalTransactionTest {
         Settings.Secure.reset()
         PassFaults.failPoint = null
         Monotonic.source = { mono.get() }
+        FileJournal.resetForTests()
         Notifier.resetPublicationForTests()
         Remediation.resetForTests()
     }
@@ -68,11 +69,11 @@ class JournalTransactionTest {
     }
 
     private fun blob(c: android.content.Context): String? =
-        c.journal.data[PassJournal.KEY_BLOB] as? String
+        JournalFiles.image(c)
 
-    /** Seed a raw journal blob (magic line + entries) as another build would have left it. */
+    /** Seed a raw journal blob (magic line + entries) as the pinned predecessor left it. */
     private fun seed(c: android.content.Context, vararg lines: String) {
-        c.journal.data[PassJournal.KEY_BLOB] = (listOf("1") + lines).joinToString("\n")
+        JournalFiles.seedPredecessor(c, (listOf(PassJournal.MAGIC_V2) + lines).joinToString("\n"))
         // A seeded image is a cold process: nothing cached from earlier calls may linger.
         PassJournal.resetProcessForTests()
     }
@@ -88,14 +89,20 @@ class JournalTransactionTest {
         assertEquals(1, EventLog.fixCount(c))
         val firstId = (PassJournal.readCompletion(c) as PassJournal.Read.Present).value.id
 
-        // Storage dies for the completion commit: commit() answers false but memory already
-        // holds the new values (the platform's memory-first behaviour).
+        // A second START is durable, then the completion commit dies: the durable bytes never
+        // move (r58-A E1 — no memory image exists that could run ahead; the WHOLE durable
+        // directory is byte-compared across the fault).
+        val second = PassJournal.nextId(c)
+        val dirBeforeRejection = JournalFiles.snapshot(c)
         Notifier.resetPublicationForTests()
-        Settings.Secure.masterRow = 0                       // make the pass actually do work
-        c.journal.failWritesFromWrite = c.journal.writes + 1
         mono.addAndGet(2_000L)
-        val rejected = Remediation.run(c, "rejected", force = true)!!
-        assertFalse("a rejected commit is never saved", rejected.report!!.saved)
+        JournalFiles.rejectCommitsMatching { it.contains(Regex("\ndoneId=[1-9]")) }
+        val rejected = PassJournal.finish(c, request(c, second, "rejected", mono.get()))
+        JournalFiles.allowCommits()
+        PassJournal.clearInFlight(second)              // the rejected pass died with its process
+        assertTrue("a rejected commit is Rejected", rejected is PassJournal.FinishResult.Rejected)
+        assertEquals("the rejection left the durable directory byte-for-byte intact",
+            dirBeforeRejection, JournalFiles.snapshot(c))
         assertEquals("the confirmed journal still holds ONE pass", firstId,
             (PassJournal.readCompletion(c) as PassJournal.Read.Present).value.id)
         assertEquals("the confirmed total did not advance", 1, PassJournal.state(c).fixCount)
@@ -104,8 +111,9 @@ class JournalTransactionTest {
             PassJournal.state(c).interrupted)
         assertUnconfirmedClaimAuthorizesNothing(c)
 
-        // A later commit must rebuild from the CONFIRMED state, not from the poisoned memory.
-        c.journal.failWritesFromWrite = Int.MAX_VALUE
+        PassJournal.clearInFlight(second)              // the rejected pass died with its process
+        // A later commit rebuilds from the AUTHORITATIVE image — nothing to un-poison.
+        PassJournal.clearInFlight(second)              // the rejected pass died with its process
         Settings.Secure.masterRow = 0
         mono.addAndGet(2_000L)
         val ok = Remediation.run(c, "second", force = true)!!
@@ -127,7 +135,7 @@ class JournalTransactionTest {
     fun `a commit that succeeds but cannot be read back is indeterminate and reconciles by id`() {
         val c = ctx()
         Settings.Secure.masterRow = 0
-        c.journal.failReadFromWrite = 2                      // the START lands, its result is lost
+        FileJournal.faults.failWitnessFromCommit = 2         // the START lands, its witness is lost
         mono.addAndGet(2_000L)
         val report = Remediation.run(c, "uncertain", force = true)!!.report!!
         val passId = report.passId
@@ -164,9 +172,9 @@ class JournalTransactionTest {
     @Test
     fun `a rejected START writes nothing and the pass reports not started`() {
         val c = ctx()
-        // Both start keys are in the failing set: the start commit cannot land.
-        // r57-A (D1): the journal's keys live in its OWN store — the fault aims there.
-        c.journal.failWriteForKeys = setOf(PassJournal.KEY_START_ID, PassJournal.KEY_START_MS)
+        // The START commit cannot land (r58-A: the fault rejects the commit whose image
+        // stages a pending marker).
+        FileJournal.faults.commitPredicate = { it.contains(Regex("\npending=[1-9]")) }
 
         val report = Remediation.run(c, "nostart", force = true)!!.report!!
 
@@ -203,7 +211,7 @@ class JournalTransactionTest {
 
         assertTrue("finish without a START must be refused: $res",
             res is PassJournal.FinishResult.NotStarted)
-        assertEquals("only the seed's own allocation write", 1, c.journal.writes)
+        assertEquals("only the seed's own allocation write", 1, FileJournal.stats.commits.get())
         // RM7: the adopting commit initialises a known live zero on a genuinely fresh store.
         assertEquals("0", c.prefs.data[EventLog.KEY_FIX_COUNT])
         assertTrue(EventLog.list(c).isEmpty())
@@ -266,10 +274,10 @@ class JournalTransactionTest {
         val res = PassJournal.finish(c, request(c, 1000004, "unknown-dedup", 1L))
         assertTrue("unreadable dedup evidence is indeterminate: $res",
             res is PassJournal.FinishResult.Indeterminate)
-        val writes = c.journal.writes
+        val writes = FileJournal.stats.commits.get()
         val again = PassJournal.finish(c, request(c, 1000004, "unknown-dedup", 1L))
         assertTrue(again is PassJournal.FinishResult.Indeterminate)
-        assertEquals("fail closed means zero mutations", writes, c.journal.writes)
+        assertEquals("fail closed means zero mutations", writes, FileJournal.stats.commits.get())
         assertTrue(PassJournal.readCompletion(c) is PassJournal.Read.Absent)
     }
 
@@ -281,15 +289,14 @@ class JournalTransactionTest {
         val first = PassJournal.startPass(c, 1L)
         assertTrue(first is PassJournal.StartResult.Started)
         val id1 = (first as PassJournal.StartResult.Started).id
-        c.journal.failWriteForKeys = setOf(PassJournal.KEY_BOOT, PassJournal.KEY_SEQ)
+        JournalFiles.rejectCommitsMatching { "\nseq=" in it }
 
         PassJournal.resetProcessForTests()              // cold process, same storage
         val refused = PassJournal.startPass(c, 2L)
         assertTrue("an unpersisted identity is refused: $refused",
             refused is PassJournal.StartResult.Refused)
 
-        c.journal.failWriteForKeys = emptySet()
-        PassJournal.resetProcessForTests()
+        JournalFiles.allowCommits()
         val second = PassJournal.startPass(c, 3L)
         assertTrue(second is PassJournal.StartResult.Started)
         assertTrue("the new id must be above the old one",
@@ -348,7 +355,7 @@ class JournalTransactionTest {
 
         assertTrue(report.saved)
         assertEquals("1", c.prefs.data[EventLog.KEY_FIX_COUNT])
-        assertEquals("1", c.journal.data[PassJournal.KEY_COUNT_SCHEMA])
+        assertTrue("runtime-proven provenance is one", JournalFiles.image(c)!!.lines().any { it == "schema=1" })
         assertTrue("runtime-proven provenance is zero, not legacy",
             (blob(c) ?: "").contains("legacy=0"))
         assertNull("a fresh store has no legacy head", PassJournal.state(c).legacyCount)
@@ -361,10 +368,10 @@ class JournalTransactionTest {
         val report = Remediation.run(c, "quiet", force = true)!!.report!!
 
         assertTrue(report.saved)
-        assertEquals("1", c.journal.data[PassJournal.KEY_COUNT_SCHEMA])
+        assertTrue("runtime-proven provenance is one", JournalFiles.image(c)!!.lines().any { it == "schema=1" })
         // RM7: a genuinely fresh store initialises a known LIVE zero, not 'unavailable'.
         assertEquals("0", c.prefs.data[EventLog.KEY_FIX_COUNT])
-        assertNull("an uncredited fresh pass owns no legacy head", c.journal.data[PassJournal.KEY_LEGACY_COUNT])
+        assertNull("an uncredited fresh pass owns no legacy head", PassJournal.state(c).legacyCount)
         assertFalse("legacy 0 must not read as malformed", PassJournal.state(c).legacyInvalid)
         assertEquals(0, PassJournal.state(c).fixCount)
     }
@@ -381,7 +388,7 @@ class JournalTransactionTest {
         // The live total disappears while schema + legacy evidence survive: in a real record
         // the absent total is the EMPTY count field (strict decode, r57-A D5).
         val raw = blob(c)!!.lines().filterNot { it.startsWith("count=") } + "count="
-        c.journal.data[PassJournal.KEY_BLOB] = raw.joinToString("\n")
+        JournalFiles.write(c, raw.joinToString("\n"))
         c.prefs.data.remove(EventLog.KEY_FIX_COUNT)
         PassJournal.resetProcessForTests()
 
@@ -437,7 +444,7 @@ class JournalTransactionTest {
         val c = ctx()
         val dead = (PassJournal.startPass(c, 5_000L) as PassJournal.StartResult.Started).id
         PassJournal.resetProcessForTests()
-        c.journal.failWriteForKeys = setOf(PassJournal.KEY_BLOB)
+        JournalFiles.rejectNextCommit()
 
         val refused = Remediation.run(c, "blocked", force = true)!!.report!!
         assertFalse(refused.saved)
@@ -445,7 +452,7 @@ class JournalTransactionTest {
         assertEquals("the dead pass is still the marker", dead, PassJournal.state(c).start?.id)
         assertFalse("no notice was made durable", EventLog.list(c).any { it.contains("INTERRUPTED") })
 
-        c.journal.failWriteForKeys = emptySet()
+        JournalFiles.allowCommits()
         mono.addAndGet(2_000L)
         val report = Remediation.run(c, "retry", force = true)!!.report!!
         assertTrue(report.saved)

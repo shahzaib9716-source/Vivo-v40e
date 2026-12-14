@@ -43,6 +43,7 @@ class R57BSurfacesTest {
         Settings.Secure.masterRow = 1          // healthy: a quiet, cheap pass
         PassFaults.failPoint = null
         Monotonic.source = { mono.get() }
+        FileJournal.resetForTests()
         Notifier.resetPublicationForTests()
         Remediation.resetForTests()
     }
@@ -122,11 +123,11 @@ class R57BSurfacesTest {
 
         // The tearing interleave: health reads FIRST (delivery accepted)… 
         PassJournal.resetProcessForTests()                       // the health read touches storage
-        val readsBefore = c.journal.reads
+        val readsBefore = FileJournal.stats.reads.get()
         val healthyAtFirstRead = NotificationHealth.snapshot(c)
         assertEquals(NotificationHealth.State.OK, healthyAtFirstRead.state)
-        assertTrue("the health read really touched the journal: ${c.journal.reads}",
-            c.journal.reads > readsBefore)
+        assertTrue("the health read really touched the journal: ${FileJournal.stats.reads.get()}",
+            FileJournal.stats.reads.get() > readsBefore)
 
         // …the latch lets a NEWER pass record a FAILED delivery…
         val mutated = CountDownLatch(1)
@@ -170,9 +171,10 @@ class R57BSurfacesTest {
             model.warnLines(tornDash))
 
         // Classifying from the dashboard's own delivery performs NO second journal read.
-        val readsAfterMutation = c.journal.reads
+        val readsAfterMutation = FileJournal.stats.reads.get()
         NotificationHealth.snapshot(c, tornDash.delivery)
-        assertEquals("no second read behind the dashboard", readsAfterMutation, c.journal.reads)
+        assertEquals("no second read behind the dashboard", readsAfterMutation,
+            FileJournal.stats.reads.get())
     }
 
     @Test
@@ -240,9 +242,9 @@ class R57BSurfacesTest {
         assertTrue(PassJournal.finish(c, request(c, newer, "newer")) is PassJournal.FinishResult.Saved)
 
         // A rejected second START: no durable identity, marked unsaved with id -1.
-        c.journal.failWriteForKeys = setOf(PassJournal.KEY_BLOB)
+        JournalFiles.rejectNextCommit()
         val refused = Remediation.run(c, "rejected-second", force = true)
-        c.journal.failWriteForKeys = emptySet()
+        JournalFiles.allowCommits()
         assertTrue(refused is Remediation.PassResult.Failed)
         assertTrue(Remediation.lastPassUnsaved)
 
@@ -309,10 +311,10 @@ class R57BSurfacesTest {
 
         // The completion-transaction keys die selectively: the START commit is refused and
         // no durable streak break can be written either — the failure leaves NO trace.
-        c.journal.failWriteForKeys = setOf(PassJournal.KEY_BLOB)
+        JournalFiles.rejectNextCommit()
         mono.addAndGet(2_000L)
         val failed = Remediation.run(c, "unstartable", force = true)
-        c.journal.failWriteForKeys = emptySet()
+        JournalFiles.allowCommits()
         assertTrue("a refused START is a failed pass: $failed", failed is Remediation.PassResult.Failed)
 
         // Cold restart, still inside the throttle window.
@@ -343,11 +345,11 @@ class R57BSurfacesTest {
         healthyAnchor(c)
 
         // Storage dies for every journal write: no START, no break, nothing durable.
-        c.journal.failWrites = true
+        JournalFiles.rejectCommitsMatching { true }
         mono.addAndGet(2_000L)
         val failed = Remediation.run(c, "blackout", force = true)
         assertTrue("a blacked-out pass is failed: $failed", failed is Remediation.PassResult.Failed)
-        c.journal.failWrites = false
+        JournalFiles.allowCommits()
 
         val cold = c.coldRestart()
         PassJournal.resetProcessForTests()
@@ -529,10 +531,10 @@ class R57BSurfacesTest {
     }
 
     private fun blob(c: android.content.Context): String =
-        c.journal.data[PassJournal.KEY_BLOB] as? String ?: ""
+        JournalFiles.image(c) ?: ""
 
     @Test
-    fun `cost - permanent fin evidence leaves the journal blob bounded`() {
+    fun `cost - permanent fin evidence leaves the journal image bounded`() {
         val c = ctx()
         val id1 = PassJournal.nextId(c)
         val req1 = request(c, id1, "p$id1")
@@ -542,13 +544,13 @@ class R57BSurfacesTest {
         finishMany(c, 100)
 
         val late = blob(c).length
-        assertTrue("the blob grew with the fin map ($early → $late)", late < early + 200)
-        assertTrue("the finalization evidence lives outside the blob: ${c.journal.data.keys}",
-            c.journal.data.keys.any { it.startsWith(PassJournal.FIN_SHARD_PREFIX) })
-        assertTrue("the evidence is non-trivial",
-            c.journal.data.entries.any {
-                it.key.startsWith(PassJournal.FIN_SHARD_PREFIX) && (it.value as String).length > 200
-            })
+        // r58-A: the IMAGE stays bounded — only the per-page integrity MANIFEST (one short
+        // triple per populated page) rides it; the evidence lives in the fin page FILES.
+        assertTrue("the image grew with the fin map ($early → $late)", late < early + 200)
+        val pages = JournalFiles.pages(c)
+        assertTrue("the finalization evidence lives in its own pages: ${JournalFiles.dir(c).list()?.toList()}",
+            pages.isNotEmpty())
+        assertTrue("the evidence is non-trivial", pages.values.any { it.length > 200 })
 
         // Permanence kept: a cold reload still recognizes the very first id as a duplicate.
         PassJournal.resetProcessForTests()
@@ -565,20 +567,16 @@ class R57BSurfacesTest {
     fun `cost - a rejected commit leaves the fin evidence coherent`() {
         val c = ctx()
         finishMany(c, 5)
-        val shardsBefore = c.journal.data.entries
-            .filter { it.key.startsWith(PassJournal.FIN_SHARD_PREFIX) }
-            .associate { it.key to it.value }
-        assertTrue(shardsBefore.isNotEmpty())
+        val pagesBefore = JournalFiles.pages(c)
+        assertTrue(pagesBefore.isNotEmpty())
 
         val id6 = PassJournal.nextId(c)
         val req6 = request(c, id6, "p$id6")
-        c.journal.failWriteForKeys = setOf(PassJournal.KEY_BLOB)
+        JournalFiles.rejectNextCommit()
         assertTrue(PassJournal.finish(c, req6) is PassJournal.FinishResult.Rejected)
-        c.journal.failWriteForKeys = emptySet()
-        assertEquals("a rejected commit stages nothing durable", shardsBefore,
-            c.journal.data.entries
-                .filter { it.key.startsWith(PassJournal.FIN_SHARD_PREFIX) }
-                .associate { it.key to it.value })
+        JournalFiles.allowCommits()
+        assertEquals("a rejected commit stages nothing durable", pagesBefore,
+            JournalFiles.pages(c))
 
         assertTrue(PassJournal.finish(c, req6) is PassJournal.FinishResult.Saved)
         assertEquals(6, PassJournal.state(c).fixCount)

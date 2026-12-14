@@ -82,7 +82,6 @@ object SafeStore {
      */
     fun readLongValue(context: Context, key: String): ReadResult<Long> =
         readLongValue(context, FILE, key)
-
     fun readLongValue(context: Context, file: String, key: String): ReadResult<Long> = try {
         val p = prefs(context, file) ?: return ReadResult.Unreadable
         if (!p.contains(key)) ReadResult.Absent
@@ -98,6 +97,36 @@ object SafeStore {
             is ReadResult.Malformed -> ReadResult.Malformed(asText.raw)
             ReadResult.Unreadable -> ReadResult.Unreadable
             ReadResult.Absent -> ReadResult.Absent
+        }
+    } catch (t: Throwable) {
+        ReadResult.Unreadable
+    }
+
+    /**
+     * r58-A (E4): an Int-typed preference read, with the same type-mismatch honesty as
+     * [readLongValue] — historical numeric evidence (delivery attempts) written by older
+     * builds must be read as Int instead of falling into the ""-defaulting String fallback.
+     */
+    fun readIntValue(context: Context, key: String): ReadResult<Int> =
+        readIntValue(context, FILE, key)
+
+    fun readIntValue(context: Context, file: String, key: String): ReadResult<Int> = try {
+        val p = prefs(context, file) ?: return ReadResult.Unreadable
+        if (!p.contains(key)) ReadResult.Absent
+        else ReadResult.Present(p.getInt(key, 0))
+    } catch (cce: ClassCastException) {
+        val asLong = readLongValue(context, file, key)
+        when (asLong) {
+            is ReadResult.Present ->
+                if (asLong.value in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) {
+                    @Suppress("USELESS_ELVIS")
+                    ReadResult.Present(asLong.value.toInt())
+                } else {
+                    ReadResult.Malformed(asLong.value.toString())
+                }
+            ReadResult.Absent -> ReadResult.Absent
+            is ReadResult.Malformed -> ReadResult.Malformed(asLong.raw)
+            ReadResult.Unreadable -> ReadResult.Unreadable
         }
     } catch (t: Throwable) {
         ReadResult.Unreadable

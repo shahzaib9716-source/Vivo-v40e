@@ -155,7 +155,14 @@ class Intent {
 open class Context(
     private val store: FakePrefs = FakePrefs(),
     /** r57-A (D1): pre-seeded per-file stores (used by [coldRestart]). */
-    private val seededFiles: Map<String, FakePrefs>? = null
+    private val seededFiles: Map<String, FakePrefs>? = null,
+    /**
+     * r58-A: the app-private FILES area for the real journal store. Defaults to a directory
+     * bound to the STORE IMAGE (a second `Context(other.prefs)` is a second process on the
+     * same durable storage, so it shares the journal directory; a cold restart restores from
+     * the same directory too).
+     */
+    explicitFilesDir: java.io.File? = null
 ) {
     open val applicationContext: Context get() = this
     open val packageName = "com.sentra.helper.e2e"
@@ -165,6 +172,9 @@ open class Context(
     /** r57-A (D1): the journal's ISOLATED store — unrelated writers cannot touch it. */
     val journal: FakePrefs
         get() = getSharedPreferences(com.sentra.helper.PassJournal.JOURNAL_FILE, MODE_PRIVATE) as FakePrefs
+
+    /** r58-A: the private files area the transactional journal store lives under. */
+    open val filesDir: java.io.File = explicitFilesDir ?: companionDirs.getOrCreate(store)
 
     private val files = Context.filesFor(store).also { seededFiles?.forEach { (name, p) -> it.putIfAbsent(name, p) } }
 
@@ -219,11 +229,12 @@ open class Context(
     /**
      * r57-A (D1): a COLD restart — every store is replaced by a fresh instance restored from
      * the durable disk image, so values that only ever existed in memory disappear exactly
-     * like they would when the process dies.
+     * like they would when the process dies. The journal DIRECTORY survives a restart (the
+     * durable file store does too), so the same directory is handed on explicitly.
      */
     fun coldRestart(): Context {
         val images = synchronized(files) { files.mapValues { it.value.coldImage() } }
-        val cold = Context(images[GUARD_FILE]!!)
+        val cold = Context(images[GUARD_FILE]!!, null, filesDir)
         synchronized(cold.files) { images.forEach { (name, p) -> cold.files.putIfAbsent(name, p) } }
         return cold
     }
@@ -245,5 +256,23 @@ open class Context(
                     LinkedHashMap<String, FakePrefs>().apply { put(GUARD_FILE, store) }
                 }
             }
+
+        /**
+         * r58-A: the journal DIRECTORY likewise belongs to the store image (one durable volume
+         * per image), created lazily under a per-JVM temp root.
+         */
+        private class JournalDirs {
+            val dirs = java.util.WeakHashMap<FakePrefs, java.io.File>()
+            fun getOrCreate(store: FakePrefs): java.io.File = synchronized(dirs) {
+                dirs.getOrPut(store) {
+                    java.io.File(
+                        java.nio.file.Files.createTempDirectory("sentra-journal-test").toFile(),
+                        "files"
+                    ).apply { mkdirs() }
+                }
+            }
+        }
+
+        private val companionDirs = JournalDirs()
     }
 }

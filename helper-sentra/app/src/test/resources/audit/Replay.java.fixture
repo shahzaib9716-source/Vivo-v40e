@@ -365,11 +365,25 @@ public class Replay {
             " · last pass: unavailable (record incomplete)", dashboard(c));
     }
 
+    /** r58-A: journal commit faults strike the file store; the prefs mirrors are inert. */
+    private static void rejectAllJournalCommits() {
+        FileJournal.INSTANCE.getFaults().setCommitPredicate(s -> true);
+    }
+
+    private static void rejectCompletionCommits() {
+        FileJournal.INSTANCE.getFaults().setCommitPredicate(s -> s.contains("\ndoneId="));
+    }
+
+    private static void allowJournalCommits() {
+        FileJournal.INSTANCE.getFaults().clear();
+    }
+
     public static void rejectedCommit() throws Exception {
         var c = priorPass();
-        c.rejectCommit = true;
+        rejectAllJournalCommits();
         var returned = log.push(c, "failed pass");
         var persisted = log.list(c);
+        allowJournalCommits();
         assertEquals(List.of("prior FIXED"), persisted);
         assertEquals("push must not return undurable history as saved", persisted, returned);
     }
@@ -413,12 +427,17 @@ public class Replay {
     }
 
     /**
-     * r56-A (RC4): the dashboard reads the JOURNAL, so a fault aimed at its rendering must be
-     * injected into the journal's own evidence. Replace `key=value` lines in the durable blob
-     * and reload the store cold, the way a corrupted/partial record would arrive.
+     * r56-A (RC4) / r58-A: the dashboard reads the JOURNAL, so a fault aimed at its rendering
+     * must be injected into the journal's own durable IMAGE (`sentra_journal/image.v3`, the
+     * transactional file store). Replace `key=value` lines in the image and reload the store
+     * cold, the way a corrupted/partial record would arrive.
      */
-    private static void reseedJournal(MainActivity c, String... kv) {
-        var raw = (String) c.data.get("journal_v2");
+    private static void reseedJournal(MainActivity c, String... kv) throws Exception {
+        java.io.File image = new java.io.File(
+            new java.io.File(c.getFilesDir(), "sentra_journal"),
+            "image.v3");
+        var raw = new String(java.nio.file.Files.readAllBytes(image.toPath()),
+            java.nio.charset.StandardCharsets.UTF_8);
         var out = new ArrayList<String>();
         for (String line : raw.split("\n", -1)) {
             String k = line.contains("=") ? line.substring(0, line.indexOf('=')) : line;
@@ -434,8 +453,8 @@ public class Replay {
                 l.contains("=") && l.substring(0, l.indexOf('=')).equals(pk));
             if (!present) out.add(pair);
         }
-        c.data.put("journal_v2", String.join("\n", out));
-        PassJournal.INSTANCE.resetProcessForTests();
+        java.nio.file.Files.write(image.toPath(),
+            String.join("\n", out).getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
     /** Genuinely empty + readable store: a real zero/never, not 'unreadable'. */
@@ -1490,9 +1509,10 @@ public class Replay {
         var c = new MainActivity();
         c.policy.owner = true;
         c.rows.master = "1";
-        c.rejectKeys.add("pass_done_id");           // the START lands, the completion cannot
+        rejectCompletionCommits();                  // the START lands, the completion cannot
 
         var p = run(c);                             // run(c) asserts the pass completed
+        allowJournalCommits();
         var report = p.getSecond();
 
         assertEquals(Reporter.Action.CANCEL_AND_QUIET, report.getAction());
@@ -1516,9 +1536,10 @@ public class Replay {
     public static void rejectedFirstPassNeverClaimsStillRecorded() throws Exception {
         var c = new MainActivity();
         c.rows.master = "0";
-        c.rejectKeys.add("pass_done_id");           // the START lands, the completion cannot
+        rejectCompletionCommits();                  // the START lands, the completion cannot
 
         var p = run(c);
+        allowJournalCommits();
         assertFalse((boolean) p.getSecond().getSaved());
 
         var notes = rendered(c);
@@ -1706,9 +1727,10 @@ public class Replay {
     public static void unsavedResultIsRenderedAsUnsaved() throws Exception {
         var c = new MainActivity();
         c.rows.master = "0";                    // a repair WILL be accepted mid-pass
-        c.rejectKeys.add("pass_done_id");       // the START lands, the completion cannot
+        rejectCompletionCommits();              // the START lands, the completion cannot
 
         var p = run(c);
+        allowJournalCommits();
 
         assertFalse("a rejected commit cannot be reported saved", p.getSecond().getSaved());
         assertTrue(Remediation.INSTANCE.getLastPassUnsaved());
@@ -1716,8 +1738,12 @@ public class Replay {
             log.list(c).stream().noneMatch(s -> s.contains("#") && !s.contains("REVIVE")));
         // RM7: the fresh store's own live zero — a credit would have made it 1.
         assertEquals("0", c.data.get("enforcement_fix_count"));
-        assertTrue("the START marker survives the failure", c.data.containsKey("pass_start_id"));
-        assertNull("no completion record", c.data.get("pass_done_id"));
+        // r58-A: the START/completion authorities are the journal's FILE record — the prefs
+        // mirrors for pass_* keys are gone (only the EventLog copies remain).
+        assertTrue("the START marker survives the failure",
+            PassJournal.INSTANCE.readStart(c) instanceof PassJournal.Read.Present);
+        assertTrue("no completion record",
+            PassJournal.INSTANCE.readCompletion(c) instanceof PassJournal.Read.Absent);
         // r54-b: "posted" only for an accepted call — JVM has no manager, so: attempted, FAILED.
         assertEquals(0L, PassJournal.INSTANCE.alertPostedId(c));
         var delivery = PassJournal.INSTANCE.delivery(c);
@@ -1781,7 +1807,8 @@ public class Replay {
 
         assertTrue(p.getSecond().getSaved());
         assertEquals("18", c.data.get("enforcement_fix_count"));
-        assertEquals("17", c.data.get("legacy_fix_count"));
+        // r58-A: legacy provenance lives in the journal record; the isolated prefs mirror is gone.
+        assertEquals(Integer.valueOf(17), PassJournal.INSTANCE.state(c).getLegacyCount());
         assertTrue(p.getSecond().getSaved());
         var notes = rendered(c);
         assertTrue(notes.toString(), notes.stream()

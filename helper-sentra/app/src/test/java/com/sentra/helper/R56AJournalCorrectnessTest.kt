@@ -46,6 +46,7 @@ class R56AJournalCorrectnessTest {
         Settings.Secure.masterRow = 1                     // healthy: quiet cheap passes
         PassFaults.failPoint = null
         Monotonic.source = { mono.get() }
+        FileJournal.resetForTests()
         Notifier.resetPublicationForTests()
         Remediation.resetForTests()
     }
@@ -62,12 +63,12 @@ class R56AJournalCorrectnessTest {
     }
 
     private fun seed(c: android.content.Context, vararg lines: String) {
-        c.journal.data[PassJournal.KEY_BLOB] = (listOf("1") + lines).joinToString("\n")
+        JournalFiles.seedPredecessor(c, (listOf(PassJournal.MAGIC_V2) + lines).joinToString("\n"))
         PassJournal.resetProcessForTests()
     }
 
     private fun blob(c: android.content.Context): String =
-        c.journal.data[PassJournal.KEY_BLOB] as? String ?: ""
+        JournalFiles.image(c) ?: ""
 
     private fun step(c: android.content.Context, byMs: Long = 2_000L) {
         mono.addAndGet(byMs)
@@ -123,7 +124,7 @@ class R56AJournalCorrectnessTest {
         // The finish commit carries KEY_DONE_ID, so it is rejected as a whole; a second,
         // independent boot append would slip past that rejection (the fallback writer).
         // r57-A (D1): the journal's keys live in its OWN store — faults aim there.
-        c.journal.failWriteForKeys = setOf(PassJournal.KEY_DONE_ID)
+        JournalFiles.rejectDoneCommits()
 
         val result = Remediation.run(c, "boot:r56", force = true, boot = true)
 
@@ -155,7 +156,7 @@ class R56AJournalCorrectnessTest {
         val id = creditedPass(c)
         Notifier.resetPublicationForTests()
         // Every commit carrying the blob (the delivery claim among them) is rejected.
-        c.journal.failWriteForKeys = setOf(PassJournal.KEY_BLOB)
+        JournalFiles.rejectNextCommit()
 
         Remediation.publish(c, id, "rc2", request(c, id).report, unsaved = false)
 
@@ -163,7 +164,7 @@ class R56AJournalCorrectnessTest {
             Notifier.lastAttemptedAlert)
 
         // The fault is real and consumable: once storage recovers, the publication goes ahead.
-        c.journal.failWriteForKeys = emptySet()
+        JournalFiles.allowCommits()
         Remediation.publish(c, id, "rc2", request(c, id).report, unsaved = false)
         assertNotNull(Notifier.lastAttemptedAlert)
     }
@@ -173,23 +174,22 @@ class R56AJournalCorrectnessTest {
         val c = ctx()
         val id = creditedPass(c)
         Notifier.resetPublicationForTests()
-        val deliveryStateBefore = c.journal.data[PassJournal.KEY_DELIVERY_STATE]
-        val attemptsBefore = c.journal.data[PassJournal.KEY_DELIVERY_ATTEMPTS]
+        val deliveryBefore = PassJournal.delivery(c)
+        val attemptsBefore = deliveryBefore.attempts
         // A cold read of the ordering state genuinely fails (a warm confirmed cache would
         // legitimately bypass storage — so restart first, then arm the read fault).
         PassJournal.resetProcessForTests()
-        c.journal.failReadsForKey = PassJournal.KEY_BLOB
+        FileJournal.faults.failImageRead = true
 
         Remediation.publish(c, id, "rc2u", request(c, id).report, unsaved = false)
 
         assertNull("ordering state unreadable ⇒ no dispatch, no state rewrite",
             Notifier.lastAttemptedAlert)
         assertEquals("the delivery record must not be touched either",
-            deliveryStateBefore, c.journal.data[PassJournal.KEY_DELIVERY_STATE])
-        assertEquals(attemptsBefore, c.journal.data[PassJournal.KEY_DELIVERY_ATTEMPTS])
+            deliveryBefore, PassJournal.delivery(c))
 
         // Consumable fault: recover the reads and the same publication is authorized.
-        c.journal.failReadsForKey = null
+        FileJournal.faults.failImageRead = false
         PassJournal.resetProcessForTests()
         Remediation.publish(c, id, "rc2u", request(c, id).report, unsaved = false)
         assertNotNull(Notifier.lastAttemptedAlert)
@@ -200,7 +200,10 @@ class R56AJournalCorrectnessTest {
         val c = ctx()
         creditedPass(c)
         Notifier.resetPublicationForTests()
-        c.journal.failWriteForKeys = setOf(PassJournal.KEY_BLOB)
+        // Threshold armed AT the current success count: every commit from here on dies
+        // (the old all-commits-fail knob), so the durable claim can NEVER be confirmed,
+        // however often recovery retries.
+        FileJournal.faults.failCommitsFromSuccess = FileJournal.stats.commits.get()
 
         var dispatched = 0
         repeat(8) {
@@ -211,7 +214,7 @@ class R56AJournalCorrectnessTest {
 
         assertEquals("no durable claim ⇒ no dispatch at all", 0, dispatched)
 
-        c.journal.failWriteForKeys = emptySet()
+        JournalFiles.allowCommits()
         Remediation.recover(c)
         assertNotNull("once the claim can be persisted the alert goes out", Notifier.lastAttemptedAlert)
     }
@@ -298,7 +301,7 @@ class R56AJournalCorrectnessTest {
         c.dpm.deviceOwner = true
         // The START cannot be reserved ⇒ the whole boot bootstrap must stay passive.
         // r57-A (D1): the START keys live in the journal's OWN store.
-        c.journal.failWriteForKeys = setOf(PassJournal.KEY_START_ID, PassJournal.KEY_START_MS)
+        JournalFiles.rejectStartCommits()
 
         BootReceiver().bootstrap(c, "android.intent.action.BOOT_COMPLETED")
 
@@ -306,7 +309,7 @@ class R56AJournalCorrectnessTest {
             c.dpm.uninstallBlockCount() == 0)
 
         // The fault is real: with storage recovered the boot pass still hardens (post-START).
-        c.journal.failWriteForKeys = emptySet()
+        JournalFiles.allowCommits()
         BootReceiver().bootstrap(c, "android.intent.action.BOOT_COMPLETED")
         assertTrue("hardening itself stays intact after the START: ${c.dpm.uninstallBlocksText()}",
             c.dpm.uninstallBlockCount() > 0)
@@ -323,9 +326,9 @@ class R56AJournalCorrectnessTest {
 
         // The finish commit is rejected as a whole (the blob carries the fault) — its staged
         // journal-store values stay in memory only.
-        c.journal.failWriteForKeys = setOf(PassJournal.KEY_BLOB)
+        JournalFiles.rejectNextCommit()
         val result = PassJournal.finish(c, request(c, id, "rejected"))
-        c.journal.failWriteForKeys = emptySet()
+        JournalFiles.allowCommits()
         assertTrue(result is PassJournal.FinishResult.Rejected)
 
         // r57-A (D1): the legacy EventLog mirror is written only by a SUCCESSFUL transaction —
@@ -442,8 +445,17 @@ class R56AJournalCorrectnessTest {
         val c = ctx()
         val one = (PassJournal.startPass(c, 1L) as PassJournal.StartResult.Started).id
         // Cold reload with the marker itself lost: boot/seq/last must still fence the id.
-        c.prefs.data[PassJournal.KEY_BLOB] =
-            blob(c).lines().filterNot { it.startsWith("pending=") || it.startsWith("res=") }.joinToString("\n")
+        // (r58-A: required lines are EMPTIED, never dropped — presence is part of the grammar.)
+        JournalFiles.write(
+            c,
+            blob(c).lines().joinToString("\n") {
+                when {
+                    it.startsWith("pending=") -> "pending="
+                    it.startsWith("res=") -> "res="
+                    else -> it
+                }
+            }
+        )
         PassJournal.resetProcessForTests()
 
         val two = PassJournal.startPass(c, 2L)
@@ -510,7 +522,7 @@ class R56AJournalCorrectnessTest {
         // The START lands; the finish commit and everything after it are rejected: the pass's
         // reservation stays outstanding and NO in-memory-only flag survives the restart.
         Settings.Secure.masterRow = 0
-        c.journal.failWritesFromWrite = c.journal.writes + 1
+        FileJournal.faults.failCommitsFromSuccess = FileJournal.stats.commits.get() + 1
         mono.addAndGet(2_000L)
         val rejected = Remediation.run(c, "unsaved", force = true)!!
         assertFalse((rejected as Remediation.PassResult.Completed).report.saved)
@@ -523,7 +535,7 @@ class R56AJournalCorrectnessTest {
 
         // The break is consumed by the next recorded line: steady state returns.
         Settings.Secure.masterRow = 1
-        c.journal.failWritesFromWrite = Int.MAX_VALUE
+        FileJournal.faults.failCommitsFromSuccess = Int.MAX_VALUE
         step(c)
         assertTrue(EventLog.list(c).size > anchored)
         // Once a process has recorded, its own anchor holds the steady-state throttle…
