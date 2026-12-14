@@ -1,6 +1,7 @@
 package android.content;
 
 import android.app.admin.DevicePolicyManager;
+import android.app.NotificationManager;
 import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import java.lang.reflect.Proxy;
@@ -14,6 +15,11 @@ public class Context {
     public final ConnectivityManager net = new ConnectivityManager();
     public final List<String> notes = new ArrayList<>();
     public final Map<String, Object> data = new HashMap<>();
+    /** POST_NOTIFICATIONS-style denials (P0-05 notification health). */
+    public final Set<String> deniedPermissions = new HashSet<>();
+    /** Notification service (null = the platform has none, as on a dead ROM). */
+    public NotificationManager notifications;
+    public boolean notificationServiceThrows;
     /** Every durable commit/apply (how many times storage was actually written). */
     public int writes;
     /** Per-key commit/apply count — 'the key was not rewritten' is assertable. */
@@ -30,7 +36,9 @@ public class Context {
     public String getPackageName() { return "mock.application"; }
     public ContentResolver getContentResolver() { return rows; }
     public PackageManager getPackageManager() { return packages; }
-    public int checkSelfPermission(String permission) { return 0; }
+    public int checkSelfPermission(String permission) {
+        return deniedPermissions.contains(permission) ? -1 : 0;
+    }
     /** Launch attempts: count every call, throw from the configured attempt onwards. */
     public int startAttempts;
     public void startActivity(Intent intent) {
@@ -41,6 +49,10 @@ public class Context {
     }
     public Object getSystemService(Class<?> type) {
         if (type == ConnectivityManager.class) return net;
+        if (type == android.app.NotificationManager.class) {
+            if (notificationServiceThrows) throw new IllegalStateException("notification service unavailable");
+            return notifications;
+        }
         if (type != DevicePolicyManager.class) return null;
         ++policyReads;
         // Cases.kt:28. Inject once at the policy lookup after package discovery, not
@@ -58,7 +70,6 @@ public class Context {
 
     public Context() { rows.device = this; policy.device = this; }
 
-    /** Independent, per-key storage faults: each read of the named field fails. */
     private boolean faultForKey(String key) {
         boolean metadata = key.equals("enforcement_fix_count")
             || key.equals("enforcement_last_run_ms");

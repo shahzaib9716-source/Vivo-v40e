@@ -695,7 +695,9 @@ public class Replay {
         assertEquals(Reporter.Kind.FIXED_VERIFIED, p.getSecond().getKind());
         // every current observation is known → both automatic doors may run
         assertEquals(1, c.packages.launchLookups);
-        assertEquals(1, c.packages.visibilityChanges);
+        // r55: the pass no longer hides anything. The fake reports the alias as already enabled,
+        // so the idempotent migration must not write the component state at all.
+        assertEquals(0, c.packages.visibilityChanges);
     }
 
     /**
@@ -1689,5 +1691,95 @@ public class Replay {
         var notes = rendered(c);
         assertTrue(notes.toString(), notes.stream()
             .anyMatch(s -> s.contains("17") && s.contains("predate the audit")));
+    }
+
+    // ------------------------------------------------------------------ P0-05: visible helper
+
+    /** The dashboard opens with notifications fully denied and still renders everything else. */
+    public static void dashboardRendersWithNotificationsDenied() throws Exception {
+        var c = new MainActivity();
+        c.deniedPermissions.add("android.permission.POST_NOTIFICATIONS");
+
+        var notes = rendered(c);
+
+        assertFalse("the dashboard must render", notes.isEmpty());
+        assertTrue("the denial is shown as its own state: " + notes, notes.stream()
+            .anyMatch(s -> s.contains("PERMISSION DENIED")));
+        // reaching the screen must not depend on notifications, a watchdog or dev tooling
+        assertTrue("the rest of the screen still renders: " + notes, notes.stream()
+            .anyMatch(s -> s.contains("§ Defense")));
+        assertTrue("the result block still renders: " + notes, notes.stream()
+            .anyMatch(s -> s.contains("Manual/automatic fixes")));
+    }
+
+    /** A failed post is a distinct state — not the same line as a denied permission. */
+    public static void postingFailureIsShownAsAFailedNotification() throws Exception {
+        var c = new MainActivity();
+        c.rows.refuseMaster = true;             // an alert-worthy pass, with no notification service
+
+        run(c);
+        var notes = rendered(c);
+
+        assertTrue("posting failure rendered: " + notes, notes.stream()
+            .anyMatch(s -> s.contains("POSTING FAILED")));
+        assertFalse("a policy refusal is not a permission denial: " + notes, notes.stream()
+            .anyMatch(s -> s.contains("PERMISSION DENIED")));
+    }
+
+    /** Globally disabled notifications are their own state, above the channel/delivery facts. */
+    public static void globallyDisabledNotificationsAreTheirOwnState() throws Exception {
+        var c = new MainActivity();
+        c.notifications = new android.app.NotificationManager();
+        c.notifications.enabled = false;
+        c.notifications.alertImportance = android.app.NotificationManager.IMPORTANCE_NONE;
+
+        var notes = rendered(c);
+
+        assertTrue("globally disabled rendered: " + notes, notes.stream()
+            .anyMatch(s -> s.contains("NOTIFICATIONS OFF")));
+        assertFalse("permission is granted here: " + notes, notes.stream()
+            .anyMatch(s -> s.contains("PERMISSION DENIED")));
+    }
+
+    /** A muted channel reports itself when notifications are otherwise allowed. */
+    public static void mutedChannelIsItsOwnState() throws Exception {
+        var c = new MainActivity();
+        c.notifications = new android.app.NotificationManager();
+        c.notifications.alertImportance = android.app.NotificationManager.IMPORTANCE_NONE;
+
+        var notes = rendered(c);
+
+        assertTrue("muted channel rendered: " + notes, notes.stream()
+            .anyMatch(s -> s.contains("CHANNEL BLOCKED")));
+    }
+
+    /** Identity, powers, limits and authorized recovery must all be readable on the dashboard. */
+    public static void capabilityAndLimitWordingIsOnTheDashboard() throws Exception {
+        var c = new MainActivity();
+
+        var notes = rendered(c);
+
+        String text = String.join("\n", notes);
+        assertTrue("identity present: " + text, text.contains("What this app is"));
+        assertTrue("powers present: " + text, text.contains("What it may do"));
+        assertTrue("limits present: " + text, text.contains("What it cannot do"));
+        assertTrue("no-uptime limit present: " + text, text.contains("cannot run all the time"));
+        assertTrue("watchdog window present: " + text, text.contains("two minutes"));
+        assertTrue("authorized removal present: " + text, text.contains("remove device-owner"));
+        assertFalse("no one-tap claim: " + text, text.toLowerCase().contains("one-tap"));
+    }
+
+    /** One visible entry: the launcher row states its state and no hide control is offered. */
+    public static void launcherEntryIsVisibleAndStated() throws Exception {
+        var c = new MainActivity();
+
+        var notes = rendered(c);
+
+        assertTrue("entry state row: " + notes, notes.stream()
+            .anyMatch(s -> s.startsWith("Launcher entry:")));
+        assertTrue("it says visible: " + notes, notes.stream()
+            .anyMatch(s -> s.startsWith("Launcher entry:") && s.contains("visible")));
+        assertFalse("no hide/unhide control remains: " + notes, notes.stream()
+            .anyMatch(s -> s.contains("Hide launcher icon") || s.contains("Show launcher icon")));
     }
 }

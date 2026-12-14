@@ -6,76 +6,76 @@ import android.content.pm.PackageManager
 import android.util.Log
 
 /**
- * Post-setup stealth (owner mandate): once the helper is enforcing on its own (device-owner
- * active, Pinardin defended), its LAUNCHER ICON disappears — like the Pinardin child app, the
- * helper hides in plain sight while its services keep running.
+ * Launcher visibility (r55 / P0-05, owner override).
  *
- * Mechanics: the MAIN/LAUNCHER intent-filter lives on an ACTIVITY-ALIAS, not on MainActivity
- * itself. Disabling an alias removes the icon from every launcher without touching MainActivity
- * (an explicit intent, or the watchdog notification's tap-through, still opens it — that is the
- * deliberate escape hatch). Component state persists across reboots and app updates.
+ * The brief used to say "hide after setup", but the owner was confused by a missing, unnamed
+ * icon: the helper now stays VISIBLE for good. The MAIN/LAUNCHER filter still lives on an
+ * ACTIVITY-ALIAS rather than on [MainActivity], because that is the one component whose state
+ * the old builds disabled — so what remains of the concealment is a MIGRATION, not a feature.
  *
- * Escape hatches, in order:
- *  1. tap the quiet ongoing watchdog notification (opens MainActivity);
- *  2. open MainActivity from the launcher-recents history while the process lives;
- *  3. adb: `pm shell pm enable com.sentra.helper/.LauncherAlias` (owner-tier recovery).
+ * [ensureVisible] is deliberately:
+ *  - idempotent — it writes only when the alias really is disabled, so a clean install and an
+ *    already visible install are untouched;
+ *  - dependency-free — no notification, no foreground service, no adb: the component state is
+ *    read straight from PackageManager, and the icon drawable is never resolved;
+ *  - reachable from the process start paths (activity open, boot / package-replaced receiver,
+ *    watchdog start), never only from a privileged tier.
+ *
+ * Unreadable state is the one case where it writes anyway: DEFAULT and ENABLED look identical
+ * to the launcher, so enabling cannot make a visible install worse, while not writing would
+ * leave a possibly hidden one hidden.
  */
 object SelfHide {
 
-    private const val TAG = "SentraSelfHide"
+    private const val TAG = "SentraVisibility"
     const val ALIAS_CLASS = "com.sentra.helper.LauncherAlias"
-    private const val KEY_AUTO_HID = "auto_hide_done"
+
+    /** Launcher entry state as far as the platform reports it. */
+    enum class Entry { VISIBLE, DISABLED, UNKNOWN }
 
     fun alias(context: Context) = ComponentName(context, ALIAS_CLASS)
 
-    fun isHidden(context: Context): Boolean = try {
-        context.packageManager.getComponentEnabledSetting(alias(context)) ==
-            PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+    private fun isDisabledState(state: Int): Boolean = state ==
+        PackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
+        state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ||
+        state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED
+
+    fun entryState(context: Context): Entry = try {
+        if (isDisabledState(context.packageManager.getComponentEnabledSetting(alias(context))))
+            Entry.DISABLED else Entry.VISIBLE
     } catch (t: Throwable) {
-        false
+        Log.w(TAG, "component state unreadable", t)
+        Entry.UNKNOWN
     }
 
-    /** Removes the launcher icon. Idempotent. */
-    fun hide(context: Context): Boolean = try {
-        context.packageManager.setComponentEnabledSetting(
-            alias(context),
-            PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-            PackageManager.DONT_KILL_APP
-        )
-        EventLog.push(context, RingLog.line(System.currentTimeMillis(), "self-hide", "OK", "launcher icon hidden"))
-        true
-    } catch (t: Throwable) {
-        Log.w(TAG, "hide failed", t)
-        false
-    }
-
-    /** Restores the launcher icon (recovery path). Idempotent. */
-    fun unhide(context: Context): Boolean = try {
-        context.packageManager.setComponentEnabledSetting(
-            alias(context),
-            PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-            PackageManager.DONT_KILL_APP
-        )
-        EventLog.push(context, RingLog.line(System.currentTimeMillis(), "self-hide", "OK", "launcher icon restored"))
-        true
-    } catch (t: Throwable) {
-        Log.w(TAG, "unhide failed", t)
-        false
-    }
+    fun isHidden(context: Context): Boolean = entryState(context) == Entry.DISABLED
 
     /**
-     * One-time auto-hide, called after a repair pass proved the helper is self-sufficient
-     * (device-owner tier + Pinardin actually defended). Runs once ever; flipping the
-     * preference (future parent-toggle work) can re-arm it.
+     * Upgrade migration + defensive heal: makes sure the ONE launcher entry is enabled.
+     * Returns true when the alias is (now) visible — false only when the platform refused.
      */
-    fun autoHideAfterSetup(context: Context): Boolean {
-        if (SafeStore.getBoolean(context, KEY_AUTO_HID, false)) return false
-        if (!Enforcer.isDeviceOwner(context)) return false
-        if (!SafeStore.putBoolean(context, KEY_AUTO_HID, true)) return false
-        return hide(context)
+    fun ensureVisible(context: Context): Boolean {
+        val state = try {
+            context.packageManager.getComponentEnabledSetting(alias(context))
+        } catch (t: Throwable) {
+            Log.w(TAG, "component state unreadable — enabling anyway", t)
+            null
+        }
+        if (state != null && !isDisabledState(state)) return true
+        return try {
+            context.packageManager.setComponentEnabledSetting(
+                alias(context),
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                PackageManager.DONT_KILL_APP
+            )
+            EventLog.push(
+                context,
+                RingLog.line(System.currentTimeMillis(), "visibility", "OK", "launcher entry restored")
+            )
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "launcher entry could not be restored", t)
+            false
+        }
     }
-
-    /** Re-armable variant for the owner's future show/hide toggle. */
-    fun setHiddenPreference(context: Context, hidden: Boolean): Boolean =
-        SafeStore.putBoolean(context, KEY_AUTO_HID, hidden)
 }

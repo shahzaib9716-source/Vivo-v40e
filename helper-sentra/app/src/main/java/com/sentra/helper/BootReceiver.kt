@@ -9,8 +9,9 @@ import android.util.Log
  * Re-arm everything after reboot, after our own APK was replaced, and on the Vivo "quickboot"
  * variant OriginOS uses (Pinardin's BootCompletedReceiver listens for it, so we do too).
  *
- * Order matters: jobs first (they survive process death), then the foreground watchdog (it is
- * the thing Vivo's cleaner goes after in the first minutes), then one immediate pass.
+ * Order matters: the launcher entry is restored first (an upgrade must not leave a hidden icon),
+ * then jobs (they survive process death), then the foreground watchdog (it is the thing Vivo's
+ * cleaner goes after in the first minutes), then one immediate pass.
  */
 class BootReceiver : BroadcastReceiver() {
 
@@ -28,10 +29,15 @@ class BootReceiver : BroadcastReceiver() {
         }.start()
     }
 
-    private fun bootstrap(context: Context, action: String) {
+    /** Not private: the JVM boot-migration test drives this directly (no instrumentation). */
+    fun bootstrap(context: Context, action: String) {
         val app = context.applicationContext
         val label = action.substringAfterLast('.')
 
+        // r55/P0-05: visibility FIRST. A MY_PACKAGE_REPLACED boot is the upgrade that carries a
+        // previously hidden launcher icon; restoring it must not wait behind a job, a service
+        // start or a pass that might fail.
+        SelfHide.ensureVisible(app)
         EnforcementJob.schedule(app)                                  // 15-min JobScheduler heartbeat
         EnforcementWorker.schedule(app)                               // WorkManager twin (survives our kill)
         EnforcementWorker.kickOnce(app)                               // one immediate autonomous pass

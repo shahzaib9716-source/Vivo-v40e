@@ -42,8 +42,8 @@
 
     <activity android:name=".MainActivity" android:exported="true"/>
 
-    <!-- The launcher entry lives on an ALIAS so SelfHide can remove the icon while
-         MainActivity (watchdoor + recovery) stays reachable via explicit intents. -->
+    <!-- The ONE launcher entry. It lives on an alias (not on MainActivity) only so the upgrade
+         migration can re-enable a component that an older build disabled — see SelfHide.ensureVisible. -->
     <activity-alias android:name=".LauncherAlias"
       android:targetActivity=".MainActivity"
       android:enabled="true"

@@ -112,43 +112,63 @@ class Intent {
     constructor()
     constructor(pkgContext: Context?, cls: Class<*>)
     constructor(action: String)
+    fun putExtra(name: String, value: String?): Intent = this
     fun addFlags(flags: Int): Intent = this
     companion object { const val FLAG_ACTIVITY_NEW_TASK = 0x10000000 }
 }
 
 /** Shadow of android.content.Context exposing only what the pass pipeline touches. */
-class Context(private val store: FakePrefs = FakePrefs()) {
-    val applicationContext: Context get() = this
-    val packageName = "com.sentra.helper.e2e"
-    val contentResolver = ContentResolver()
+open class Context(private val store: FakePrefs = FakePrefs()) {
+    open val applicationContext: Context get() = this
+    open val packageName = "com.sentra.helper.e2e"
+    open val contentResolver = ContentResolver()
     val prefs = store
-    val packageManager = PackageManager()
+    open val packageManager = PackageManager()
     val dpm = android.app.admin.DevicePolicyManagerShadow()
 
-    /** Permission names reported GRANTED by [checkSelfPermission]. */
+    /** Explicit allow-list; empty means "everything not explicitly denied is granted". */
     var grantedPermissions: Set<String> = emptySet()
+
+    /** Permission names reported DENIED by [checkSelfPermission] (these win over the allow-list). */
+    var deniedPermissions: Set<String> = emptySet()
+
+    /** Notification service (null = the platform has none, as on a dead ROM). */
+    var notifications: android.app.NotificationManager? = null
+    /** The notification service lookup throws (unreadable notification state). */
+    var notificationServiceThrows = false
 
     /** Set to simulate the DPM service being unavailable (getSystemService throws). */
     var dpmLookupThrows = false
 
-    fun checkSelfPermission(permission: String): Int =
-        if (permission in grantedPermissions) 0 else -1
+    open fun checkSelfPermission(permission: String): Int = when {
+        permission in deniedPermissions -> -1
+        grantedPermissions.isNotEmpty() -> if (permission in grantedPermissions) 0 else -1
+        else -> 0
+    }
 
-    fun getSystemService(name: String): Any? {
+    open fun getSystemService(name: String): Any? {
         if (name == "device_policy") {
             if (dpmLookupThrows) throw IllegalStateException("simulated DPM lookup failure")
             return dpm
         }
-        return null // notification / connectivity / power / accessibility: absent in tests
+        if (name == "notification") {
+            if (notificationServiceThrows) throw IllegalStateException("notification service unavailable")
+            return notifications
+        }
+        return null // connectivity / power / accessibility: absent in tests
     }
 
-    fun getSystemService(serviceClass: Class<*>): Any? = when (serviceClass) {
+    open fun getSystemService(serviceClass: Class<*>): Any? = when (serviceClass) {
         android.app.admin.DevicePolicyManager::class.java -> getSystemService("device_policy")
+        android.app.NotificationManager::class.java -> getSystemService("notification")
         else -> null
     }
 
-    fun startActivity(intent: Intent) {}
-    fun getSharedPreferences(file: String, mode: Int): android.content.SharedPreferences = prefs
+    open fun startActivity(intent: Intent) {}
+    open fun getSharedPreferences(file: String, mode: Int): android.content.SharedPreferences = prefs
+    open fun startService(intent: Intent): Any? = null
+    open fun registerReceiver(receiver: Any?, filter: Any?): Any? = null
+    open fun getResources(): Any = Any()
 
     companion object { const val MODE_PRIVATE = 0 }
 }

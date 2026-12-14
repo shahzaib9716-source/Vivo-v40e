@@ -4,10 +4,12 @@ import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -36,6 +38,10 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // r55/P0-05: the ONE launcher entry is repaired before anything else in the process —
+        // opening the dashboard must work even if notifications, the watchdog and adb are all
+        // gone, and an install hidden by an older build gets its icon back.
+        SelfHide.ensureVisible(this)
         Notifier.ensureChannels(this)
         requestNotificationPermissionIfNeeded()
         // P0-04/M10: recovery runs on the journal queue — the main thread does not commit.
@@ -60,6 +66,54 @@ class MainActivity : Activity() {
         val tier = Enforcer.tier(this)
         addTitle("Pinardin Helper")
         addBanner(tier)
+
+        // r55/P0-05: a non-technical parent must be able to read what this is, what it may do
+        // and what it honestly cannot do, before any switch state.
+        addSection("What this app is")
+        addNote(Capabilities.IDENTITY)
+        addSection("What it may do")
+        addNote(Capabilities.POWERS_HEADER)
+        Capabilities.POWERS.forEach { addNote(it) }
+        addSection("What it cannot do")
+        Capabilities.LIMITS.forEach { addNote(it) }
+        addSection("Removing it again")
+        addNote(Capabilities.RECOVERY)
+        addCopyButton("Copy the remove-device-owner command", TierPolicy.removeOwnerCommand())
+
+        addSection("Launcher entry")
+        // r55: exactly one entry, always visible — no hide/show control to misread any more.
+        when (SelfHide.entryState(this)) {
+            SelfHide.Entry.VISIBLE -> addNote(
+                "Launcher entry: visible — this icon always stays in your app list. " +
+                    "(Older versions hid it; it is restored automatically.)"
+            )
+            SelfHide.Entry.DISABLED -> addNote(
+                "Launcher entry: HIDDEN — this install was hidden by an older version. Every " +
+                    "start tries to enable it again; open the app list and tap Refresh to retry."
+            )
+            SelfHide.Entry.UNKNOWN -> addNote(
+                "Launcher entry: UNKNOWN — Android did not report the component state. The start " +
+                    "of the app keeps trying to enable the icon."
+            )
+        }
+
+        // r55/P0-05: notification health as DISTINCT states — a muted channel is a different
+        // fix than a denied permission, so they never collapse into "notifications may be off".
+        val notif = NotificationHealth.snapshot(this)
+        addNote(NotificationHealth.line(notif.state))
+        if (NotificationHealth.needsSettings(notif.state)) {
+            addButton("Open this app's notification settings") {
+                try {
+                    startActivity(
+                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                } catch (t: Throwable) {
+                    OemLauncher.launchGeneric(this, OemScreens.VIVO_AUTOSTART.id)
+                }
+            }
+        }
 
         val health = Enforcer.healthObserveOnly(this)
         addStatusTri("Pinardin accessibility service ON", health.serviceTriState, critical = true)
@@ -255,11 +309,6 @@ class MainActivity : Activity() {
         addNote("Manual/automatic fixes so far: $countText · last pass: $lastText")
 
         addButton("Refresh") { render() }
-        if (SelfHide.isHidden(this)) {
-            addButton("Show launcher icon again (stay invisible: dismiss me instead)") { SelfHide.unhide(this); render() }
-        } else {
-            addButton("Hide launcher icon (reversible — reopen via watchdog notification)") { SelfHide.hide(this); render() }
-        }
 
         notes = out.toList()
         val scroll = ScrollView(this).apply { addView(root) }

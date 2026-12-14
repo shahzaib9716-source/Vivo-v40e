@@ -1,0 +1,39 @@
+package android.app;
+
+/**
+ * Notification service double (P0-05 notification health). The SDK class has no public
+ * constructor, so this plain shadow is the only way to exercise the health probe on the JVM.
+ */
+public class NotificationManager {
+    public static final int IMPORTANCE_NONE = 0;
+    public static final int IMPORTANCE_MIN = 1;
+    public static final int IMPORTANCE_LOW = 2;
+    public static final int IMPORTANCE_DEFAULT = 3;
+    public static final int IMPORTANCE_HIGH = 4;
+
+    /** Notifications allowed for the app at the OS level. */
+    public boolean enabled = true;
+    /** Importance of the ALERTS channel; null = the channel does not exist (yet). */
+    public Integer alertImportance;
+    /** Successful posts / cancels, so "the probe did not post" stays assertable. */
+    public int posted, cancelled;
+
+    public boolean areNotificationsEnabled() { return enabled; }
+
+    public NotificationChannel getNotificationChannel(String id) {
+        return alertImportance == null ? null : new Channel(alertImportance);
+    }
+
+    public void createNotificationChannel(NotificationChannel channel) { }
+
+    public void notify(int id, Notification notification) { posted++; }
+
+    public void cancel(int id) { cancelled++; }
+
+    /** Channel with a chosen importance (the SDK stub stores nothing in its constructor). */
+    public static class Channel extends NotificationChannel {
+        private final int importance;
+        public Channel(int importance) { super("sentra_alerts", "Pinardin enforcement", importance); this.importance = importance; }
+        @Override public int getImportance() { return importance; }
+    }
+}

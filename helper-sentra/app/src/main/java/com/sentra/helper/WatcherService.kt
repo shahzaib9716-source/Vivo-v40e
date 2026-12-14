@@ -49,6 +49,9 @@ class WatcherService : Service() {
     override fun onCreate() {
         super.onCreate()
         handler = Handler(Looper.getMainLooper())
+        // r55/P0-05: the watchdog start is a start path too — a hidden entry is restored here,
+        // before the notification (which may be muted or denied) is even attempted.
+        SelfHide.ensureVisible(this)
         Notifier.ensureChannels(this)
         try {
             startForeground(Notifier.ONGOING_ID, Notifier.ongoing(this, Enforcer.tier(this).label))

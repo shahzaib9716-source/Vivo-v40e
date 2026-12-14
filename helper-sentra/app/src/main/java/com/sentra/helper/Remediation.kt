@@ -423,7 +423,7 @@ object Remediation {
             finalSnapshotOrAdjusted?.packageSuspensionTri == Enforcer.Tri.YES
         if (cleanSweep && finalSnapshotOrAdjusted != null && finalSnapshotOrAdjusted.settingsAffirmativelyHealthy &&
             finalSnapshotOrAdjusted.suspensionEpisode == "CLEAR") {
-            SelfHide.autoHideAfterSetup(app)
+            SelfHide.ensureVisible(app)
         }
 
         // Connection keeper: when the internet came back (real transition into VALIDATED),

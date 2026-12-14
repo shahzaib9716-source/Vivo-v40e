@@ -6,10 +6,13 @@ package com.sentra.helper
  *  1. DEVICE_OWNER     — `adb shell dpm set-device-owner com.sentra.helper/.DeviceOwnerReceiver`.
  *                        Silent writes to Settings.Secure + device-policy powers.
  *  2. SECURE_SETTINGS  — `adb shell pm grant com.sentra.helper android.permission.WRITE_SECURE_SETTINGS`.
- *                        Still a silent, one-line, one-tap setup (no accounts wiped, no owner
+ *                        Still a silent, one-line setup over USB (no accounts wiped, no owner
  *                        ceremony) — everything except the device-policy extras works.
  *  3. NOTIFY_ONLY      — no ADB at all: detect the kill, notify the owner, deep-link the exact
  *                        settings page, keep the heartbeat logs.
+ *
+ * Neither upgrade is a single tap in the app: both are ONE command typed into a computer's adb,
+ * which is why the dashboard words them as a small USB setup rather than a tap.
  */
 enum class Tier(val label: String) {
     DEVICE_OWNER("Tier 1 · device-owner"),
@@ -39,4 +42,11 @@ object TierPolicy {
             "adb shell pm grant ${Self.PACKAGE} android.permission.WRITE_SECURE_SETTINGS"
         else -> null
     }
+
+    /**
+     * The authorized removal flow (r55 / P0-05): device-owner must go before uninstall, from the
+     * device's own screen or this command — the parents' escape hatch, stated in the dashboard.
+     */
+    fun removeOwnerCommand(): String =
+        "adb shell dpm remove-active-admin ${Self.PACKAGE}/${Self.ADMIN_CLASS}"
 }

@@ -26,7 +26,7 @@ class AuditReplayTest {
         @BeforeClass @JvmStatic fun prepare() {
             val sources = listOf("Context", "ContentResolver", "Settings", "DevicePolicyManager",
                 "PackageManager", "Activity", "TextView", "Replay", "Network",
-                "NetworkCapabilities", "ConnectivityManager").map { name ->
+                "NetworkCapabilities", "ConnectivityManager", "NotificationManager").map { name ->
                 val file = tmp.newFile("$name.java")
                 checkNotNull(AuditReplayTest::class.java.getResourceAsStream("/audit/$name.java.fixture")) { name }
                     .use { input -> file.outputStream().use { input.copyTo(it) } }
@@ -157,4 +157,15 @@ class AuditReplayTest {
     @Test fun verifiedUnsuspendWithRefusedUnhideIsPartialPackage() =
         replay("verifiedUnsuspendWithRefusedUnhideIsPartialPackage")
     @Test fun hideClearedPositivePassConserves() = replay("hideClearedPositivePassConserves")
+
+    // ---- r55 / P0-05: visible helper, understandable powers, notification health states
+    @Test fun dashboardRendersWithNotificationsDenied() = replay("dashboardRendersWithNotificationsDenied")
+    @Test fun postingFailureIsShownAsAFailedNotification() =
+        replay("postingFailureIsShownAsAFailedNotification")
+    @Test fun globallyDisabledNotificationsAreTheirOwnState() =
+        replay("globallyDisabledNotificationsAreTheirOwnState")
+    @Test fun mutedChannelIsItsOwnState() = replay("mutedChannelIsItsOwnState")
+    @Test fun capabilityAndLimitWordingIsOnTheDashboard() =
+        replay("capabilityAndLimitWordingIsOnTheDashboard")
+    @Test fun launcherEntryIsVisibleAndStated() = replay("launcherEntryIsVisibleAndStated")
 }
