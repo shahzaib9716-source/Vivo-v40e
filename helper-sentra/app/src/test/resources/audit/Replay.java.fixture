@@ -1334,11 +1334,70 @@ public class Replay {
         assertFalse("quiet boot may not claim 'healthy': " + report.getBootLine(),
             report.getBootLine().contains("healthy"));
         assertTrue("quiet boot must stay neutral: " + report.getBootLine(),
-            report.getBootLine().startsWith("boot check done (nothing changed"));
+            report.getBootLine().startsWith("boot check done"));
+        // review 51: CANCEL_AND_QUIET proves no tracked repair was accepted/refused, NOT that
+        // nothing changed — the policy harden still ran and submitted two requests this pass.
+        assertFalse("quiet boot may not claim continuity: " + report.getBootLine(),
+            report.getBootLine().contains("nothing changed"));
         assertTrue("the failed lookup must be visible: " + report.getBootLine(),
             report.getBootLine().contains("no launchable entry"));
         assertTrue("runtime stays unverified: " + runtimeFact(report),
             runtimeFact(report).contains("unverified"));
+    }
+
+    /**
+     * review 51 (minor): a QUIET pass is NOT "nothing changed". At device-owner tier the pass
+     * still submits its uninstall-block requests (the fake's policy record goes 0→2) while no
+     * tracked repair is accepted or refused. The boot line may only claim the check ran —
+     * never continuity, never whole-app health.
+     */
+    public static void quietPassWithPolicyMutationIsNotContinuity() {
+        var c = new Context();
+        c.policy.owner = true;                      // device owner → the harden stage runs
+        c.rows.master = "1";                        // nothing to repair
+
+        var p = run(c);
+        var report = p.getSecond();
+
+        assertEquals(Reporter.Action.CANCEL_AND_QUIET, report.getAction());
+        assertEquals("no tracked repair this pass", 0, p.getFirst().getChanged().size());
+        assertTrue("the pass mutates policy anyway: " + c.policy.records,
+            c.policy.records.stream().allMatch(s -> s.startsWith("setUninstallBlocked")));
+        assertEquals("two uninstall-block requests were submitted: " + c.policy.records,
+            2, c.policy.records.size());
+        assertFalse("quiet boot may not claim continuity: " + report.getBootLine(),
+            report.getBootLine().contains("nothing changed"));
+        assertFalse("quiet boot may not claim whole-app health: " + report.getBootLine(),
+            report.getBootLine().contains("healthy"));
+        assertEquals("boot check done", report.getBootLine());
+    }
+
+    /**
+     * review 51 (minor): a QUIET pass whose net-return door DOES launch the child. startActivity
+     * succeeds but the effect stays unknown to us, so the boot line is neutral and carries the
+     * frozen launch outcome instead of claiming continuity.
+     */
+    public static void quietPassWithSuccessfulLaunchCarriesUnknownEffect() {
+        var c = new Context();
+        c.rows.master = "1";                        // nothing to repair
+        c.data.put("net_baseline_set", true);
+        c.data.put("net_was_online", false);
+        c.net.online = true;                        // the net door runs...
+        c.packages.launchIntent = true;             // ...and startActivity succeeds
+
+        var p = run(c);
+        var report = p.getSecond();
+
+        assertEquals(Reporter.Action.CANCEL_AND_QUIET, report.getAction());
+        assertEquals("the launch was really attempted", 1, c.startAttempts);
+        assertTrue("the requested launch must stay visible: " + report.getBootLine(),
+            report.getBootLine().contains("child app start REQUESTED (effect unknown)"));
+        assertFalse("quiet boot may not claim continuity: " + report.getBootLine(),
+            report.getBootLine().contains("nothing changed"));
+        assertFalse("quiet boot may not claim whole-app health: " + report.getBootLine(),
+            report.getBootLine().contains("healthy"));
+        assertEquals("boot check done (child app start REQUESTED (effect unknown))",
+            report.getBootLine());
     }
 
     /**

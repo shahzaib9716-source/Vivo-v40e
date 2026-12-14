@@ -138,6 +138,10 @@ class AuditReplayTest {
         replay("mixedVerificationWithThrownLaunchIsScoped")
     @Test fun quietBootWithFailedLaunchLookupIsNeutral() =
         replay("quietBootWithFailedLaunchLookupIsNeutral")
+    @Test fun quietPassWithPolicyMutationIsNotContinuity() =
+        replay("quietPassWithPolicyMutationIsNotContinuity")
+    @Test fun quietPassWithSuccessfulLaunchCarriesUnknownEffect() =
+        replay("quietPassWithSuccessfulLaunchCarriesUnknownEffect")
     @Test fun listenerContradictedAtFinalIsPartialSettings() =
         replay("listenerContradictedAtFinalIsPartialSettings")
     @Test fun listenerContradictedAndSuspendedKeepsSettingsPartial() =

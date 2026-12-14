@@ -519,12 +519,15 @@ object Reporter {
         val counts = countsPhrase(settingsVerified, packageVerified)
         val bootLine = when (d.action) {
             Action.BUMP_AND_ALERT -> "boot: ${d.title} ($counts)"
-            // r51 (review 50 item 1): a quiet pass changed nothing, but "healthy" was a
-            // whole-app claim — the runtime launch is a separate, unverified axis. Stay neutral
-            // and carry the launch evidence when one was attempted.
+            // r51 (review 50 item 1): a quiet pass was not "healthy" — the runtime launch is a
+            // separate, unverified axis. r53 (review 51 item 1): it is not "nothing changed"
+            // either — CANCEL_AND_QUIET only proves no tracked repair was accepted/refused,
+            // while the pass still submits policy requests (uninstall-block harden) and may
+            // launch the child. Claim only that the check ran; carry the launch evidence when
+            // one was attempted.
             Action.CANCEL_AND_QUIET ->
-                if (finalized.launchOutcome.isBlank()) "boot check done (nothing changed)"
-                else "boot check done (nothing changed; ${finalized.launchOutcome})"
+                if (finalized.launchOutcome.isBlank()) "boot check done"
+                else "boot check done (${finalized.launchOutcome})"
             else -> "boot: ${d.title}"
         }
         return PassReport(d.action, d.title, d.body, kind, qualification,

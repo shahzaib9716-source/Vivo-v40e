@@ -19,6 +19,8 @@ public class DevicePolicyManager {
     public int suspendedReads;
     /** Throw from the Nth suspension read on (0 = never): an unavailable FINAL package probe. */
     public int throwSuspendedFromRead;
+    /** Every mutating policy request, in order — 'the pass touched policy anyway' is assertable. */
+    public final java.util.List<String> records = new java.util.ArrayList<>();
 
     public boolean isDeviceOwnerApp(String pkg) { return owner; }
     public boolean isAdminActive(ComponentName name) { return true; }
@@ -32,16 +34,20 @@ public class DevicePolicyManager {
     public boolean isApplicationHidden(ComponentName name, String pkg) { return hidden; }
     public boolean setApplicationHidden(ComponentName name, String pkg, boolean value) {
         refused++;
+        records.add("setApplicationHidden(" + pkg + "," + value + ")");
         if (!acceptHide) return false;
         if (hideCleared) hidden = false;
         device.rows.acceptedPackageOps.add("PACKAGE_UNHIDE");
         return true;
     }
     public String[] setPackagesSuspended(ComponentName name, String[] pkgs, boolean value) {
+        records.add("setPackagesSuspended(" + value + ")");
         if (!acceptSuspend) return pkgs;          // listed back = refused
         suspended = false;
         device.rows.acceptedPackageOps.add("PACKAGE_UNSUSPEND");
         return new String[0];
     }
-    public void setUninstallBlocked(ComponentName name, String pkg, boolean value) {}
+    public void setUninstallBlocked(ComponentName name, String pkg, boolean value) {
+        records.add("setUninstallBlocked(" + pkg + "," + value + ")");
+    }
 }
