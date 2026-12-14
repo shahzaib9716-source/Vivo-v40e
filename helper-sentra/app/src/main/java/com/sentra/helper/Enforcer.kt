@@ -32,7 +32,13 @@ data class EnforceOutcome(
     /** r30: this pass affirmatively observed the child suspended (mid-pass NO evidence). */
     val suspensionSeenThisPass: Boolean = false,
     /** r43/A2: explicit negative package attempts (refused/failed) — blocks clean sweeps. */
-    val negativeAttempts: List<String> = emptyList()
+    val negativeAttempts: List<String> = emptyList(),
+    /**
+     * P0-01: LAUNCH-OUTCOME axis, separate from configuration/package state. A launch is a
+     * REQUEST whose effect is unknowable to this helper: this carries the exact fact text
+     * ("... REQUESTED (effect unknown)" or the block reason); "" = no launch was attempted.
+     */
+    val launchOutcome: String = ""
 ) {
     /** Submitted writes that the post-pass evidence could NOT back. */
     val unverifiedChanges: List<String>

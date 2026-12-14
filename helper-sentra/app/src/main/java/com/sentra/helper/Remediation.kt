@@ -152,6 +152,8 @@ object Remediation {
         // the final probe did NOT affirmatively re-verify flip a decoded CLEAR to
         // OPEN_UNCONFIRMED — stale history can never convert contrary same-pass evidence
         // into clearance. Also absorbs the pre-pass-only lost-write chain.
+        // P0-01: launch-outcome fact starts at "not attempted" and only a gate below fills it.
+        var launchFact = ""
         val sawSuspensionThisPass =
             outcome.suspensionSeenThisPass || before.packageSuspensionTri == Enforcer.Tri.NO
         val finalSnapshotOrAdjusted = if (
@@ -184,6 +186,9 @@ object Remediation {
                 Log.w(TAG, "auto-launch failed", t)
                 null
             }
+            // P0-01: the launch REQUEST (or its specific block reason) is its own evidence axis.
+            launchFact = kicked
+                ?: ("child launch not performed: ${Reviver.lastLaunchBlockReason ?: "unknown reason"}")
             EventLog.push(app, RingLog.line(nowMs(), source, "REVIVE",
                 kicked ?: ("no launch — ${Reviver.lastLaunchBlockReason ?: "unknown reason"}")))
         }
@@ -220,6 +225,7 @@ object Remediation {
             !contested &&
             finalSnapshotOrAdjusted?.suspensionEpisode == "CLEAR") {
             Reviver.launchChildRequest(app)?.let {
+                launchFact = it
                 EventLog.push(app, RingLog.line(nowMs(), source, "REVIVE", "net back — $it"))
             }
         }
@@ -237,7 +243,9 @@ object Remediation {
             // join unclassifiedItems so a mixed pass (verified setting + refused package op)
             // can NEVER qualify for the clean-sweep FIXED_VERIFIED branch.
             unclassifiedItems = reconciled.unverified +
-                outcome.blocked.filter { it.contains("(attempted") }
+                outcome.blocked.filter { it.contains("(attempted") },
+            // P0-01: the launch axis travels inside the frozen result.
+            launchOutcome = launchFact
         )
 
         // r15/r30: FREEZE FIRST (single truth) against the ADJUSTED snapshot — the same-pass
@@ -297,8 +305,11 @@ object Remediation {
         // r34: structured classification — NEVER title substrings. The frozen report's Kind
         // decides the summary line; its qualification text is appended verbatim.
         val what = when (report.kind) {
-            Reporter.Kind.OK_HEALTHY -> "OK (verified healthy)"
-            Reporter.Kind.FIXED_VERIFIED -> "FIXED+VERIFIED ${outcome.verifiedCount} item(s)"
+            Reporter.Kind.OK_HEALTHY ->
+                // P0-01: scoped — a quiet OK verifies configuration (+ observed package
+                // state), never live child operation or runtime protection.
+                "OK (settings verified · runtime unverified)"
+            Reporter.Kind.FIXED_VERIFIED -> "FIXED+VERIFIED ${outcome.verifiedCount} item(s) · child app activity unconfirmed"
             Reporter.Kind.SETTINGS_ONLY_VERIFIED ->
                 "SETTINGS VERIFIED ${outcome.verifiedCount} item(s) — overall status unconfirmed"
             Reporter.Kind.PARTIAL ->

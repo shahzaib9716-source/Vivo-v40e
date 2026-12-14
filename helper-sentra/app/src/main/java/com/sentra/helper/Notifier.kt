@@ -58,6 +58,9 @@ object Notifier {
     }
 
     /** Notification shown while the helper is a foreground service. */
+    /** P0-01: scoped watchdog claim — the service checks settings; it cannot claim defence. */
+    const val WATCHDOG_CLAIM = "Checking Pinardin settings"
+
     fun ongoing(context: Context, tierLabel: String): Notification {
         ensureChannels(context)
         val open = PendingIntent.getActivity(
@@ -67,7 +70,7 @@ object Notifier {
         return NotificationCompat.Builder(context, CHANNEL_WATCH)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentTitle("Pinardin Helper · watchdog")
-            .setContentText("Defending Pinardin · $tierLabel")
+            .setContentText("$WATCHDOG_CLAIM · $tierLabel")
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .setContentIntent(open)
             .setOngoing(true)

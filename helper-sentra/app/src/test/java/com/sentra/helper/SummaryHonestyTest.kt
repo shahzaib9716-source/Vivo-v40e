@@ -49,7 +49,7 @@ class SummaryHonestyTest {
         // healthy pass's summary derives ONLY from its own final snapshot (admin active).
         val s = summarizeViaProduction(outcome(health(true)), health(true))
         assertFalse("'not registered' leaked into recovery summary", s.contains("not registered"))
-        assertTrue("healthy status present", s.contains("OK (verified healthy)"))
+        assertTrue("healthy status present", s.contains("OK (settings verified"))
     }
 
     @Test

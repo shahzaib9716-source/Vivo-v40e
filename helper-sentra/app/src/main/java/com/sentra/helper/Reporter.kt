@@ -289,6 +289,38 @@ object Reporter {
         LISTENER_OFF, ADMIN_OFF, OTHER
     }
 
+    // ---- P0-01: typed evidence axes. Every surface can name WHICH KIND of claim a sentence
+    // makes — configuration evidence, package state, launch outcome, or runtime protection —
+    // so a "settings verified" fact can never be worn as "the child app is running".
+
+    enum class ClaimType { CONFIGURATION, PACKAGE_STATE, LAUNCH_OUTCOME, RUNTIME_PROTECTION }
+
+    data class ScopedFact(val type: ClaimType, val text: String)
+
+    /**
+     * P0-01: the frozen report carries the four evidence axes explicitly. RUNTIME_PROTECTION
+     * is ALWAYS unverified here: no legitimate fresh signal about the child app's live
+     * operation exists in this helper, and none is manufactured.
+     */
+    fun scopeFacts(finalized: EnforceOutcome, after: Health?): List<ScopedFact> = listOf(
+        ScopedFact(ClaimType.CONFIGURATION, when {
+            finalized.verifiedCount > 0 ->
+                "${finalized.verifiedCount} setting item(s) verified against the final check"
+            finalized.changed.isNotEmpty() ->
+                "settings submitted, not verified against a final check"
+            else -> "no settings changed"
+        }),
+        ScopedFact(ClaimType.PACKAGE_STATE, when (after?.packageSuspensionTri) {
+            Enforcer.Tri.NO -> "child app package suspended (observed at final check)"
+            Enforcer.Tri.YES -> "child app package suspension cleared (observed at final check)"
+            else -> "child app package state unverified (no fresh reading)"
+        }),
+        ScopedFact(ClaimType.LAUNCH_OUTCOME, if (finalized.launchOutcome.isBlank())
+            "no child launch requested this pass" else finalized.launchOutcome),
+        ScopedFact(ClaimType.RUNTIME_PROTECTION,
+            "child app runtime protection unverified (no fresh legitimate signal)")
+    )
+
     data class PassReport(
         val action: Action,
         val title: String,
@@ -296,12 +328,14 @@ object Reporter {
         /** machine-readable classification for summary formatting. */
         val kind: Kind = Kind.OTHER,
         /** why-qualifier text for the persisted log ('' = none). */
-        val qualification: String = ""
+        val qualification: String = "",
+        /** P0-01: scoped evidence facts, one per axis, frozen with the pass. */
+        val facts: List<ScopedFact> = emptyList()
     )
 
     fun freeze(finalized: EnforceOutcome, after: Health?): PassReport {
         val d = decide(finalized, after)
         val (kind, qualification) = classify(finalized, after, d)
-        return PassReport(d.action, d.title, d.body, kind, qualification)
+        return PassReport(d.action, d.title, d.body, kind, qualification, scopeFacts(finalized, after))
     }
 }

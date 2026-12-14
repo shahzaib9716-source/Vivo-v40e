@@ -45,7 +45,7 @@ class ObservationWordingTest {
     fun `recovery summary with historical downs stays healthy-scoped`() {
         // Intermediate negatives + healthy final: status must be OK, details time-scoped.
         val s = Remediation.summarize("t", readOnlyOutcome, emptyList(), health(), Reporter.freeze(readOnlyOutcome, health()))
-        assertTrue(s.contains("OK (verified healthy)") || s.contains("PROTECTION OFF"))
+        assertTrue(s.contains("OK (settings verified") || s.contains("PROTECTION OFF"))
         assertTrue(s.contains("[mid-pass]"))
     }
 

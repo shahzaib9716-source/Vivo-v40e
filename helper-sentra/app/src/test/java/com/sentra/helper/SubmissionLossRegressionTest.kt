@@ -84,7 +84,7 @@ class SubmissionLossRegressionTest {
         // 5. no stale success: the newest history entry is THIS pass's explicit failure, the
         //    warm pass's OK line survived as dated history only.
         assertNotEquals(EventLog.list(c).first(), EventLog.list(c).last())
-        assertTrue(EventLog.list(c).last().contains("OK (verified healthy)"))
+        assertTrue(EventLog.list(c).last().contains("OK (settings verified"))
         assertNull(PassFaults.failPoint)
     }
 
