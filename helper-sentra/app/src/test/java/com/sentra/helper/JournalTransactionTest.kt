@@ -67,11 +67,12 @@ class JournalTransactionTest {
         Remediation.run(c, source, force = true)
     }
 
-    private fun blob(c: android.content.Context): String? = c.prefs.data[PassJournal.KEY_BLOB] as? String
+    private fun blob(c: android.content.Context): String? =
+        c.journal.data[PassJournal.KEY_BLOB] as? String
 
     /** Seed a raw journal blob (magic line + entries) as another build would have left it. */
     private fun seed(c: android.content.Context, vararg lines: String) {
-        c.prefs.data[PassJournal.KEY_BLOB] = (listOf("1") + lines).joinToString("\n")
+        c.journal.data[PassJournal.KEY_BLOB] = (listOf("1") + lines).joinToString("\n")
         // A seeded image is a cold process: nothing cached from earlier calls may linger.
         PassJournal.resetProcessForTests()
     }
@@ -81,7 +82,7 @@ class JournalTransactionTest {
     @Test
     fun `memory first rejection keeps the confirmed state and a later commit repairs the ghost`() {
         val c = ctx()
-        c.prefs.memoryFirst = true
+        c.journal.memoryFirst = true
         Settings.Secure.masterRow = 0
         stepPass(c, "first")
         assertEquals(1, EventLog.fixCount(c))
@@ -91,7 +92,7 @@ class JournalTransactionTest {
         // holds the new values (the platform's memory-first behaviour).
         Notifier.resetPublicationForTests()
         Settings.Secure.masterRow = 0                       // make the pass actually do work
-        c.prefs.failWritesFromWrite = c.prefs.writes + 1
+        c.journal.failWritesFromWrite = c.journal.writes + 1
         mono.addAndGet(2_000L)
         val rejected = Remediation.run(c, "rejected", force = true)!!
         assertFalse("a rejected commit is never saved", rejected.report!!.saved)
@@ -104,7 +105,7 @@ class JournalTransactionTest {
         assertUnconfirmedClaimAuthorizesNothing(c)
 
         // A later commit must rebuild from the CONFIRMED state, not from the poisoned memory.
-        c.prefs.failWritesFromWrite = Int.MAX_VALUE
+        c.journal.failWritesFromWrite = Int.MAX_VALUE
         Settings.Secure.masterRow = 0
         mono.addAndGet(2_000L)
         val ok = Remediation.run(c, "second", force = true)!!
@@ -126,7 +127,7 @@ class JournalTransactionTest {
     fun `a commit that succeeds but cannot be read back is indeterminate and reconciles by id`() {
         val c = ctx()
         Settings.Secure.masterRow = 0
-        c.prefs.failReadFromWrite = 2                       // the START lands, its result is lost
+        c.journal.failReadFromWrite = 2                      // the START lands, its result is lost
         mono.addAndGet(2_000L)
         val report = Remediation.run(c, "uncertain", force = true)!!.report!!
         val passId = report.passId
@@ -139,18 +140,23 @@ class JournalTransactionTest {
         assertEquals(passId, Remediation.lastPassReport?.passId)
         assertNull("nothing was published for an unconfirmed result", Notifier.lastAttemptedAlert)
         assertEquals("no posted marker without a publication", 0L, PassJournal.alertPostedId(c))
-        assertEquals("the write itself did land", 1, EventLog.fixCount(c))
+        assertEquals("the write itself did land (journal authority)", 1, PassJournal.state(c).fixCount)
         assertEquals(PassJournal.HealthClass.WARNING, PassJournal.state(c).completed?.healthClass)
 
         // A later read reconciles by pass id: the record is there, its START was cleared by the
-        // same commit, and re-finalizing the same pass is a duplicate that credits nothing.
+        // same commit, and re-finalizing the same pass never credits twice. (r57-A D6: a replay
+        // that cannot reproduce the pass's bound evidence is answered from the stored record —
+        // as a duplicate when byte-faithful, as a conflict otherwise — never a second credit.)
         val stored = (PassJournal.readCompletion(c) as PassJournal.Read.Present).value
         assertFalse("the landed commit cleared its own START", PassJournal.state(c).interrupted)
         val again = PassJournal.finish(c, replayOf(c, stored))
-        assertTrue("a replay of the durable pass is a duplicate: $again",
-            again is PassJournal.FinishResult.Duplicate)
-        assertEquals(1, EventLog.fixCount(c))
-        assertEquals(1, passLines(c).size)
+        assertTrue("a replay of the durable pass never re-credits: $again",
+            again is PassJournal.FinishResult.Duplicate || again is PassJournal.FinishResult.Conflict)
+        // r57-A (D1): the journal is the authority — the legacy mirror lags until a later
+        // successful commit copies it, so these read the confirmed journal, not the mirror.
+        assertEquals(1, PassJournal.state(c).fixCount)
+        assertEquals(1, PassJournal.dashboard(c).history
+            .count { "#" in it && "REVIVE" !in it && "PASS_EXCEPTION" !in it })
     }
 
     /* --------------------------------------------------------------- 3. START prerequisite */
@@ -159,7 +165,8 @@ class JournalTransactionTest {
     fun `a rejected START writes nothing and the pass reports not started`() {
         val c = ctx()
         // Both start keys are in the failing set: the start commit cannot land.
-        c.prefs.failWriteForKeys = setOf(PassJournal.KEY_START_ID, PassJournal.KEY_START_MS)
+        // r57-A (D1): the journal's keys live in its OWN store — the fault aims there.
+        c.journal.failWriteForKeys = setOf(PassJournal.KEY_START_ID, PassJournal.KEY_START_MS)
 
         val report = Remediation.run(c, "nostart", force = true)!!.report!!
 
@@ -187,14 +194,16 @@ class JournalTransactionTest {
         val id = PassJournal.nextId(c)
         c.prefs.data.remove(PassJournal.KEY_START_ID)
         c.prefs.data.remove(PassJournal.KEY_START_MS)
-        // no pending record in the journal
-        seed(c, "boot=1", "seq=0", "last=$id", "history=")
+        // no pending record in the journal (a COMPLETE record otherwise)
+        seed(c, "boot=1", "seq=0", "last=$id", "schema=1", "legacy=", "legacyKnown=1",
+            "count=", "countEver=0", "dedup=1", "fin=", "history=", "noted=0",
+            "alertPosted=0", "delivery=0:NONE:0", "lastRunMs=0", "creditId=0", "logMono=0")
 
         val res = PassJournal.finish(c, request(c, id, "direct", 1L))
 
         assertTrue("finish without a START must be refused: $res",
             res is PassJournal.FinishResult.NotStarted)
-        assertEquals("only the seed's own allocation write", 1, c.prefs.writes)
+        assertEquals("only the seed's own allocation write", 1, c.journal.writes)
         // RM7: the adopting commit initialises a known live zero on a genuinely fresh store.
         assertEquals("0", c.prefs.data[EventLog.KEY_FIX_COUNT])
         assertTrue(EventLog.list(c).isEmpty())
@@ -249,16 +258,18 @@ class JournalTransactionTest {
     @Test
     fun `an unreadable finalized-id set fails closed`() {
         val c = ctx()
-        seed(c, "boot=1", "seq=3", "last=1000003", "schema=1", "legacy=0",
-            "count=7", "countEver=1", "fin=1000001:zzz,broken", "pending=1000004:1")
+        seed(c, "boot=1", "seq=3", "last=1000003", "schema=1", "legacy=", "legacyKnown=1",
+            "count=7", "countEver=1", "dedup=1", "history=", "noted=0", "alertPosted=0",
+            "delivery=0:NONE:0", "lastRunMs=0", "creditId=0", "logMono=0",
+            "fin=1000001:zzz,broken", "pending=1000004:1")
 
         val res = PassJournal.finish(c, request(c, 1000004, "unknown-dedup", 1L))
         assertTrue("unreadable dedup evidence is indeterminate: $res",
             res is PassJournal.FinishResult.Indeterminate)
-        val writes = c.prefs.writes
+        val writes = c.journal.writes
         val again = PassJournal.finish(c, request(c, 1000004, "unknown-dedup", 1L))
         assertTrue(again is PassJournal.FinishResult.Indeterminate)
-        assertEquals("fail closed means zero mutations", writes, c.prefs.writes)
+        assertEquals("fail closed means zero mutations", writes, c.journal.writes)
         assertTrue(PassJournal.readCompletion(c) is PassJournal.Read.Absent)
     }
 
@@ -270,14 +281,14 @@ class JournalTransactionTest {
         val first = PassJournal.startPass(c, 1L)
         assertTrue(first is PassJournal.StartResult.Started)
         val id1 = (first as PassJournal.StartResult.Started).id
-        c.prefs.failWriteForKeys = setOf(PassJournal.KEY_BOOT, PassJournal.KEY_SEQ)
+        c.journal.failWriteForKeys = setOf(PassJournal.KEY_BOOT, PassJournal.KEY_SEQ)
 
         PassJournal.resetProcessForTests()              // cold process, same storage
         val refused = PassJournal.startPass(c, 2L)
         assertTrue("an unpersisted identity is refused: $refused",
             refused is PassJournal.StartResult.Refused)
 
-        c.prefs.failWriteForKeys = emptySet()
+        c.journal.failWriteForKeys = emptySet()
         PassJournal.resetProcessForTests()
         val second = PassJournal.startPass(c, 3L)
         assertTrue(second is PassJournal.StartResult.Started)
@@ -301,7 +312,9 @@ class JournalTransactionTest {
     @Test
     fun `a corrupt seed is repaired from the ordering floor`() {
         val c = ctx()
-        seed(c, "boot=-4", "seq=-9", "last=3000007")
+        seed(c, "boot=-4", "seq=-9", "last=3000007", "schema=1", "legacy=", "legacyKnown=1",
+            "count=", "countEver=0", "dedup=1", "fin=", "history=", "noted=0",
+            "alertPosted=0", "delivery=0:NONE:0", "lastRunMs=0", "creditId=0", "logMono=0")
 
         val started = PassJournal.startPass(c, 1L)
 
@@ -314,7 +327,9 @@ class JournalTransactionTest {
     @Test
     fun `unreadable ordering state refuses allocation without a fake id`() {
         val c = ctx()
-        seed(c, "boot=1", "seq=0", "last=notanumber")
+        seed(c, "boot=1", "seq=0", "last=notanumber", "schema=1", "legacy=", "legacyKnown=1",
+            "count=", "countEver=0", "dedup=1", "fin=", "history=", "noted=0",
+            "alertPosted=0", "delivery=0:NONE:0", "lastRunMs=0", "creditId=0", "logMono=0")
 
         val started = PassJournal.startPass(c, 1L)
 
@@ -333,7 +348,7 @@ class JournalTransactionTest {
 
         assertTrue(report.saved)
         assertEquals("1", c.prefs.data[EventLog.KEY_FIX_COUNT])
-        assertEquals("1", c.prefs.data[PassJournal.KEY_COUNT_SCHEMA])
+        assertEquals("1", c.journal.data[PassJournal.KEY_COUNT_SCHEMA])
         assertTrue("runtime-proven provenance is zero, not legacy",
             (blob(c) ?: "").contains("legacy=0"))
         assertNull("a fresh store has no legacy head", PassJournal.state(c).legacyCount)
@@ -346,10 +361,10 @@ class JournalTransactionTest {
         val report = Remediation.run(c, "quiet", force = true)!!.report!!
 
         assertTrue(report.saved)
-        assertEquals("1", c.prefs.data[PassJournal.KEY_COUNT_SCHEMA])
+        assertEquals("1", c.journal.data[PassJournal.KEY_COUNT_SCHEMA])
         // RM7: a genuinely fresh store initialises a known LIVE zero, not 'unavailable'.
         assertEquals("0", c.prefs.data[EventLog.KEY_FIX_COUNT])
-        assertNull("an uncredited fresh pass owns no legacy head", c.prefs.data[PassJournal.KEY_LEGACY_COUNT])
+        assertNull("an uncredited fresh pass owns no legacy head", c.journal.data[PassJournal.KEY_LEGACY_COUNT])
         assertFalse("legacy 0 must not read as malformed", PassJournal.state(c).legacyInvalid)
         assertEquals(0, PassJournal.state(c).fixCount)
     }
@@ -363,9 +378,10 @@ class JournalTransactionTest {
         assertEquals(18, EventLog.fixCount(c))
         assertEquals(17, PassJournal.state(c).legacyCount)
 
-        // The live total disappears while schema + legacy evidence survive.
-        val raw = blob(c)!!.lines().filterNot { it.startsWith("count=") } + "count=-"
-        c.prefs.data[PassJournal.KEY_BLOB] = raw.joinToString("\n")
+        // The live total disappears while schema + legacy evidence survive: in a real record
+        // the absent total is the EMPTY count field (strict decode, r57-A D5).
+        val raw = blob(c)!!.lines().filterNot { it.startsWith("count=") } + "count="
+        c.journal.data[PassJournal.KEY_BLOB] = raw.joinToString("\n")
         c.prefs.data.remove(EventLog.KEY_FIX_COUNT)
         PassJournal.resetProcessForTests()
 
@@ -421,7 +437,7 @@ class JournalTransactionTest {
         val c = ctx()
         val dead = (PassJournal.startPass(c, 5_000L) as PassJournal.StartResult.Started).id
         PassJournal.resetProcessForTests()
-        c.prefs.failWriteForKeys = setOf(PassJournal.KEY_BLOB)
+        c.journal.failWriteForKeys = setOf(PassJournal.KEY_BLOB)
 
         val refused = Remediation.run(c, "blocked", force = true)!!.report!!
         assertFalse(refused.saved)
@@ -429,7 +445,7 @@ class JournalTransactionTest {
         assertEquals("the dead pass is still the marker", dead, PassJournal.state(c).start?.id)
         assertFalse("no notice was made durable", EventLog.list(c).any { it.contains("INTERRUPTED") })
 
-        c.prefs.failWriteForKeys = emptySet()
+        c.journal.failWriteForKeys = emptySet()
         mono.addAndGet(2_000L)
         val report = Remediation.run(c, "retry", force = true)!!.report!!
         assertTrue(report.saved)
@@ -439,7 +455,10 @@ class JournalTransactionTest {
     @Test
     fun `a start record without a stamp stays unknown, never epoch`() {
         val c = ctx()
-        seed(c, "boot=1", "seq=5", "last=1000005", "pending=1000005:", "history=")
+        seed(c, "boot=1", "seq=5", "last=1000005", "schema=1", "legacy=", "legacyKnown=1",
+            "count=", "countEver=0", "dedup=1", "fin=", "history=", "noted=0",
+            "alertPosted=0", "delivery=0:NONE:0", "lastRunMs=0", "creditId=0", "logMono=0",
+            "pending=1000005:")
 
         val state = PassJournal.state(c)
 

@@ -15,10 +15,22 @@ import android.util.Log
 object SafeStore {
 
     private const val TAG = "SentraSafeStore"
-    private const val FILE = "sentra_guard"
+    /** The shared legacy store: every pre-journal reader and unrelated writer lives here. */
+    internal const val FILE = "sentra_guard"
 
-    fun prefs(context: Context): SharedPreferences? = try {
-        context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+    /**
+     * r57-A (D1): the journal's ISOLATED persistence boundary. The journal blob used to share
+     * [FILE] with unrelated writers; Android's SharedPreferences commit MEMORY first, so an
+     * unrelated commit could flush a REJECTED journal blob to disk and a cold reload then
+     * counted a completion the journal had refused. The journal now owns this file: only a
+     * journal transaction can write (and only a successful one can persist) its blob.
+     */
+    internal const val JOURNAL_FILE = "sentra_journal"
+
+    fun prefs(context: Context): SharedPreferences? = prefs(context, FILE)
+
+    fun prefs(context: Context, file: String): SharedPreferences? = try {
+        context.applicationContext.getSharedPreferences(file, Context.MODE_PRIVATE)
     } catch (t: Throwable) {
         Log.w(TAG, "prefs unavailable, running with defaults", t)
         null
@@ -50,8 +62,11 @@ object SafeStore {
     }
 
     /** Reads a String preference, distinguishing absent / present / unreadable. */
-    fun readStringValue(context: Context, key: String): ReadResult<String> = try {
-        val p = prefs(context) ?: return ReadResult.Unreadable
+    fun readStringValue(context: Context, key: String): ReadResult<String> =
+        readStringValue(context, FILE, key)
+
+    fun readStringValue(context: Context, file: String, key: String): ReadResult<String> = try {
+        val p = prefs(context, file) ?: return ReadResult.Unreadable
         if (!p.contains(key)) ReadResult.Absent
         else p.getString(key, null)?.let { ReadResult.Present(it) } ?: ReadResult.Absent
     } catch (t: Throwable) {
@@ -65,8 +80,11 @@ object SafeStore {
      * (or a nonexistent prefs store) is [ReadResult.Unreadable] — the type mismatch is the only
      * case retried as text, so a transient fault can never be laundered into a confident value.
      */
-    fun readLongValue(context: Context, key: String): ReadResult<Long> = try {
-        val p = prefs(context) ?: return ReadResult.Unreadable
+    fun readLongValue(context: Context, key: String): ReadResult<Long> =
+        readLongValue(context, FILE, key)
+
+    fun readLongValue(context: Context, file: String, key: String): ReadResult<Long> = try {
+        val p = prefs(context, file) ?: return ReadResult.Unreadable
         if (!p.contains(key)) ReadResult.Absent
         else ReadResult.Present(p.getLong(key, 0L))
     } catch (cce: ClassCastException) {
@@ -74,7 +92,7 @@ object SafeStore {
         // build wrote as text. A genuine storage fault is NOT retried as text: the second read
         // may well succeed off a different path and would launder a transient failure into a
         // confident value.
-        when (val asText = readStringValue(context, key)) {
+        when (val asText = readStringValue(context, file, key)) {
             is ReadResult.Present -> asText.value.toLongOrNull()?.let { ReadResult.Present(it) }
                 ?: ReadResult.Malformed(asText.value)
             is ReadResult.Malformed -> ReadResult.Malformed(asText.raw)
@@ -103,8 +121,10 @@ object SafeStore {
     }
 
     /** r44b: key-present probe (false = never written OR storage unusable). */
-    fun contains(context: Context, key: String): Boolean = try {
-        prefs(context)?.contains(key) ?: false
+    fun contains(context: Context, key: String): Boolean = contains(context, FILE, key)
+
+    fun contains(context: Context, file: String, key: String): Boolean = try {
+        prefs(context, file)?.contains(key) ?: false
     } catch (t: Throwable) {
         Log.w(TAG, "contains($key) failed", t)
         false

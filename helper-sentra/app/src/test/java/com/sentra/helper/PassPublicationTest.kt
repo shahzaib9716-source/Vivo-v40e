@@ -197,7 +197,8 @@ class PassPublicationTest {
     fun `a rejected commit is never reported as saved and never credited`() {
         val c = ctx()
         breakSettings()
-        c.prefs.failWriteForKeys = setOf(PassJournal.KEY_DONE_ID)   // the START still lands
+        // r57-A (D1): the completion commit rides the journal's OWN store — the fault aims there.
+        c.journal.failWriteForKeys = setOf(PassJournal.KEY_DONE_ID)   // the START still lands
 
         val report = Remediation.run(c, "reject", force = true)!!.report!!
 
@@ -267,12 +268,16 @@ class PassPublicationTest {
         Remediation.recover(c)
 
         val state = PassJournal.state(c)
-        assertTrue(state.interrupted)
+        // r57-A (D2): recovery RETIRES the interrupted pass — the START is acknowledged
+        // historical evidence, not an active marker.
+        assertTrue("the interruption was acknowledged: ${EventLog.list(c)}",
+            EventLog.list(c).first().contains("INTERRUPTED"))
+        assertTrue("no active START remains", PassJournal.readStart(c) is PassJournal.Read.Absent)
+        assertFalse("the interruption no longer blocks the journal", state.interrupted)
         assertEquals(EventLog.FieldState.PRESENT, state.completionState)
         assertEquals("prior result stays the completion", prior.id, state.completed?.id)
         assertEquals("the START time must never become a completion stamp",
             prior.completedMs, state.completed?.completedMs)
-        assertTrue(EventLog.list(c).first().contains("INTERRUPTED"))
         assertEquals(1, EventLog.fixCount(c))
 
         // recovery is idempotent: a second start does not duplicate the notice
@@ -379,8 +384,8 @@ class PassPublicationTest {
         Remediation.run(c, "migrate", force = true)
 
         assertEquals("legacy value keeps counting", "18", c.prefs.data[EventLog.KEY_FIX_COUNT])
-        assertEquals("17", c.prefs.data[PassJournal.KEY_LEGACY_COUNT])
-        assertEquals("1", c.prefs.data[PassJournal.KEY_COUNT_SCHEMA])
+        assertEquals("17", c.journal.data[PassJournal.KEY_LEGACY_COUNT])
+        assertEquals("1", c.journal.data[PassJournal.KEY_COUNT_SCHEMA])
     }
 
     /* --------------------------------------------------------------- helpers */

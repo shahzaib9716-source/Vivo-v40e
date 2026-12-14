@@ -8,6 +8,13 @@ class ContentResolver
 /** In-memory SharedPreferences (real interface) standing in for 'sentra_guard' storage. */
 class FakePrefs : android.content.SharedPreferences {
     val data = LinkedHashMap<String, Any>()
+    /**
+     * r57-A (D1): the DURABLE image — only successful commits land here. `data` is the live
+     * memory image (in memoryFirst mode it runs ahead of disk after a rejected commit); a cold
+     * restart restores from [disk], so "an unrelated writer flushed my rejected memory" is
+     * observable instead of assumed.
+     */
+    val disk = LinkedHashMap<String, Any>()
     var failWrites = false
     /** Keys whose presence in a staged commit makes that commit fail (storage dies per record). */
     var failWriteForKeys: Set<String> = emptySet()
@@ -111,6 +118,11 @@ class FakePrefs : android.content.SharedPreferences {
             // In memory-first mode the values are already in memory; only disk lags.
             if (!memoryFirst) data.putAll(ops)
             removed.forEach { if (!memoryFirst) data.remove(it) }
+            // r57-A (D1): real platform semantics — a successful commit rewrites the WHOLE file
+            // from memory, so whatever any writer staged in memory becomes durable with the
+            // NEXT successful commit of that store (the flush vector the journal must not share).
+            disk.clear()
+            disk.putAll(data)
             writes++
             if (failReadAfterCommitOnce) {
                 failReadAfterCommitOnce = false
@@ -119,6 +131,14 @@ class FakePrefs : android.content.SharedPreferences {
                 failNextReadOnce = true
             }
         }
+    }
+
+    /** r57-A (D1): a cold store restored from the durable image — process memory is gone. */
+    fun coldImage(): FakePrefs {
+        val p = FakePrefs()
+        p.data.putAll(disk)
+        p.disk.putAll(disk)
+        return p
     }
 }
 
@@ -132,11 +152,22 @@ class Intent {
 }
 
 /** Shadow of android.content.Context exposing only what the pass pipeline touches. */
-open class Context(private val store: FakePrefs = FakePrefs()) {
+open class Context(
+    private val store: FakePrefs = FakePrefs(),
+    /** r57-A (D1): pre-seeded per-file stores (used by [coldRestart]). */
+    private val seededFiles: Map<String, FakePrefs>? = null
+) {
     open val applicationContext: Context get() = this
     open val packageName = "com.sentra.helper.e2e"
     open val contentResolver = ContentResolver()
+    /** The 'sentra_guard' store every legacy reader/writer shares. */
     val prefs = store
+    /** r57-A (D1): the journal's ISOLATED store — unrelated writers cannot touch it. */
+    val journal: FakePrefs
+        get() = getSharedPreferences(com.sentra.helper.PassJournal.JOURNAL_FILE, MODE_PRIVATE) as FakePrefs
+
+    private val files = Context.filesFor(store).also { seededFiles?.forEach { (name, p) -> it.putIfAbsent(name, p) } }
+
     open val packageManager = PackageManager()
     val dpm = android.app.admin.DevicePolicyManagerShadow()
 
@@ -179,10 +210,40 @@ open class Context(private val store: FakePrefs = FakePrefs()) {
     }
 
     open fun startActivity(intent: Intent) {}
-    open fun getSharedPreferences(file: String, mode: Int): android.content.SharedPreferences = prefs
+    open fun getSharedPreferences(file: String, mode: Int): android.content.SharedPreferences =
+        synchronized(files) { files.getOrPut(file) { FakePrefs() } }
     open fun startService(intent: Intent): Any? = null
     open fun registerReceiver(receiver: Any?, filter: Any?): Any? = null
     open fun getResources(): Any = Any()
 
-    companion object { const val MODE_PRIVATE = 0 }
+    /**
+     * r57-A (D1): a COLD restart — every store is replaced by a fresh instance restored from
+     * the durable disk image, so values that only ever existed in memory disappear exactly
+     * like they would when the process dies.
+     */
+    fun coldRestart(): Context {
+        val images = synchronized(files) { files.mapValues { it.value.coldImage() } }
+        val cold = Context(images[GUARD_FILE]!!)
+        synchronized(cold.files) { images.forEach { (name, p) -> cold.files.putIfAbsent(name, p) } }
+        return cold
+    }
+
+    companion object {
+        const val MODE_PRIVATE = 0
+        const val GUARD_FILE = "sentra_guard"
+
+        /**
+         * r57-A (D1/D9): the per-file stores belong to the STORE IMAGE, not to the Context —
+         * `Context(other.prefs)` is a second process on the SAME image, so it must share every
+         * file of that image (the journal store included), while each fresh image gets its own.
+         */
+        private val filesByStore = java.util.WeakHashMap<FakePrefs, LinkedHashMap<String, FakePrefs>>()
+
+        private fun filesFor(store: FakePrefs): LinkedHashMap<String, FakePrefs> =
+            synchronized(filesByStore) {
+                filesByStore.getOrPut(store) {
+                    LinkedHashMap<String, FakePrefs>().apply { put(GUARD_FILE, store) }
+                }
+            }
+    }
 }

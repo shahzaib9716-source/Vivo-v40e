@@ -578,6 +578,9 @@ object Remediation {
             // stored payload, not this call's. Nothing is republished (the original alert, if
             // any, was published with the stored record; recovery re-posts undelivered alerts
             // from the journal, not from here).
+            // r57-A (D7): when only ADOPTED legacy evidence exists for the id, the incoming
+            // payload is NOT available as the record — the answer says so explicitly instead of
+            // re-labeling the incoming report as the saved truth.
             is PassJournal.FinishResult.Duplicate -> {
                 Log.i(TAG, "duplicate finalization of #$passId — the stored record stands")
                 val storedReport = reportFromStored(result.completion, report, saved = true)
@@ -641,20 +644,42 @@ object Remediation {
 
     /**
      * The report of a duplicate/conflict branch: rebuilt from the STORED completion where one
-     * exists (the record — including its kind/title/body — is what stands), falling back to
-     * this call's report text only when the id carries adopted legacy evidence.
+     * exists (the record — including its kind/title/body — is what stands), falling back to an
+     * explicit "payload unavailable" report when the id carries only adopted legacy evidence.
+     *
+     * r57-A (D7): a duplicate never carries the INCOMING claims. The stored completion has no
+     * counts, facts, qualification or boot output of its own, so none of the incoming call's
+     * may survive — only what the record proves (kind/action/title/body). An older finalized id
+     * (whose stored completion slot was already superseded by a newer record) or an
+     * adopted-legacy id answers with the explicit unavailable wording, never with the incoming
+     * FIXED_VERIFIED text flagged saved.
      */
-    private fun reportFromStored(
+    internal fun reportFromStored(
         stored: PassJournal.Completion?,
         incoming: Reporter.PassReport,
         saved: Boolean
     ): Reporter.PassReport {
-        val completion = stored ?: return incoming.copy(saved = saved)
+        val completion = stored ?: return Reporter.PassReport(
+            action = Reporter.Action.ALERT_ONLY,
+            kind = Reporter.Kind.OTHER,
+            title = "Pinardin — earlier pass already recorded",
+            body = if (incoming.passId > 0L)
+                "Pass #${incoming.passId} was finalized before this result arrived; the original report text is not available."
+            else "An earlier pass is already on record; the original report text is not available.",
+            passId = incoming.passId,
+            saved = saved
+        )
         return incoming.copy(
             kind = runCatching { Reporter.Kind.valueOf(completion.kind) }.getOrDefault(incoming.kind),
             action = runCatching { Reporter.Action.valueOf(completion.action) }.getOrDefault(incoming.action),
             title = completion.title,
             body = completion.body,
+            // r57-A (D7): the stored record carries none of these — they must not be imported
+            // from the incoming call's claims.
+            qualification = "",
+            facts = emptyList(),
+            counts = "",
+            bootLine = "",
             saved = saved
         )
     }

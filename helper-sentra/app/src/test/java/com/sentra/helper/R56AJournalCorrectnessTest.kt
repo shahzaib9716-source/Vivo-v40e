@@ -62,12 +62,12 @@ class R56AJournalCorrectnessTest {
     }
 
     private fun seed(c: android.content.Context, vararg lines: String) {
-        c.prefs.data[PassJournal.KEY_BLOB] = (listOf("1") + lines).joinToString("\n")
+        c.journal.data[PassJournal.KEY_BLOB] = (listOf("1") + lines).joinToString("\n")
         PassJournal.resetProcessForTests()
     }
 
     private fun blob(c: android.content.Context): String =
-        c.prefs.data[PassJournal.KEY_BLOB] as? String ?: ""
+        c.journal.data[PassJournal.KEY_BLOB] as? String ?: ""
 
     private fun step(c: android.content.Context, byMs: Long = 2_000L) {
         mono.addAndGet(byMs)
@@ -122,7 +122,8 @@ class R56AJournalCorrectnessTest {
         val c = ctx()
         // The finish commit carries KEY_DONE_ID, so it is rejected as a whole; a second,
         // independent boot append would slip past that rejection (the fallback writer).
-        c.prefs.failWriteForKeys = setOf(PassJournal.KEY_DONE_ID)
+        // r57-A (D1): the journal's keys live in its OWN store — faults aim there.
+        c.journal.failWriteForKeys = setOf(PassJournal.KEY_DONE_ID)
 
         val result = Remediation.run(c, "boot:r56", force = true, boot = true)
 
@@ -154,7 +155,7 @@ class R56AJournalCorrectnessTest {
         val id = creditedPass(c)
         Notifier.resetPublicationForTests()
         // Every commit carrying the blob (the delivery claim among them) is rejected.
-        c.prefs.failWriteForKeys = setOf(PassJournal.KEY_BLOB)
+        c.journal.failWriteForKeys = setOf(PassJournal.KEY_BLOB)
 
         Remediation.publish(c, id, "rc2", request(c, id).report, unsaved = false)
 
@@ -162,7 +163,7 @@ class R56AJournalCorrectnessTest {
             Notifier.lastAttemptedAlert)
 
         // The fault is real and consumable: once storage recovers, the publication goes ahead.
-        c.prefs.failWriteForKeys = emptySet()
+        c.journal.failWriteForKeys = emptySet()
         Remediation.publish(c, id, "rc2", request(c, id).report, unsaved = false)
         assertNotNull(Notifier.lastAttemptedAlert)
     }
@@ -172,23 +173,23 @@ class R56AJournalCorrectnessTest {
         val c = ctx()
         val id = creditedPass(c)
         Notifier.resetPublicationForTests()
-        val deliveryStateBefore = c.prefs.data[PassJournal.KEY_DELIVERY_STATE]
-        val attemptsBefore = c.prefs.data[PassJournal.KEY_DELIVERY_ATTEMPTS]
+        val deliveryStateBefore = c.journal.data[PassJournal.KEY_DELIVERY_STATE]
+        val attemptsBefore = c.journal.data[PassJournal.KEY_DELIVERY_ATTEMPTS]
         // A cold read of the ordering state genuinely fails (a warm confirmed cache would
         // legitimately bypass storage — so restart first, then arm the read fault).
         PassJournal.resetProcessForTests()
-        c.prefs.failReadsForKey = PassJournal.KEY_BLOB
+        c.journal.failReadsForKey = PassJournal.KEY_BLOB
 
         Remediation.publish(c, id, "rc2u", request(c, id).report, unsaved = false)
 
         assertNull("ordering state unreadable ⇒ no dispatch, no state rewrite",
             Notifier.lastAttemptedAlert)
         assertEquals("the delivery record must not be touched either",
-            deliveryStateBefore, c.prefs.data[PassJournal.KEY_DELIVERY_STATE])
-        assertEquals(attemptsBefore, c.prefs.data[PassJournal.KEY_DELIVERY_ATTEMPTS])
+            deliveryStateBefore, c.journal.data[PassJournal.KEY_DELIVERY_STATE])
+        assertEquals(attemptsBefore, c.journal.data[PassJournal.KEY_DELIVERY_ATTEMPTS])
 
         // Consumable fault: recover the reads and the same publication is authorized.
-        c.prefs.failReadsForKey = null
+        c.journal.failReadsForKey = null
         PassJournal.resetProcessForTests()
         Remediation.publish(c, id, "rc2u", request(c, id).report, unsaved = false)
         assertNotNull(Notifier.lastAttemptedAlert)
@@ -199,7 +200,7 @@ class R56AJournalCorrectnessTest {
         val c = ctx()
         creditedPass(c)
         Notifier.resetPublicationForTests()
-        c.prefs.failWriteForKeys = setOf(PassJournal.KEY_BLOB)
+        c.journal.failWriteForKeys = setOf(PassJournal.KEY_BLOB)
 
         var dispatched = 0
         repeat(8) {
@@ -210,7 +211,7 @@ class R56AJournalCorrectnessTest {
 
         assertEquals("no durable claim ⇒ no dispatch at all", 0, dispatched)
 
-        c.prefs.failWriteForKeys = emptySet()
+        c.journal.failWriteForKeys = emptySet()
         Remediation.recover(c)
         assertNotNull("once the claim can be persisted the alert goes out", Notifier.lastAttemptedAlert)
     }
@@ -272,13 +273,14 @@ class R56AJournalCorrectnessTest {
         assertTrue("an eligibility change is a conflict, not a duplicate: $changedEligibility",
             changedEligibility is PassJournal.FinishResult.Conflict)
 
-        // The record is immutable either way: bound-line changes ride only the WINNING
-        // transaction, and a late replay of any shape cannot credit or rewrite the record.
+        // r57-A (D6): the digest binds the transaction-bound evidence too — a different extra
+        // sequence or boot output is a DIFFERENT payload: a conflict, never a duplicate.
         val changedExtra = PassJournal.finish(c, request(c, id, "orig", extra = listOf("misc line")))
-        assertTrue("a different bound payload answers from the stored record: $changedExtra",
-            changedExtra is PassJournal.FinishResult.Duplicate)
+        assertTrue("a different bound payload is a conflict: $changedExtra",
+            changedExtra is PassJournal.FinishResult.Conflict)
         val changedBoot = PassJournal.finish(c, request(c, id, "orig", bootLine = "boot said other things"))
-        assertTrue(changedBoot is PassJournal.FinishResult.Duplicate)
+        assertTrue("a different boot output is a conflict: $changedBoot",
+            changedBoot is PassJournal.FinishResult.Conflict)
 
         val faithful = PassJournal.finish(c, request(c, id, "orig"))
         assertTrue("a byte-faithful replay stays a duplicate: $faithful",
@@ -293,7 +295,8 @@ class R56AJournalCorrectnessTest {
         val c = ctx()
         c.dpm.deviceOwner = true
         // The START cannot be reserved ⇒ the whole boot bootstrap must stay passive.
-        c.prefs.failWriteForKeys = setOf(PassJournal.KEY_START_ID, PassJournal.KEY_START_MS)
+        // r57-A (D1): the START keys live in the journal's OWN store.
+        c.journal.failWriteForKeys = setOf(PassJournal.KEY_START_ID, PassJournal.KEY_START_MS)
 
         BootReceiver().bootstrap(c, "android.intent.action.BOOT_COMPLETED")
 
@@ -301,7 +304,7 @@ class R56AJournalCorrectnessTest {
             c.dpm.uninstallBlockCount() == 0)
 
         // The fault is real: with storage recovered the boot pass still hardens (post-START).
-        c.prefs.failWriteForKeys = emptySet()
+        c.journal.failWriteForKeys = emptySet()
         BootReceiver().bootstrap(c, "android.intent.action.BOOT_COMPLETED")
         assertTrue("hardening itself stays intact after the START: ${c.dpm.uninstallBlocksText()}",
             c.dpm.uninstallBlockCount() > 0)
@@ -312,24 +315,24 @@ class R56AJournalCorrectnessTest {
     @Test
     fun `rc4 - the dashboard renders the confirmed journal, never a rejected mirror write`() {
         val c = ctx()
-        c.prefs.memoryFirst = true                     // platform semantics: memory first, disk lags
+        c.journal.memoryFirst = true                    // platform semantics: memory first, disk lags
         Settings.Secure.masterRow = 0
         val id = PassJournal.nextId(c)
 
-        // The finish commit is rejected as a whole (the blob carries the fault) — but on a
-        // memory-first store its staged mirror values stay readable in memory afterwards, and
-        // no delivery claim can heal them (finish never succeeded ⇒ nothing republishes).
-        c.prefs.failWriteForKeys = setOf(PassJournal.KEY_BLOB)
+        // The finish commit is rejected as a whole (the blob carries the fault) — its staged
+        // journal-store values stay in memory only.
+        c.journal.failWriteForKeys = setOf(PassJournal.KEY_BLOB)
         val result = PassJournal.finish(c, request(c, id, "rejected"))
-        c.prefs.failWriteForKeys = emptySet()
+        c.journal.failWriteForKeys = emptySet()
         assertTrue(result is PassJournal.FinishResult.Rejected)
 
-        // The mirrors really did drift ahead of the confirmed journal (that is the hazard)…
-        assertEquals("memory says one credited pass, the journal recorded none",
-            "1", c.prefs.data[EventLog.KEY_FIX_COUNT])
+        // r57-A (D1): the legacy EventLog mirror is written only by a SUCCESSFUL transaction —
+        // it can lag behind, but it never runs ahead of the confirmed journal…
+        assertEquals("the mirror holds exactly the confirmed count",
+            "0", c.prefs.data[EventLog.KEY_FIX_COUNT])
         assertTrue(PassJournal.readCompletion(c) is PassJournal.Read.Absent)
 
-        // …yet the dashboard must render ONLY the confirmed journal snapshot.
+        // …and the dashboard renders ONLY the confirmed journal snapshot.
         val dash = PassJournal.dashboard(c)
         assertEquals("count comes from the journal", PassJournal.state(c).fixCount, dash.fixCount)
         assertNull("no completion exists — none may be rendered", dash.completed)
@@ -340,7 +343,7 @@ class R56AJournalCorrectnessTest {
     /* ================================================================== RM5 */
 
     @Test
-    fun `rm5 - an unreadable legacy history is imported incomplete with its evidence intact`() {
+    fun `rm5 - an unreadable legacy history refuses migration with its evidence intact`() {
         val c = ctx()
         val legacy = RingLog.encode(listOf("older evidence line"))
         c.prefs.data[EventLog.KEY] = legacy
@@ -350,31 +353,39 @@ class R56AJournalCorrectnessTest {
         PassJournal.resetProcessForTests()
 
         val report = Remediation.run(c, "legacy-fault", force = true)!!.report!!
-        c.prefs.failReadsForKey = null                  // the fault clears…
 
         assertFalse("the pass itself is unsaved", report.saved)
         assertEquals("the original history bytes were never deleted", legacy, c.prefs.data[EventLog.KEY])
-        assertTrue("no dead pass may be acknowledged without evidence: ${blob(c)}",
-            blob(c).contains("\nnoted=0\n"))
-        assertFalse("reconciliation stays open until the evidence can land",
+        // r57-A (D4): the migration is REFUSED — nothing was adopted, cached or committed.
+        assertTrue("no replacement state exists", blob(c).isEmpty())
+        assertFalse("reconciliation stays open while the evidence is unreadable",
             PassJournal.reconcile(c, mono.get()))
-        assertTrue("…but when it clears, the original ring is still there",
+        c.prefs.failReadsForKey = null                  // the fault clears…
+        // …and the migration is retried: the ring is adopted intact.
+        PassJournal.resetProcessForTests()
+        assertTrue(PassJournal.reconcile(c, mono.get()))
+        assertTrue("…the original ring is preserved inside the adopted journal",
             EventLog.list(c).contains("older evidence line"))
     }
 
     @Test
     fun `rm5 - a truncated blob without its history field fails closed`() {
         val c = ctx()
-        // No `history=` line at all: the history evidence is INCOMPLETE.
-        seed(c, "boot=1", "seq=0", "last=1000002", "schema=1", "count=3", "countEver=1",
+        // No `history=` line at all: the history evidence is INCOMPLETE. (The rest of the
+        // record is complete, so the failure is the missing field itself.)
+        seed(c, "boot=1", "seq=0", "last=1000002", "schema=1", "legacy=", "legacyKnown=1",
+            "count=3", "countEver=1", "dedup=1", "fin=", "noted=0", "alertPosted=0",
+            "delivery=0:NONE:0", "lastRunMs=0", "creditId=0", "logMono=0",
             "res=1000002", "pending=1000002:1")
 
         val res = PassJournal.finish(c, request(c, 1_000_002L, "trunc"))
 
         assertTrue("credit without readable history evidence is refused: $res",
             res is PassJournal.FinishResult.Indeterminate)
-        assertEquals("the total does not move", 3, PassJournal.state(c).fixCount)
-        assertTrue(PassJournal.readCompletion(c) is PassJournal.Read.Absent)
+        assertNull("the total is unreadable with the record — never re-read from a mirror",
+            PassJournal.state(c).fixCount)
+        assertTrue("no usable completion exists",
+            PassJournal.readCompletion(c) !is PassJournal.Read.Present)
     }
 
     @Test
@@ -472,8 +483,10 @@ class R56AJournalCorrectnessTest {
     @Test
     fun `rm7 - credit evidence without a total stays unavailable and uncredited`() {
         val c = ctx()
-        seed(c, "boot=1", "seq=1", "last=1000002", "schema=1", "countEver=1",
-            "finL=1000001", "res=1000002", "pending=1000002:1", "history=")
+        seed(c, "boot=1", "seq=1", "last=1000002", "schema=1", "legacy=", "legacyKnown=0",
+            "count=", "countEver=1", "dedup=1", "fin=", "finL=1000001", "res=1000002",
+            "pending=1000002:1", "history=", "noted=0", "alertPosted=0", "delivery=0:NONE:0",
+            "lastRunMs=0", "creditId=0", "logMono=0")
 
         val res = PassJournal.finish(c, request(c, 1_000_002L, "evidence"))
 
@@ -495,7 +508,7 @@ class R56AJournalCorrectnessTest {
         // The START lands; the finish commit and everything after it are rejected: the pass's
         // reservation stays outstanding and NO in-memory-only flag survives the restart.
         Settings.Secure.masterRow = 0
-        c.prefs.failWritesFromWrite = c.prefs.writes + 1
+        c.journal.failWritesFromWrite = c.journal.writes + 1
         mono.addAndGet(2_000L)
         val rejected = Remediation.run(c, "unsaved", force = true)!!
         assertFalse((rejected as Remediation.PassResult.Completed).report.saved)
@@ -508,7 +521,7 @@ class R56AJournalCorrectnessTest {
 
         // The break is consumed by the next recorded line: steady state returns.
         Settings.Secure.masterRow = 1
-        c.prefs.failWritesFromWrite = Int.MAX_VALUE
+        c.journal.failWritesFromWrite = Int.MAX_VALUE
         step(c)
         assertTrue(EventLog.list(c).size > anchored)
         PassJournal.resetProcessForTests()

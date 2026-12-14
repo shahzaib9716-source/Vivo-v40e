@@ -53,7 +53,7 @@ class JournalOrderingTest {
     }
 
     private fun seed(c: android.content.Context, vararg lines: String) {
-        c.prefs.data[PassJournal.KEY_BLOB] = (listOf("1") + lines).joinToString("\n")
+        c.journal.data[PassJournal.KEY_BLOB] = (listOf("1") + lines).joinToString("\n")
         PassJournal.resetProcessForTests()
     }
 
@@ -109,7 +109,7 @@ class JournalOrderingTest {
         // r56-B (RM10): the fault is SELECTIVE — only the completion commit (whose record
         // carries KEY_DONE_ID) dies. Earlier and later writes survive, so the fixture really
         // isolates "the completion could not land" instead of switching storage off entirely.
-        c.prefs.failWriteForKeys = setOf(PassJournal.KEY_DONE_ID)
+        c.journal.failWriteForKeys = setOf(PassJournal.KEY_DONE_ID)
 
         val result = Remediation.run(c, "boot:TEST", force = true, boot = true)
 
@@ -123,7 +123,7 @@ class JournalOrderingTest {
 
         // The fault was real, not a storage blackout: once cleared, the next boot pass
         // records normally — including its pass-owned boot line.
-        c.prefs.failWriteForKeys = emptySet()
+        c.journal.failWriteForKeys = emptySet()
         mono.addAndGet(2_000L)
         val next = Remediation.run(c, "boot:TEST-2", force = true, boot = true)
         assertTrue("storage recovered ⇒ the retry completes: $next",
@@ -136,7 +136,9 @@ class JournalOrderingTest {
         val c = ctx()
         // historyKnown=0 with a readable finish elsewhere: the record can be written but the
         // history it should carry cannot be trusted.
-        seed(c, "boot=1", "seq=0", "last=1000001", "schema=1", "count=3", "countEver=1",
+        seed(c, "boot=1", "seq=0", "last=1000001", "schema=1", "legacy=", "legacyKnown=1",
+            "count=3", "countEver=1", "dedup=1", "fin=", "noted=0", "alertPosted=0",
+            "delivery=0:NONE:0", "lastRunMs=0", "creditId=0", "logMono=0",
             "pending=1000002:1", "historyKnown=0", "history=")
         c.prefs.data[EventLog.KEY_FIX_COUNT] = "3"
 
@@ -220,13 +222,13 @@ class JournalOrderingTest {
         // storage entirely — the fault would stay armed forever and the guard's retry-once
         // contract would go untested. Cool the journal first, then arm exactly one read fault.
         PassJournal.resetProcessForTests()
-        val readsBefore = c.prefs.reads
-        c.prefs.failNextReadOnce = true
+        val readsBefore = c.journal.reads
+        c.journal.failNextReadOnce = true
         Remediation.publish(c, older, "older", request(c, older, "older").report, unsaved = false)
 
-        assertFalse("the one-shot fault really fired and was consumed", c.prefs.failNextReadOnce)
-        assertTrue("the guard read storage (fault + retry), not its cache: ${c.prefs.reads - readsBefore}",
-            c.prefs.reads - readsBefore >= 2)
+        assertFalse("the one-shot fault really fired and was consumed", c.journal.failNextReadOnce)
+        assertTrue("the guard read storage (fault + retry), not its cache: ${c.journal.reads - readsBefore}",
+            c.journal.reads - readsBefore >= 2)
         assertNull("the retried read still sees the newer pass", Notifier.lastAttemptedAlert)
         assertEquals(newer, PassJournal.delivery(c).id)
     }
@@ -268,7 +270,7 @@ class JournalOrderingTest {
         val id = PassJournal.nextId(c)
         assertTrue(PassJournal.finish(c, request(c, id, "retry")) is PassJournal.FinishResult.Saved)
 
-        c.prefs.failAlternateWritesFrom = c.prefs.writes + 1
+        c.journal.failAlternateWritesFrom = c.journal.writes + 1
         repeat(PassJournal.MAX_DELIVERY_ATTEMPTS + 2) { Remediation.recover(c) }
 
         assertEquals("the cap counts the DURABLE attempt claims, unconfirmed posts included",
@@ -341,10 +343,10 @@ class JournalOrderingTest {
         val lines = EventLog.list(c).size
 
         // A rejected commit: the pass produced a result the store never took.
-        c.prefs.failWriteForKeys = setOf(PassJournal.KEY_DONE_ID)
+        c.journal.failWriteForKeys = setOf(PassJournal.KEY_DONE_ID)
         mono.addAndGet(2_000L)
         Remediation.run(c, "unsaved")
-        c.prefs.failWriteForKeys = emptySet()
+        c.journal.failWriteForKeys = emptySet()
 
         mono.addAndGet(2_000L)
         Remediation.run(c, "after-unsaved")
@@ -425,7 +427,7 @@ class JournalOrderingTest {
         assertTrue("the parked pass itself still completed", Remediation.lastPassReport?.saved == true)
 
         // Not started (no durable START) is a FAILED pass, not a completed one and not a skip.
-        c.prefs.failWriteForKeys = setOf(PassJournal.KEY_START_ID)
+        c.journal.failWriteForKeys = setOf(PassJournal.KEY_START_ID)
         val failed = Remediation.run(c, "nostart", force = true)
         assertTrue("a refused START is failed: $failed", failed is Remediation.PassResult.Failed)
         assertNotNull("a failed pass still has words to show", failed.report)
@@ -468,13 +470,13 @@ class JournalOrderingTest {
         // RM9b, real consumer chain: the START cannot be reserved (selective, later-writable
         // fault — not a storage blackout), the pass reports failed/unsaved, and it is DELIVER
         // itself that calls the durable breakStableStreak(app).
-        c.prefs.failWriteForKeys = setOf(PassJournal.KEY_START_ID, PassJournal.KEY_START_MS)
+        c.journal.failWriteForKeys = setOf(PassJournal.KEY_START_ID, PassJournal.KEY_START_MS)
         mono.addAndGet(2_000L)
         val failed = Remediation.run(c, "unstartable", force = true)
         assertTrue("a refused START is a failed pass: $failed", failed is Remediation.PassResult.Failed)
         assertFalse((failed as Remediation.PassResult.Failed).report!!.saved)
         assertTrue(Remediation.lastPassUnsaved)
-        c.prefs.failWriteForKeys = emptySet()
+        c.journal.failWriteForKeys = emptySet()
 
         PassJournal.resetProcessForTests()                      // every in-process flag dies
         mono.addAndGet(10_000L)                                 // inside the throttle window
