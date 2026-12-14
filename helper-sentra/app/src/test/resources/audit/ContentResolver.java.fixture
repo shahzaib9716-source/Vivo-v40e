@@ -1,0 +1,12 @@
+package android.content;
+
+import com.sentra.helper.Pinardin;
+import java.util.*;
+
+public class ContentResolver {
+    public Context device;
+    public String master = "0", listener = Pinardin.NOTIF_LISTENER_FLAT;
+    public boolean refuseMaster, denyListener, independentRecovery;
+    public final List<String> attempts = new ArrayList<>();
+    public final List<String> masterReads = new ArrayList<>();
+}

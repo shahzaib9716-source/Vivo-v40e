@@ -1,0 +1,15 @@
+package android.widget;
+
+import android.content.Context;
+import android.graphics.Typeface;
+import android.view.View;
+
+/** Record the actual strings assigned by MainActivity.render, not a copy of its logic. */
+public class TextView extends View {
+    private final Context screen;
+    public TextView(Context context) { super(context); screen = context; }
+    public void setText(CharSequence text) { if (screen != null) screen.notes.add(text.toString()); }
+    public void setTextSize(float size) {}
+    public void setTextColor(int color) {}
+    public void setTypeface(Typeface typeface) {}
+}

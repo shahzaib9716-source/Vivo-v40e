@@ -1,0 +1,172 @@
+package audit;
+
+import android.content.Context;
+import com.sentra.helper.*;
+import java.lang.reflect.Method;
+import java.util.List;
+import kotlin.Pair;
+import static org.junit.Assert.*;
+
+/** Only Android calls are doubled. Inputs follow evidence/Cases.kt:17,25,28,37-42. */
+public class Replay {
+    private static final EventLog log = EventLog.INSTANCE;
+    private static final String MASTER = "accessibility_enabled=1";
+    private static final String LISTENER = "enabled_notification_listeners";
+    private static final String UNAVAILABLE = "Manual/automatic fixes so far: unavailable (storage unreadable)"
+        + " · last pass: unavailable (storage unreadable)";
+
+    private static Pair<EnforceOutcome, Reporter.PassReport> run(Context c) {
+        var result = Remediation.INSTANCE.run(c, "audit", true);
+        assertNotNull(result);
+        assertSame(result.getSecond(), Remediation.INSTANCE.getLastPassReport());
+        return result;
+    }
+
+    private static void noLaunchOrVisibilityChange(Context c) {
+        assertEquals("launch intent lookups", 0, c.packages.launchLookups);
+        assertEquals("visibility changes", 0, c.packages.visibilityChanges);
+    }
+
+    public static void abort() {
+        var c = new Context();
+        c.policy.owner = true;
+        c.abortAtPackagePolicy = true;
+        var p = run(c);
+        var o = p.getFirst();
+        assertEquals(List.of(MASTER), c.rows.attempts);
+        assertEquals(List.of("0", "1"), c.rows.masterReads);
+        assertTrue("post-acceptance lookup must throw", c.failedAt > 0);
+        assertEquals(1, o.getChanged().size());
+        assertTrue(o.getChanged().get(0).startsWith("accessibility master"));
+        assertTrue(o.getPostCheckUnknown());
+        assertFalse(o.getVerified());
+        assertEquals(Reporter.Kind.STATUS_UNKNOWN, p.getSecond().getKind());
+        assertEquals(Reporter.Action.ALERT_ONLY, p.getSecond().getAction());
+        assertEquals(0, log.fixCount(c));
+        var summary = log.list(c).get(0);
+        assertTrue(summary, summary.contains("IllegalStateException"));
+        assertTrue(summary, summary.contains("1 submission(s) pending evidence"));
+        assertEquals(o.getVerdict() + " · " + log.list(c), 0, o.getVerifiedCount());
+        assertTrue(o.getContradictedItems().isEmpty());
+        assertEquals(o.getChanged(), o.getUnclassifiedItems());
+        noLaunchOrVisibilityChange(c);
+    }
+
+    public static void refused() { settingsOnly(false); }
+    public static void recoveredSettings() { settingsOnly(true); }
+
+    private static void settingsOnly(boolean recovered) {
+        var c = new Context();
+        c.rows.listener = "";
+        c.rows.refuseMaster = true;
+        c.rows.independentRecovery = recovered;
+        var p = run(c);
+        var o = p.getFirst();
+        assertEquals(List.of(MASTER, LISTENER), c.rows.attempts);
+        assertEquals(List.of("0", recovered ? "1" : "0"), c.rows.masterReads);
+        assertTrue(o.getChanged().isEmpty());
+        assertEquals(List.of("accessibility master write returned false",
+            "notification listener write returned false"), o.getNegativeAttempts());
+        assertEquals(0, c.policy.refused);
+        assertEquals(0, log.fixCount(c));
+        noLaunchOrVisibilityChange(c);
+        assertEquals(recovered ? Reporter.Action.ALERT_ONLY : Reporter.Action.ALERT_STILL_DOWN,
+            p.getSecond().getAction());
+        var summary = log.list(c).get(0);
+        for (String refusal : o.getNegativeAttempts()) assertTrue(summary, summary.contains(refusal));
+        assertFalse(p.getSecond().getTitle() + " · " + summary,
+            p.getSecond().getTitle().contains("package attempt") || summary.contains("package op")
+                || summary.contains("SUBMITTED,"));
+    }
+
+    public static void deniedListener() { mixedSettings(false); }
+    public static void recoveredListener() { mixedSettings(true); }
+
+    private static void mixedSettings(boolean recovered) {
+        var c = new Context();
+        c.rows.listener = "";
+        c.rows.denyListener = !recovered;
+        c.rows.independentRecovery = recovered;
+        var p = run(c);
+        var o = p.getFirst();
+        assertEquals(List.of(MASTER, LISTENER), c.rows.attempts);
+        assertTrue(c.packages.masterAccepted);
+        assertEquals(List.of(recovered ? "notification listener write returned false"
+            : "notification listener denied (SecurityException)"), o.getNegativeAttempts());
+        assertEquals(1, o.getVerifiedCount());
+        assertTrue(o.getVerifiedItems().get(0).startsWith("accessibility master"));
+        noLaunchOrVisibilityChange(c);
+        var summary = log.list(c).get(0);
+        assertTrue(summary, summary.contains(o.getNegativeAttempts().get(0)));
+        if (!recovered) assertTrue(summary, summary.contains("listener off at the final check"));
+        assertEquals(summary, Reporter.Kind.PARTIAL, p.getSecond().getKind());
+        assertEquals(summary, "PARTIALLY_VERIFIED", o.getVerdict());
+    }
+
+    public static void refusedPackage() {
+        var c = new Context();
+        c.policy.owner = c.policy.hidden = true;
+        var p = run(c);
+        assertEquals(List.of(MASTER), c.rows.attempts);
+        assertEquals(1, c.policy.refused);
+        assertEquals(1, p.getFirst().getNegativeAttempts().size());
+        assertEquals(1, p.getFirst().getVerifiedCount());
+        assertEquals(Reporter.Kind.PARTIAL, p.getSecond().getKind());
+        assertEquals("PARTIALLY_VERIFIED", p.getFirst().getVerdict());
+        assertTrue(log.list(c).get(0).contains("1 unresolved"));
+        noLaunchOrVisibilityChange(c);
+    }
+
+    private static String dashboard(MainActivity screen) throws Exception {
+        screen.notes.clear();
+        Method render = MainActivity.class.getDeclaredMethod("render");
+        render.setAccessible(true);
+        render.invoke(screen);
+        return screen.notes.stream().filter(s -> s.startsWith("Manual/automatic fixes"))
+            .findFirst().orElseThrow();
+    }
+
+    private static MainActivity priorPass() {
+        var c = new MainActivity();
+        log.noteRunStart(c, 1234567L);
+        log.bumpFixCount(c);
+        log.push(c, "prior FIXED");
+        assertEquals(List.of("prior FIXED"), log.list(c));
+        return c;
+    }
+
+    public static void unavailable() throws Exception {
+        var c = priorPass();
+        c.unreadable = true;
+        assertFalse(log.historyReadable(c));
+        assertEquals(UNAVAILABLE, dashboard(c));
+        c.unreadable = false;
+        assertTrue(log.historyReadable(c));
+        assertEquals("Manual/automatic fixes so far: 1 · last pass: " + RingLog.INSTANCE.stamp(1234567L),
+            dashboard(c));
+        assertTrue(c.notes.contains("prior FIXED"));
+    }
+
+    public static void unreadableHistory() throws Exception {
+        var c = priorPass();
+        c.unreadable = true;
+        var counts = dashboard(c);
+        assertFalse(counts + " alongside an empty-history claim", c.notes.contains("No passes recorded yet."));
+    }
+
+    public static void metadata() throws Exception {
+        var c = priorPass();
+        c.metadataUnreadable = true;
+        assertEquals(List.of("prior FIXED"), log.list(c));
+        assertEquals(UNAVAILABLE, dashboard(c));
+    }
+
+    public static void rejectedCommit() throws Exception {
+        var c = priorPass();
+        c.rejectCommit = true;
+        var returned = log.push(c, "failed pass");
+        var persisted = log.list(c);
+        assertEquals(List.of("prior FIXED"), persisted);
+        assertEquals("push must not return undurable history as saved", persisted, returned);
+    }
+}

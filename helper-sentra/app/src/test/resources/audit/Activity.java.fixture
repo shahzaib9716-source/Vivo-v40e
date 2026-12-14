@@ -1,0 +1,16 @@
+package android.app;
+
+import android.content.Context;
+import android.content.res.Resources;
+import android.util.DisplayMetrics;
+import android.view.View;
+
+public class Activity extends Context {
+    @SuppressWarnings("deprecation")
+    public Resources getResources() {
+        return new Resources(null, null, null) {
+            public DisplayMetrics getDisplayMetrics() { return new DisplayMetrics(); }
+        };
+    }
+    public void setContentView(View view) {}
+}

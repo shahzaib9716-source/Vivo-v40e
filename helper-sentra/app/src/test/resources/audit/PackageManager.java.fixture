@@ -1,0 +1,15 @@
+package android.content.pm;
+
+import android.content.*;
+
+public class PackageManager {
+    public boolean masterAccepted, checkedAfterAcceptance;
+    public int launchLookups, visibilityChanges;
+    public PackageInfo getPackageInfo(String pkg, int flags) {
+        checkedAfterAcceptance = masterAccepted;
+        return new PackageInfo();
+    }
+    public int getComponentEnabledSetting(ComponentName name) { return 1; }
+    public Intent getLaunchIntentForPackage(String pkg) { launchLookups++; return null; }
+    public void setComponentEnabledSetting(ComponentName name, int value, int flags) { visibilityChanges++; }
+}

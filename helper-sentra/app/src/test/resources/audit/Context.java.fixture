@@ -1,0 +1,69 @@
+package android.content;
+
+import android.app.admin.DevicePolicyManager;
+import android.content.pm.PackageManager;
+import java.lang.reflect.Proxy;
+import java.util.*;
+
+/** Per-case Android boundary. Nothing here can start an activity or change a device. */
+public class Context {
+    public final DevicePolicyManager policy = new DevicePolicyManager();
+    public final ContentResolver rows = new ContentResolver();
+    public final PackageManager packages = new PackageManager();
+    public final List<String> notes = new ArrayList<>();
+    public final Map<String, Object> data = new HashMap<>();
+    public boolean unreadable, rejectCommit, abortAtPackagePolicy;
+    public boolean metadataUnreadable;
+    public int policyReads, failedAt;
+
+    public Context getApplicationContext() { return this; }
+    public String getPackageName() { return "mock.application"; }
+    public ContentResolver getContentResolver() { return rows; }
+    public PackageManager getPackageManager() { return packages; }
+    public int checkSelfPermission(String permission) { return 0; }
+    public Object getSystemService(Class<?> type) {
+        if (type != DevicePolicyManager.class) return null;
+        ++policyReads;
+        // Cases.kt:28. Inject once at the policy lookup after package discovery, not
+        // at an arbitrary index. Both the initial and final health reads stay usable.
+        if (abortAtPackagePolicy && packages.checkedAfterAcceptance && failedAt == 0) {
+            failedAt = policyReads;
+            throw new IllegalStateException("DPM unavailable");
+        }
+        return policy;
+    }
+
+    public Context() { rows.device = this; }
+    public SharedPreferences getSharedPreferences(String file, int mode) {
+        if (unreadable) throw new IllegalStateException("storage unavailable");
+        return (SharedPreferences) Proxy.newProxyInstance(getClass().getClassLoader(),
+            new Class<?>[]{SharedPreferences.class}, (p, method, args) -> {
+                switch (method.getName()) {
+                    case "getString": case "getLong": case "getBoolean":
+                        if (metadataUnreadable && (args[0].equals("enforcement_fix_count") ||
+                                args[0].equals("enforcement_last_run_ms"))) {
+                            throw new IllegalStateException("metadata unavailable");
+                        }
+                        return data.getOrDefault(args[0], args[1]);
+                    case "edit": return editor();
+                    default: throw new UnsupportedOperationException(method.getName());
+                }
+            });
+    }
+
+    private SharedPreferences.Editor editor() {
+        Map<String, Object> staged = new HashMap<>();
+        return (SharedPreferences.Editor) Proxy.newProxyInstance(getClass().getClassLoader(),
+            new Class<?>[]{SharedPreferences.Editor.class}, (p, method, args) -> {
+                switch (method.getName()) {
+                    case "putString": case "putLong": case "putBoolean":
+                        staged.put((String) args[0], args[1]); return p;
+                    case "commit":
+                        if (rejectCommit) return false;
+                        data.putAll(staged); return true;
+                    case "apply": data.putAll(staged); return null;
+                    default: throw new UnsupportedOperationException(method.getName());
+                }
+            });
+    }
+}

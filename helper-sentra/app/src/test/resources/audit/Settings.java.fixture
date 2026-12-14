@@ -1,0 +1,37 @@
+package android.provider;
+
+import android.content.ContentResolver;
+import com.sentra.helper.Pinardin;
+
+public class Settings {
+    public static class Secure {
+        public static String getString(ContentResolver rows, String key) {
+            switch (key) {
+                case "accessibility_enabled":
+                    // A separate actor may restore the row before the final observation.
+                    if (rows.independentRecovery && !rows.masterReads.isEmpty()) rows.master = "1";
+                    rows.masterReads.add(rows.master);
+                    return rows.master;
+                case "enabled_accessibility_services": return Pinardin.SERVICE_FLAT;
+                case "enabled_notification_listeners":
+                    if (rows.independentRecovery && rows.attempts.contains(key)) {
+                        return Pinardin.NOTIF_LISTENER_FLAT;
+                    }
+                    return rows.listener;
+                default: throw new IllegalArgumentException(key);
+            }
+        }
+        public static boolean putInt(ContentResolver rows, String key, int value) {
+            rows.attempts.add(key + "=" + value);
+            if (rows.refuseMaster) return false;
+            rows.master = Integer.toString(value);
+            rows.device.packages.masterAccepted = true;
+            return true;
+        }
+        public static boolean putString(ContentResolver rows, String key, String value) {
+            rows.attempts.add(key);
+            if (rows.denyListener) throw new SecurityException("denied");
+            return false;
+        }
+    }
+}
