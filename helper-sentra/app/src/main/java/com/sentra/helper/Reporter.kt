@@ -253,10 +253,12 @@ object Reporter {
             // r43/A2-residual: a refusal/failure attempt in THIS pass's history means the
             // quiet-cancel arm may NOT silently swallow it as a routine healthy check.
             if (finalized.negativeAttempts.isNotEmpty()) {
+                // r44b (audit replay): domain-agnostic wording — settings refusals triggered
+                // this arm too, so 'package attempt' misattributed the diagnosis.
                 return Decision(Action.ALERT_ONLY,
-                    "Pinardin healthy but a package attempt needs review",
+                    "Pinardin healthy but an attempt needs review",
                     "negative attempt recorded this pass — check the dashboard",
-                    Kind.SUBMITTED_INCONCLUSIVE, "attempted package op not applied (observed)")
+                    Kind.NEGATIVE_ATTEMPTS_REVIEW, "an attempted write/op was not applied")
             }
             // r33: healthy-CANCEL also requires a certain suspension read.
             if (suspensionCertaintyUnknown) {
@@ -286,7 +288,12 @@ object Reporter {
     enum class Kind {
         OK_HEALTHY, FIXED_VERIFIED, SETTINGS_ONLY_VERIFIED, PARTIAL, SUSPENDED_CURRENT,
         SUSPENSION_UNCONFIRMED, SUBMITTED_INCONCLUSIVE, STATUS_UNKNOWN, PROTECTION_OFF,
-        LISTENER_OFF, ADMIN_OFF, OTHER
+        LISTENER_OFF, ADMIN_OFF,
+
+        /** r44b: negative attempt(s) on an otherwise-healthy pass — non-quiet review alert. */
+        NEGATIVE_ATTEMPTS_REVIEW,
+
+        OTHER
     }
 
     // ---- P0-01: typed evidence axes. Every surface can name WHICH KIND of claim a sentence

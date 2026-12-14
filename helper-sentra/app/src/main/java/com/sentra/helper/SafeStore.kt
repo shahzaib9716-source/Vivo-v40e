@@ -48,6 +48,14 @@ object SafeStore {
         asText.toLongOrNull() ?: fallback
     }
 
+    /** r44b: key-present probe (false = never written OR storage unusable). */
+    fun contains(context: Context, key: String): Boolean = try {
+        prefs(context)?.contains(key) ?: false
+    } catch (t: Throwable) {
+        Log.w(TAG, "contains($key) failed", t)
+        false
+    }
+
     fun putLong(context: Context, key: String, value: Long): Boolean = try {
         val editor = prefs(context)?.edit() ?: return false.also { Log.w(TAG, "putLong($key): prefs unavailable") }
         editor.putLong(key, value).apply()
@@ -102,9 +110,13 @@ object EventLog {
         SafeStore.getString(context, KEY, "\u0000MISSING") != "\u0000MISSING"
 
     fun push(context: Context, entry: String): List<String> {
-        val next = RingLog.append(list(context), entry)
-        SafeStore.putStringBlocking(context, KEY, RingLog.encode(next))
-        return next
+        val prior = list(context)
+        val next = RingLog.append(prior, entry)
+        // r44b (audit replay): a rejected commit must NOT be returned as if it persisted —
+        // the caller (and every assertion about durable history) relies on the return value
+        // mirroring reality.
+        val saved = SafeStore.putStringBlocking(context, KEY, RingLog.encode(next))
+        return if (saved) next else prior
     }
 
     fun noteRunStart(context: Context, nowMs: Long) {
@@ -114,11 +126,29 @@ object EventLog {
     fun lastRun(context: Context): Long = SafeStore.getLong(context, KEY_LAST, 0L)
 
     fun bumpFixCount(context: Context): Int {
-        val next = fixCount(context) + 1
-        SafeStore.putString(context, KEY_FIX_COUNT, next.toString())
-        return next
+        // r44b (audit replay): increment only on a READABLE prior; a corrupted/unreadable
+        // counter must never be silently reset to 1. A READABLE absent key is a genuine
+        // zero (fresh install), not an unknown.
+        val current = SafeStore.getString(context, KEY_FIX_COUNT, "\u0000MISSING")
+        val prior = when (current) {
+            "\u0000MISSING" -> 0
+            else -> current.toIntOrNull() ?: return 0 // corrupt/unreadable — refuse destructive reset
+        }
+        val next = prior + 1
+        val saved = SafeStore.putString(context, KEY_FIX_COUNT, next.toString())
+        return if (saved) next else prior
     }
+
+    /** r44b: count readable? distinguishing genuine 0 from an unreadable counter. */
+    fun fixCountReadable(context: Context): Boolean =
+        SafeStore.getString(context, KEY_FIX_COUNT, "\u0000MISSING") != "\u0000MISSING"
 
     fun fixCount(context: Context): Int =
         SafeStore.getString(context, KEY_FIX_COUNT, "0").toIntOrNull() ?: 0
+
+    /** r44b: last-run readable? for the dashboard's honest 'unavailable' rendering.
+     *  Reads through getLong with a sentinel rather than contains(): an unreadable value
+     *  (fault thrown from the getter, not the map) still has to surface as unreadable. */
+    fun lastRunReadable(context: Context): Boolean =
+        SafeStore.getLong(context, KEY_LAST, -1L) != -1L
 }

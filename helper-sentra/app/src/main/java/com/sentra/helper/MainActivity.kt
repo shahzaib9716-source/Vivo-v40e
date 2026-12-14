@@ -159,20 +159,28 @@ class MainActivity : Activity() {
 
         addSection("Enforcement log (last ${RingLog.CAP})")
         val log = EventLog.list(this)
+        // r44b (audit replay): empty-vs-unreadable distinction — a failed read must never
+        // display as "No passes recorded yet" (that claims a FRESH installation).
         if (log.isEmpty()) {
-            addNote("No passes recorded yet.")
+            if (EventLog.historyReadable(this)) addNote("No passes recorded yet.")
+            else addNote("Enforcement log unavailable (storage unreadable) — previous passes cannot be displayed.")
         } else {
             log.forEach { addLogLine(it) }
         }
         val lastRun = EventLog.lastRun(this)
-        // r44/A5 (audit): unavailable storage must read as UNKNOWN, never "never"/zero.
+        // r44/A5+r44b (audit): unavailable STORAGE (history or metadata) must read as
+        // UNKNOWN, never "never"/zero — a fresh-install impression lies about lost data.
         val historyKnown = EventLog.historyReadable(this)
+        val metaKnown = EventLog.fixCountReadable(this) && EventLog.lastRunReadable(this)
         addNote(
             "Manual/automatic fixes so far: " +
-                (if (historyKnown) "${EventLog.fixCount(this)}" else "unavailable (storage unreadable)") +
+                (when {
+                    !metaKnown -> "unavailable (storage unreadable)"
+                    else -> "${EventLog.fixCount(this)}"
+                }) +
                 " · last pass: " +
                 (when {
-                    !historyKnown -> "unavailable (storage unreadable)"
+                    !metaKnown || !historyKnown -> "unavailable (storage unreadable)"
                     lastRun == 0L -> "never"
                     else -> RingLog.stamp(lastRun)
                 })

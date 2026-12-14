@@ -58,11 +58,16 @@ data class EnforceOutcome(
      */
     val verdict: String
         get() = when {
+            // r44b (audit replay): an aborted/unverifiable pass can NEVER wear a restoration
+            // banner — the pass's own submissions were never validated. WITH accepted
+            // submissions the stronger, non-success word wins (they're merely submitted);
+            // with none, the plain unknown verdict remains.
+            postCheckUnknown && changed.isNotEmpty() -> "SUBMITTED_UNVERIFIED"
+            postCheckUnknown -> "STATUS_UNKNOWN"
             verifiedItems.isNotEmpty() && contradictedItems.isEmpty() &&
                 unclassifiedItems.isEmpty() -> "RESTORED_VERIFIED"
             verifiedItems.isNotEmpty() -> "PARTIALLY_VERIFIED"
             changed.isNotEmpty() -> "SUBMITTED_UNVERIFIED"
-            postCheckUnknown -> "STATUS_UNKNOWN"
             else -> "NOTHING_TO_VERIFY"
         }
 

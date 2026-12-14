@@ -112,7 +112,8 @@ object Remediation {
             return crashed to report
         }
 
-        val harden = if (outcome.tier.isDeviceOwner) {
+        val harden = if (outcome.tier.isDeviceOwner && !outcome.postCheckUnknown) {
+            // r44b (audit replay): an aborted pass takes NO further automatic actions.
             try {
                 Enforcer.hardenIfDeviceOwner(app)
             } catch (t: Throwable) {
@@ -141,7 +142,11 @@ object Remediation {
         // (stable op IDs minted in Enforcer/Reviver) is judged by the FINAL snapshot's OWN
         // tri-state for its target — never by the aggregate criticalHealthy, never by wording.
         val reconciled = ItemVerifier.typedReconcile(outcome.ops, after)
-        val verifiedRepair = reconciled.hasVerified && after != null && !after.observationUnknown
+        // r44b (audit replay): aborted passes earn NO verification credit even when the
+        // post-pass snapshot happens to read healthy — the exception severed the causal
+        // chain between submission and final state.
+        val verifiedRepair = reconciled.hasVerified && after != null &&
+            !after.observationUnknown && !outcome.postCheckUnknown
         // r12: aggregate-restoration honesty — even a clean-sweep of submitted items is NOT a
         // "Pinardin restored" claim while the final snapshot affirmatively shows a critical
         // field still DOWN (e.g. verified listener but blocked component/master).
@@ -243,13 +248,19 @@ object Remediation {
         val finalized = outcome.copy(
             verified = verifiedRepair && !(outcome.postCheckUnknown && after != null && !after.observationUnknown),
             postCheckUnknown = after == null || after.observationUnknown || outcome.postCheckUnknown,
-            verifiedItems = reconciled.verified,
+            // r44b (audit replay): an aborted pass's reconciled-'verified' items are NOT
+            // credit — the exception severed submission→state causality. They demote to
+            // UNRESOLVED (conserving accounting: every submission stays in a partition, the
+            // sum equals the accepted submissions), and get zero verification weight.
+            verifiedItems = if (outcome.postCheckUnknown) emptyList() else reconciled.verified,
             contradictedItems = reconciled.contradicted,
-            // r43 (audit): refused/failed package attempts = RESOLVED-NEGATIVE evidence; they
-            // join unclassifiedItems so a mixed pass (verified setting + refused package op)
-            // can NEVER qualify for the clean-sweep FIXED_VERIFIED branch.
-            unclassifiedItems = reconciled.unverified +
-                outcome.blocked.filter { it.contains("(attempted") },
+            // r44b (audit replay): use the STRUCTURED negatives — the '(attempted' prose
+            // marker missed settings write-refusals, letting a denied listener ride a
+            // FIXED_VERIFIED banner. Package negatives live here too.
+            unclassifiedItems =
+                if (outcome.postCheckUnknown) reconciled.verified + reconciled.unverified +
+                    outcome.negativeAttempts
+                else reconciled.unverified + outcome.negativeAttempts,
             // P0-01: the launch axis travels inside the frozen result.
             launchOutcome = launchFact
         )
@@ -324,6 +335,8 @@ object Remediation {
             Reporter.Kind.SUSPENSION_UNCONFIRMED -> "SUSPENSION STATE UNCONFIRMED"
             Reporter.Kind.SUBMITTED_INCONCLUSIVE ->
                 "SUBMITTED, verification inconclusive"
+            Reporter.Kind.NEGATIVE_ATTEMPTS_REVIEW ->
+                "ATTEMPT(S) NOT APPLIED — review advised"
             Reporter.Kind.STATUS_UNKNOWN ->
                 // r23: keep the attempt visible without implying success.
                 "STATUS UNKNOWN (cause not determined)" +
