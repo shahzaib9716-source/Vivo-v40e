@@ -7,8 +7,12 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -102,8 +106,10 @@ class JournalOrderingTest {
     @Test
     fun `a rejected pass commit records neither its boot line nor a completion`() {
         val c = ctx()
-        // Storage refuses the whole commit: even the best-effort boot append cannot land.
-        c.prefs.failWritesFromWrite = c.prefs.writes + 1
+        // r56-B (RM10): the fault is SELECTIVE — only the completion commit (whose record
+        // carries KEY_DONE_ID) dies. Earlier and later writes survive, so the fixture really
+        // isolates "the completion could not land" instead of switching storage off entirely.
+        c.prefs.failWriteForKeys = setOf(PassJournal.KEY_DONE_ID)
 
         val result = Remediation.run(c, "boot:TEST", force = true, boot = true)
 
@@ -112,6 +118,17 @@ class JournalOrderingTest {
         assertTrue(PassJournal.readCompletion(c) is PassJournal.Read.Absent)
         assertEquals("no boot line may outlive the completion it describes", 0, bootLines(c).size)
         assertFalse((result as Remediation.PassResult.Completed).report.saved)
+        assertTrue("the START survived the completion rejection",
+            PassJournal.readStart(c) is PassJournal.Read.Present)
+
+        // The fault was real, not a storage blackout: once cleared, the next boot pass
+        // records normally — including its pass-owned boot line.
+        c.prefs.failWriteForKeys = emptySet()
+        mono.addAndGet(2_000L)
+        val next = Remediation.run(c, "boot:TEST-2", force = true, boot = true)
+        assertTrue("storage recovered ⇒ the retry completes: $next",
+            next is Remediation.PassResult.Completed && next.report.saved)
+        assertEquals("exactly the retry's boot line", 1, bootLines(c).size)
     }
 
     @Test
@@ -137,21 +154,43 @@ class JournalOrderingTest {
     fun `a paused recovery of an older pass cannot replace a newer publication`() {
         val c = ctx()
         val older = PassJournal.nextId(c)
+        assertTrue(PassJournal.finish(c, request(c, older, "older")) is PassJournal.FinishResult.Saved)
+
+        // r56-B (RM10): the paused recovery is a REAL interleaving now. The recovery claims
+        // #older (the newest pass at claim time), PARKS at notifier entry — and only while it
+        // sits there does a newer pass complete, claim and publish.
+        val atEntry = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val firstIn = AtomicBoolean(true)
+        val entryState = arrayOfNulls<String>(1)
+        Notifier.onEntry = {
+            if (firstIn.compareAndSet(true, false)) {
+                // RM10: the durable delivery state AT notifier entry — the claim went first.
+                val d = PassJournal.delivery(c)
+                entryState[0] = "${d.id}:${d.state.name}:${d.attempts}"
+                atEntry.countDown()
+                resume.await()
+            }
+        }
+        val recovery = Thread {
+            Remediation.publish(c, older, "recovery", request(c, older, "recovery").report, unsaved = false)
+        }.apply { start() }
+        assertTrue("the recovery never reached the notifier", atEntry.await(10, TimeUnit.SECONDS))
+
         val newer = PassJournal.nextId(c)
-        // #older finished, its alert was never delivered, then #newer published first.
-        PassJournal.startPass(c, 1L)
         assertTrue(PassJournal.finish(c, request(c, newer, "newer")) is PassJournal.FinishResult.Saved)
         Remediation.publish(c, newer, "newer", request(c, newer, "newer").report, unsaved = false)
-        val text = Notifier.lastAttemptedAlert
-        assertNotNull(text)
 
-        // The paused recovery of #older now resumes.
-        Notifier.resetPublicationForTests()
-        Remediation.publish(c, older, "recovery", request(c, older, "recovery").report, unsaved = false)
+        resume.countDown()
+        recovery.join(10_000)
+        assertFalse("the paused recovery finished", recovery.isAlive)
+        Notifier.onEntry = null
 
-        assertNull("the stale alert must not re-notify", Notifier.lastAttemptedAlert)
+        assertEquals("at notifier entry the attempt was durably recorded first: ${entryState[0]}",
+            "$older:ATTEMPTED:1", entryState[0])
         assertEquals("the alert slot still belongs to the newer pass", newer, PassJournal.alertStateId(c))
-        assertEquals(newer, PassJournal.delivery(c).id)
+        assertEquals("the paused (older, failed) completion must not relabel the newer claim: ${PassJournal.delivery(c)}",
+            newer, PassJournal.delivery(c).id)
     }
 
     @Test
@@ -177,11 +216,17 @@ class JournalOrderingTest {
         Remediation.publish(c, newer, "newer", request(c, newer, "newer").report, unsaved = false)
         Notifier.resetPublicationForTests()
 
-        // One transient read fault: the guard must retry once instead of treating the state as
-        // absent (which used to let #22 replace #44).
+        // r56-B (RM10): the fault must be REAL and CONSUMED. A warm confirmed cache bypasses
+        // storage entirely — the fault would stay armed forever and the guard's retry-once
+        // contract would go untested. Cool the journal first, then arm exactly one read fault.
+        PassJournal.resetProcessForTests()
+        val readsBefore = c.prefs.reads
         c.prefs.failNextReadOnce = true
         Remediation.publish(c, older, "older", request(c, older, "older").report, unsaved = false)
 
+        assertFalse("the one-shot fault really fired and was consumed", c.prefs.failNextReadOnce)
+        assertTrue("the guard read storage (fault + retry), not its cache: ${c.prefs.reads - readsBefore}",
+            c.prefs.reads - readsBefore >= 2)
         assertNull("the retried read still sees the newer pass", Notifier.lastAttemptedAlert)
         assertEquals(newer, PassJournal.delivery(c).id)
     }
@@ -198,20 +243,38 @@ class JournalOrderingTest {
         assertEquals(PassJournal.DeliveryState.ATTEMPTED, pending.state)
         assertEquals(1, pending.attempts)
         assertEquals(0L, PassJournal.alertPostedId(c))
-        assertNull("nothing is recoverable for an unposted alert", PassJournal.pendingAlert(c)?.takeIf { false })
+        // r56-B (RM10): a REAL assertion instead of the old takeIf { false } mask — an
+        // attempted-but-unposted alert IS recoverable.
+        assertNotNull("nothing is recoverable for an unposted alert", PassJournal.pendingAlert(c))
+
+        // And the platform call sees exactly that durable state at notifier entry.
+        val entryStates = mutableListOf<PassJournal.Delivery>()
+        Notifier.onEntry = { synchronized(entryStates) { entryStates += PassJournal.delivery(c) } }
+        Remediation.publish(c, id, "attempt", request(c, id, "attempt").report, unsaved = false)
+        Notifier.onEntry = null
+        assertEquals("the notifier entered with the durable ATTEMPTED record: $entryStates",
+            1, entryStates.size)
+        assertEquals(id, entryStates[0].id)
+        assertEquals(PassJournal.DeliveryState.ATTEMPTED, entryStates[0].state)
     }
 
     @Test
     fun `a rejected posted-marker write stops retrying after the cap`() {
         val c = ctx()
+        // r56-B (RM10): the platform genuinely ACCEPTS the alert — what keeps failing is the
+        // posted-marker commit after every call (alternate writes: the attempt claim lands,
+        // its confirmation never does). Not the old "no manager" shortcut.
+        c.notifications = android.app.NotificationManager()
         val id = PassJournal.nextId(c)
         assertTrue(PassJournal.finish(c, request(c, id, "retry")) is PassJournal.FinishResult.Saved)
 
-        // The delivery keeps failing (no manager): without a cap this reposts forever.
+        c.prefs.failAlternateWritesFrom = c.prefs.writes + 1
         repeat(PassJournal.MAX_DELIVERY_ATTEMPTS + 2) { Remediation.recover(c) }
 
-        assertEquals(PassJournal.MAX_DELIVERY_ATTEMPTS, PassJournal.delivery(c).attempts)
-        assertEquals(PassJournal.DeliveryState.FAILED, PassJournal.delivery(c).state)
+        assertEquals("the cap counts the DURABLE attempt claims, unconfirmed posts included",
+            PassJournal.MAX_DELIVERY_ATTEMPTS, PassJournal.delivery(c).attempts)
+        assertEquals("a posted marker that never persisted is never claimed posted",
+            0L, PassJournal.alertPostedId(c))
         assertNull("exhausted — no further repost", PassJournal.pendingAlert(c))
     }
 
@@ -337,13 +400,95 @@ class JournalOrderingTest {
         val skipped = Remediation.run(c, "debounced")
         assertEquals(Remediation.PassResult.Skipped, skipped)
 
+        // r56-B (RM10): a REAL interrupted waiter instead of a constructed value. The queued
+        // pass parks on the gate; a second caller lines up BEHIND it and gets interrupted —
+        // it returns Interrupted while the parked pass itself still completes and credits.
+        val gate = CountDownLatch(1)
+        Remediation.passGate = gate
+        val parked = Thread { Remediation.run(c, "parked", force = true) }
+        parked.start()
+        awaitState(parked, Thread.State.WAITING)          // admitted, parked before its START
+        val waiterResult = arrayOfNulls<Remediation.PassResult>(1)
+        val waiter = Thread {
+            waiterResult[0] = Remediation.run(c, "waiter", force = true)
+        }
+        waiter.start()
+        awaitState(waiter, Thread.State.WAITING, Thread.State.TIMED_WAITING) // queued in .get()
+        waiter.interrupt()
+        waiter.join(10_000)
+        gate.countDown()
+        parked.join(10_000)
+        Remediation.passGate = null
+        val r = waiterResult[0]
+        assertTrue("a genuinely interrupted waiter is Interrupted: $r", r is Remediation.PassResult.Interrupted)
+        assertEquals("waiter", (r as Remediation.PassResult.Interrupted).source)
+        assertTrue("the parked pass itself still completed", Remediation.lastPassReport?.saved == true)
+
         // Not started (no durable START) is a FAILED pass, not a completed one and not a skip.
         c.prefs.failWriteForKeys = setOf(PassJournal.KEY_START_ID)
         val failed = Remediation.run(c, "nostart", force = true)
         assertTrue("a refused START is failed: $failed", failed is Remediation.PassResult.Failed)
         assertNotNull("a failed pass still has words to show", failed.report)
+    }
 
-        assertEquals(Remediation.PassResult.Interrupted("x").copy(source = "y"),
-            Remediation.PassResult.Interrupted("y"))
+    /** r56-B: wait (bounded) for a thread to park in one of the given states. */
+    private fun awaitState(t: Thread, vararg states: Thread.State) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (System.nanoTime() < deadline) {
+            if (t.state in states) return
+            Thread.sleep(20)
+        }
+        fail("thread ${t.name} never reached $states (now: ${t.state})")
+    }
+
+    /* ----------------------------------------------------- RM9 remainder (r56-B) */
+
+    @Test
+    fun `an ordinary service request stays debounced (non-forced)`() {
+        val c = ctx()
+        // RM9a: Remediation.request defaulted to force=true, which silenced the debounce for
+        // every ordinary watcher/service trigger. The default is non-forced again.
+        val results = mutableListOf<Remediation.PassResult>()
+        val done = CountDownLatch(2)
+        Remediation.request(c, "service-one") { synchronized(results) { results += it }; done.countDown() }
+        Remediation.request(c, "service-two") { synchronized(results) { results += it }; done.countDown() }
+        assertTrue("both calls returned", done.await(10, TimeUnit.SECONDS))
+        assertTrue("the first request runs: ${results[0]}", results[0] is Remediation.PassResult.Completed)
+        assertEquals("the second request is debounced away, not forced through",
+            Remediation.PassResult.Skipped, results[1])
+    }
+
+    @Test
+    fun `an unstartable check persists its streak break across a process reset`() {
+        val c = ctx()
+        mono.addAndGet(2_000L)
+        assertTrue(Remediation.run(c, "anchor") is Remediation.PassResult.Completed)
+        val anchored = EventLog.list(c).size
+
+        // RM9b, real consumer chain: the START cannot be reserved (selective, later-writable
+        // fault — not a storage blackout), the pass reports failed/unsaved, and it is DELIVER
+        // itself that calls the durable breakStableStreak(app).
+        c.prefs.failWriteForKeys = setOf(PassJournal.KEY_START_ID, PassJournal.KEY_START_MS)
+        mono.addAndGet(2_000L)
+        val failed = Remediation.run(c, "unstartable", force = true)
+        assertTrue("a refused START is a failed pass: $failed", failed is Remediation.PassResult.Failed)
+        assertFalse((failed as Remediation.PassResult.Failed).report!!.saved)
+        assertTrue(Remediation.lastPassUnsaved)
+        c.prefs.failWriteForKeys = emptySet()
+
+        PassJournal.resetProcessForTests()                      // every in-process flag dies
+        mono.addAndGet(10_000L)                                 // inside the throttle window
+        assertTrue("the persisted break survives the process reset (RM9)",
+            PassJournal.shouldLog(c, PassJournal.HealthClass.HEALTHY))
+
+        // Consumed by the next recorded line; the steady-state throttle holds afterwards.
+        Settings.Secure.masterRow = 1
+        mono.addAndGet(2_000L)
+        Remediation.run(c, "recovery", force = true)
+        assertTrue("the recovery line landed: ${EventLog.list(c)}", EventLog.list(c).size > anchored)
+        PassJournal.resetProcessForTests()
+        mono.addAndGet(10_000L)
+        assertFalse("steady state after the break was consumed",
+            PassJournal.shouldLog(c, PassJournal.HealthClass.HEALTHY))
     }
 }

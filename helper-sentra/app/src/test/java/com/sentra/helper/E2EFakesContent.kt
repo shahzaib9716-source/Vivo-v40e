@@ -29,8 +29,19 @@ class FakePrefs : android.content.SharedPreferences {
     var failReadsForKey: String? = null
     /** One-shot read fault on the NEXT read, whatever the key. */
     var failNextReadOnce = false
+    /** Every read that reached storage (guard included) — "the read really happened" is assertable. */
+    var reads = 0
+    /**
+     * Starting at this attempted-commit INDEX, every SECOND commit attempt fails (odd
+     * offsets): the claim/acknowledgement alternation, so a durable claim can never be
+     * confirmed. Counts ATTEMPTS — a rejected commit still burns its slot, exactly like
+     * failing storage keeps its rhythm.
+     */
+    var failAlternateWritesFrom = Int.MAX_VALUE
+    private var commitAttempts = 0
 
     private fun guardRead(key: String) {
+        reads++
         if (failNextReadOnce) {
             failNextReadOnce = false
             throw IllegalStateException("storage read failed")
@@ -87,12 +98,15 @@ class FakePrefs : android.content.SharedPreferences {
         }
         override fun clear() = apply { ops.clear() }
         override fun commit(): Boolean {
+            commitAttempts++
             if (failsNow()) return false
             applyStaged(); return true
         }
-        override fun apply() { if (!failsNow()) applyStaged() }
+        override fun apply() { commitAttempts++; if (!failsNow()) applyStaged() }
         private fun failsNow() = failWrites || writes + 1 > failWritesFromWrite ||
-            ops.keys.any { it in failWriteForKeys }
+            ops.keys.any { it in failWriteForKeys } ||
+            (commitAttempts > failAlternateWritesFrom &&
+                (commitAttempts - failAlternateWritesFrom) % 2 == 1)
         private fun applyStaged() {
             // In memory-first mode the values are already in memory; only disk lags.
             if (!memoryFirst) data.putAll(ops)

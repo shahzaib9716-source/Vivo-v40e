@@ -628,10 +628,19 @@ object PassJournal {
     }
 
     /** Load (never mutate) the confirmed state; null = unreadable/invalid. */
-    private fun snapshotOf(context: Context): Snap? {
-        val store = store(context) ?: return null
+    private fun snapshotOf(context: Context): Snap? = observe(context).snap
+
+    /**
+     * r56-B (RM8): the journal state and the process-global in-flight id are captured as ONE
+     * coherent observation under the store lock — the dashboard model can no longer pair a
+     * snapshot with an in-flight id sampled at some later instant.
+     */
+    private class Observed(val snap: Snap?, val inFlightId: Long)
+
+    private fun observe(context: Context): Observed {
+        val store = store(context) ?: return Observed(null, inFlightId)
         synchronized(store.lock) {
-            return (load(context, store) as? Load.Ok)?.state
+            return Observed((load(context, store) as? Load.Ok)?.state, inFlightId)
         }
     }
 
@@ -681,7 +690,9 @@ object PassJournal {
     }
 
     fun dashboard(context: Context): Dashboard {
-        val st = snapshotOf(context)
+        val observed = observe(context)
+        val st = observed.snap
+        val inFlight = observed.inFlightId
         val doneState = when {
             st == null -> EventLog.FieldState.UNREADABLE
             st.doneMalformed -> EventLog.FieldState.INVALID
@@ -695,7 +706,6 @@ object PassJournal {
             else -> EventLog.FieldState.PRESENT
         }
         val marker = st?.pending
-        val inFlight = inFlightId
         val interrupted = st != null && marker != null && marker.id != inFlight &&
             marker.id >= (st.completed?.id ?: 0L)
         // Journal-owned history: known ⇒ present; known-empty ⇒ readable-absent; unknown
@@ -879,17 +889,29 @@ object PassJournal {
         }
     }
 
-    /** Record the outcome of the platform call that [beginDelivery] authorized. */
+    /**
+     * Record the outcome of the platform call that [beginDelivery] authorized.
+     *
+     * r56-B (RM10): a STALE completion (its pass was superseded at the claim while the platform
+     * call was in flight — the paused-recovery case) may acknowledge its own posting, but never
+     * relabel the delivery record a NEWER pass already owns.
+     */
     fun completeDelivery(context: Context, id: Long, state: DeliveryState) {
         val store = store(context) ?: return
         synchronized(store.lock) {
             val st = (load(context, store) as? Load.Ok)?.state ?: return
             val attempts = if (st.delivery.id == id) st.delivery.attempts else 1
-            val next = st.copy(
-                delivery = Delivery(id, state, attempts),
-                alertPosted = if (state == DeliveryState.ACCEPTED) maxOf(st.alertPosted, id) else st.alertPosted
-            )
-            commit(context, store, next)
+            val accepted = state == DeliveryState.ACCEPTED
+            val next = if (st.delivery.id != 0L && id < st.delivery.id) {
+                // Superseded: the newer claim stands; only the posted marker may advance.
+                st.copy(alertPosted = if (accepted) maxOf(st.alertPosted, id) else st.alertPosted)
+            } else {
+                st.copy(
+                    delivery = Delivery(id, state, attempts),
+                    alertPosted = if (accepted) maxOf(st.alertPosted, id) else st.alertPosted
+                )
+            }
+            if (next != st) commit(context, store, next)
         }
     }
 

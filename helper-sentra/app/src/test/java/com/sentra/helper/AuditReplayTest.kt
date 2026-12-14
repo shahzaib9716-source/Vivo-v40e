@@ -158,6 +158,14 @@ class AuditReplayTest {
         replay("verifiedUnsuspendWithRefusedUnhideIsPartialPackage")
     @Test fun hideClearedPositivePassConserves() = replay("hideClearedPositivePassConserves")
 
+    // ---- review 53 r56-B: RM8 honest result rendering, worker-built view model
+    @Test fun rejectedFirstPassNeverClaimsStillRecorded() =
+        replay("rejectedFirstPassNeverClaimsStillRecorded")
+    @Test fun reconciledPassWithdrawsTheUnsavedWords() =
+        replay("reconciledPassWithdrawsTheUnsavedWords")
+    @Test fun viewModelIsBuiltOffTheCallingThread() =
+        replay("viewModelIsBuiltOffTheCallingThread")
+
     // ---- r55 / P0-05: visible helper, understandable powers, notification health states
     @Test fun dashboardRendersWithNotificationsDenied() = replay("dashboardRendersWithNotificationsDenied")
     @Test fun postingFailureIsShownAsAFailedNotification() =

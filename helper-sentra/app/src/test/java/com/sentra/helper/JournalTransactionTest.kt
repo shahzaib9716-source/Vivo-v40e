@@ -129,9 +129,14 @@ class JournalTransactionTest {
         c.prefs.failReadFromWrite = 2                       // the START lands, its result is lost
         mono.addAndGet(2_000L)
         val report = Remediation.run(c, "uncertain", force = true)!!.report!!
+        val passId = report.passId
 
-        assertFalse("an unconfirmed result is never reported saved", report.saved)
-        assertTrue(Remediation.lastPassUnsaved)
+        // r56-B (RM8): the reconcile by id FOUND this pass durably recorded, so the uncertainty
+        // is cleared — "recorded" is exactly what the matching completion supports, and the
+        // unsaved mark is withdrawn instead of sticking forever.
+        assertTrue("the durable record backs the saved claim", report.saved)
+        assertFalse("reconciled ⇒ no unsaved uncertainty left", Remediation.lastPassUnsaved)
+        assertEquals(passId, Remediation.lastPassReport?.passId)
         assertNull("nothing was published for an unconfirmed result", Notifier.lastAttemptedAlert)
         assertEquals("no posted marker without a publication", 0L, PassJournal.alertPostedId(c))
         assertEquals("the write itself did land", 1, EventLog.fixCount(c))

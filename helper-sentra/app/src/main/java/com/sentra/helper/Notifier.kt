@@ -45,9 +45,23 @@ object Notifier {
     var cancelAttempts: Int = 0
         private set
 
+    /**
+     * r56-B (RM10) test seams for latch-driven publication replays. [onEntry] runs INSIDE
+     * [alert] before any platform work — the delivery state at NOTIFIER ENTRY is inspectable;
+     * [entryGate], when set, parks that caller there (a genuinely paused publication). Both
+     * are null in production and reset by [resetPublicationForTests].
+     */
+    @Volatile
+    var onEntry: (() -> Unit)? = null
+
+    @Volatile
+    var entryGate: java.util.concurrent.CountDownLatch? = null
+
     fun resetPublicationForTests() {
         lastAttemptedAlert = null
         cancelAttempts = 0
+        onEntry = null
+        entryGate = null
     }
 
     fun ensureChannels(context: Context) {
@@ -105,6 +119,9 @@ object Notifier {
     /** One-shot notice. [openSettings] deep-links the exact page that fixes it. */
     fun alert(context: Context, title: String, text: String, openSettings: Boolean = true): Delivery {
         lastAttemptedAlert = title to text
+        // r56-B (RM10) test seams: entry inspection + optional pause before any platform work.
+        onEntry?.invoke()
+        entryGate?.await()
         try {
             ensureChannels(context)
             val nm = try {

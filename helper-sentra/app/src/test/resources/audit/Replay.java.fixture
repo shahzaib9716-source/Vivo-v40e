@@ -1441,26 +1441,28 @@ public class Replay {
     }
 
     /**
-     * review 52 M11: EVERY quiet surface is attribution-only. A production no-write replay had
-     * the master row change 0→1 with CANCEL_AND_QUIET while the frozen CONFIGURATION fact still
-     * claimed "no settings changed" — and the manual toast still said "No changes recorded".
-     * No quiet surface may claim settings continuity; the toast is the neutral "Check done"
-     * plus the frozen attribution fact.
+     * review 52 M11, made REAL by review 53 RM10: the claimed "master row changed 0→1" case
+     * must be an actual 0→1 observed by the pass with ZERO submissions. The master row starts
+     * DOWN; its first read is unavailable (the pre-pass probe may not wear an unreadable row as
+     * a definite OFF, so no blind write is authorized); another actor restores the row before
+     * the final read. The pass therefore truly witnesses 0→1 while attempting nothing, and
+     * every quiet surface stays attribution-only.
      */
     public static void quietMasterChangeZeroToOneKeepsAttributionWording() throws Exception {
         var c = new MainActivity();
         c.policy.owner = true;
-        c.rows.master = "1";                        // observed ON, nothing left to submit
+        c.rows.master = "0";                         // the row is really DOWN before the pass
+        c.rows.throwMasterFromRead = 1;              // ...and its first read is unavailable
+        c.rows.independentRecovery = true;           // another actor restores it mid-pass
         var p = run(c);
         var report = p.getSecond();
 
-        assertEquals(Reporter.Action.CANCEL_AND_QUIET, report.getAction());
-        assertEquals("no tracked submission, and still nothing to submit", "1", c.rows.master);
+        // r56-B (RM10): the replay is genuine — 0→1 observed, zero submission attempts.
+        assertEquals(List.of("0", "1"), c.rows.masterReads);
+        assertTrue("zero submissions: " + c.rows.attempts, c.rows.attempts.isEmpty());
+        assertEquals("the row now reads restored", "1", c.rows.master);
 
-        // The independent 0→1 replay: the same frozen pass replayed over a row that now reads 0
-        // (the reviewer's production case — the change happened without a submission to show).
-        c.rows.master = "0";
-        assertTrue(log.historyReadable(c));
+        assertEquals(Reporter.Action.CANCEL_AND_QUIET, report.getAction());
 
         String fact = configurationFact(report);
         assertEquals("no settings submission by this pass", fact);
@@ -1502,6 +1504,73 @@ public class Replay {
             toast.contains("result not saved"));
         assertTrue("and the attribution fact is still there: " + toast,
             toast.contains("no settings submission by this pass"));
+    }
+
+    // ------------------------------------------------------------ r56-B (RM8): honest result render
+
+    /**
+     * r56-B (RM8): a REJECTED FIRST pass has NO completion — the screen must not claim
+     * "the result is still recorded", and it must not print the two contradictory notes the
+     * old renderer paired ("the result is still recorded" AND "Result not saved").
+     */
+    public static void rejectedFirstPassNeverClaimsStillRecorded() throws Exception {
+        var c = new MainActivity();
+        c.rows.master = "0";
+        c.rejectKeys.add("pass_done_id");           // the START lands, the completion cannot
+
+        var p = run(c);
+        assertFalse((boolean) p.getSecond().getSaved());
+
+        var notes = rendered(c);
+        assertFalse("'recorded' requires the matching completion: " + notes, notes.stream()
+            .anyMatch(s -> s.contains("the result is still recorded")));
+        assertTrue("the not-saved fact still surfaces: " + notes, notes.stream()
+            .anyMatch(s -> s.contains("Result not saved (storage unavailable)")));
+        assertTrue("no completed result may be claimed: " + notes, notes.stream()
+            .noneMatch(s -> s.startsWith("Last completed check")));
+        assertTrue("the unposted delivery is still disclosed: " + notes, notes.stream()
+            .anyMatch(s -> s.contains("Notification not confirmed")));
+    }
+
+    /**
+     * r56-B (RM8): the journal is AUTHORITATIVE for durability at render time. Even while
+     * Remediation still carries an "unsaved pass" mark, a matching durable completion means
+     * the screen must withdraw the "Result not saved" uncertainty and render the record.
+     */
+    public static void reconciledPassWithdrawsTheUnsavedWords() throws Exception {
+        var c = new MainActivity();
+        c.rows.master = "0";
+
+        var p = run(c);                             // a normally saved pass
+        assertTrue((boolean) p.getSecond().getSaved());
+        long pid = ((PassJournal.Completion) ((PassJournal.Read.Present)
+            PassJournal.INSTANCE.readCompletion(c)).getValue()).getId();
+        assertTrue(pid > 0L);
+
+        // The pass once failed to record itself (stale in-memory uncertainty) — but its
+        // completion is durably there NOW.
+        var mark = Remediation.class.getDeclaredField("lastUnsavedPassId");
+        mark.setAccessible(true);
+        mark.setLong(null, pid);
+
+        var notes = rendered(c);
+        assertFalse("a recorded pass must not be rendered unsaved: " + notes, notes.stream()
+            .anyMatch(s -> s.contains("Result not saved")));
+        assertTrue("the recorded check is rendered as completed: " + notes, notes.stream()
+            .anyMatch(s -> s.startsWith("Last completed check")));
+    }
+
+    /** r56-B (RM8): the immutable view model is built on the console worker, never the caller. */
+    public static void viewModelIsBuiltOffTheCallingThread() throws Exception {
+        var c = new MainActivity();
+        c.rows.master = "1";
+        var caller = Thread.currentThread().getName();
+
+        rendered(c);
+
+        String builtBy = c.lastModelBuiltBy;
+        assertNotNull("the render model must record its builder", builtBy);
+        assertFalse("the model is built OFF the calling thread: " + builtBy, builtBy.equals(caller));
     }
 
     /** review 52 m12: rendering twice must not accumulate notes (8→16 on identical renders). */

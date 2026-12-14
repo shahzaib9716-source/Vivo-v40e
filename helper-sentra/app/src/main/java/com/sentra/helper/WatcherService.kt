@@ -213,10 +213,12 @@ class WatcherService : Service() {
         handler.postDelayed(stopRunnable, delayMs)
     }
 
-    /** Main-looper safe: enqueues the pass instead of waiting for it (M10). */
+    /** Main-looper safe: enqueues the pass instead of waiting for it (M10).
+     *  r56-B (RM9a): ordinary service requests are NON-forced — the funnel's debounce coalesces
+     *  the callback bursts, exactly like every other background trigger. */
     private fun safeCheck(source: String) {
         try {
-            Remediation.request(this, source) { }
+            Remediation.request(this, source, force = false) { }
         } catch (t: Throwable) {
             Log.w(TAG, "check failed", t)
             EventLog.push(this, RingLog.line(System.currentTimeMillis(), source, "ERROR", t.javaClass.simpleName))

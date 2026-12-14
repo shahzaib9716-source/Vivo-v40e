@@ -31,15 +31,35 @@ object Remediation {
     var lastPassReport: Reporter.PassReport? = null
         private set
 
-    /** Set when the newest pass produced a result that could NOT be made durable. */
+    /**
+     * r56-B (RM8): the PASS whose newest result is not durably recorded (pass-scoped, not a
+     * floating boolean). -1 = a pass with no durable identity; 0 = none. Cleared when the SAME
+     * pass reconciles (its completion shows up in the journal) or a later pass records.
+     */
     @Volatile
-    var lastPassUnsaved: Boolean = false
+    var lastUnsavedPassId: Long = 0L
         private set
+
+    val lastPassUnsaved: Boolean get() = lastUnsavedPassId != 0L
+
+    /** r56-B (RM8): clear the unsaved mark once the same pass is provably recorded. */
+    fun clearUnsavedIfPass(id: Long) {
+        if (id > 0L && lastUnsavedPassId == id) lastUnsavedPassId = 0L
+    }
+
+    /**
+     * r56-B (RM10) test seam: when set, every ADMITTED pass parks on this latch before its
+     * body — the queue can be observed occupied, and a second caller a real waiter. Null in
+     * production; reset by [resetForTests].
+     */
+    @Volatile
+    var passGate: java.util.concurrent.CountDownLatch? = null
 
     /** Test seam: a new process starts with no in-memory report and no debounce carry-over. */
     fun resetForTests() {
         lastPassReport = null
-        lastPassUnsaved = false
+        lastUnsavedPassId = 0L
+        passGate = null
         lastRunMono = 0L
         hasRun = false
         PassJournal.resetIdentityForTests()
@@ -102,8 +122,12 @@ object Remediation {
      * Non-blocking pass for the UI thread: enqueue, apply the debounce inside the queue, then
      * hand the result back on the main thread (or on the worker when no looper exists, e.g. in
      * JVM tests).
+     *
+     * r56-B (RM9): the DEFAULT is non-forced again — the debounce protects ordinary service/
+     * watcher traffic (RM9a). Only callers that speak FOR the user (the manual repair button)
+     * pass force = true explicitly.
      */
-    fun request(context: Context, source: String, force: Boolean = true, boot: Boolean = false,
+    fun request(context: Context, source: String, force: Boolean = false, boot: Boolean = false,
                 done: (PassResult) -> Unit) {
         val app = context.applicationContext
         queue.execute {
@@ -179,6 +203,10 @@ object Remediation {
             hasRun = true
         }
 
+        // r56-B (RM10) test seam: park HERE — admitted, still before the START — so a caller
+        // queued behind this pass is a genuinely blocked waiter (interruptible for real).
+        passGate?.let { gate -> runCatching { gate.await() } }
+
         // r54: the START is a PREREQUISITE. Identity, ordering and the START are reserved in one
         // journal transaction (which also reconciles a dead predecessor) before any side effect.
         val started = PassJournal.startPass(app, nowMs())
@@ -218,7 +246,7 @@ object Remediation {
             kind = Reporter.Kind.STATUS_UNKNOWN,
             saved = false
         )
-        lastPassUnsaved = true
+        lastUnsavedPassId = -1L                      // no durable identity to scope to
         lastPassReport = report
         // Nothing durable can carry this pass, so the boot line is a separate (unbound) entry —
         // the only case where boot output does not ride a pass transaction.
@@ -541,7 +569,7 @@ object Remediation {
         Log.i(TAG, summary)
         return when (result) {
             is PassJournal.FinishResult.Saved -> {
-                lastPassUnsaved = false
+                lastUnsavedPassId = 0L                        // recorded; no uncertainty left
                 lastPassReport = report
                 publish(app, passId, source, report, unsaved = false)
                 PassResult.Completed(finalized, report)
@@ -553,7 +581,7 @@ object Remediation {
             is PassJournal.FinishResult.Duplicate -> {
                 Log.i(TAG, "duplicate finalization of #$passId — the stored record stands")
                 val storedReport = reportFromStored(result.completion, report, saved = true)
-                lastPassUnsaved = false
+                lastUnsavedPassId = 0L                        // the record exists — reconcile done
                 lastPassReport = storedReport
                 PassResult.Completed(finalized, storedReport)
             }
@@ -562,7 +590,7 @@ object Remediation {
             is PassJournal.FinishResult.Conflict -> {
                 Log.w(TAG, "result conflicts with the stored record for #$passId")
                 val conflicted = reportFromStored(result.completion, report, saved = false)
-                lastPassUnsaved = true
+                lastUnsavedPassId = passId
                 lastPassReport = conflicted
                 PassJournal.breakStableStreak(app)
                 PassResult.Completed(finalized, conflicted)
@@ -570,7 +598,7 @@ object Remediation {
             is PassJournal.FinishResult.NotStarted -> {
                 Log.w(TAG, "result not recorded (${(result as PassJournal.FinishResult.NotStarted).reason})")
                 val unsavedReport = report.copy(saved = false)
-                lastPassUnsaved = true
+                lastUnsavedPassId = passId
                 lastPassReport = unsavedReport
                 PassJournal.breakStableStreak(app)
                 publish(app, passId, source, unsavedReport, unsaved = true)
@@ -579,7 +607,7 @@ object Remediation {
             is PassJournal.FinishResult.Rejected -> {
                 Log.w(TAG, "result not saved (${(result as PassJournal.FinishResult.Rejected).reason})")
                 val unsavedReport = report.copy(saved = false)
-                lastPassUnsaved = true
+                lastUnsavedPassId = passId
                 lastPassReport = unsavedReport
                 PassJournal.breakStableStreak(app)
                 publish(app, passId, source, unsavedReport, unsaved = true)
@@ -588,17 +616,25 @@ object Remediation {
             // The write may have landed but was not acknowledged: reconcile by id BEFORE
             // deciding what was recorded (r56-A RC1) — then keep the honest caveat and publish
             // nothing: a re-read/recovery carries the durable alert if the write did land.
+            // r56-B (RM8): when the reconcile FINDS THIS PASS durably recorded, the uncertainty
+            // is cleared (saved = true, unsaved mark withdrawn) — "not saved" may only be
+            // claimed while the matching completion is genuinely absent.
             is PassJournal.FinishResult.Indeterminate -> {
                 val reconciled = when (val read = PassJournal.readCompletion(app)) {
                     is PassJournal.Read.Present -> if (read.value.id == passId) "found durable" else "different id #${read.value.id}"
                     else -> "still unrecorded (${read.javaClass.simpleName})"
                 }
+                val recorded = reconciled == "found durable"
                 Log.w(TAG, "result unconfirmed (${(result as PassJournal.FinishResult.Indeterminate).reason}); reconcile by id: $reconciled")
-                val unsavedReport = report.copy(saved = false)
-                lastPassUnsaved = true
-                lastPassReport = unsavedReport
-                PassJournal.breakStableStreak(app)
-                PassResult.Completed(finalized, unsavedReport)
+                val outReport = report.copy(saved = recorded)
+                if (recorded) {
+                    lastUnsavedPassId = 0L
+                } else {
+                    lastUnsavedPassId = passId
+                    PassJournal.breakStableStreak(app)
+                }
+                lastPassReport = outReport
+                PassResult.Completed(finalized, outReport)
             }
         }
     }

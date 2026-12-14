@@ -9,12 +9,16 @@ import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 /**
  * Status console for the helper. Answers, without guesswork:
@@ -36,6 +40,45 @@ class MainActivity : Activity() {
     private var renderNotes: MutableList<String> = ArrayList()
     private val pad by lazy { (18 * resources.displayMetrics.density).toInt() }
 
+    /**
+     * r56-B (RM8): the COMPLETE immutable model of ONE render. Built on a worker thread — the
+     * UI thread performs no health, journal or delivery reads at all (those used to block on
+     * the journal lock under contention, and the durability/delivery/in-flight facts were
+     * sampled at different instants). The UI thread only draws [ConsoleModel] fields.
+     */
+    internal data class ConsoleModel(
+        val tier: Tier,
+        val entry: SelfHide.Entry,
+        val notifState: NotificationHealth.State,
+        val health: Health,
+        val uninstallBlockedTri: Boolean?,
+        /** One locked journal snapshot: completion, history, count, stamp, delivery. */
+        val dash: PassJournal.Dashboard,
+        /** A matching completion exists in the journal — "recorded" may be claimed. */
+        val recorded: Boolean,
+        /** The pending delivery belongs to the newest pass on screen (pass-scoped, RM8). */
+        val deliveryPending: Boolean,
+        /** The pending delivery's own completion is the one displayed. */
+        val deliveryRecorded: Boolean,
+        /** Pass-scoped durability flag, reconciled against the journal at build time (RM8). */
+        val unsaved: Boolean,
+        /** Resolved OEM screens, in order; null target = not resolved by this check. */
+        val screens: List<Pair<OemScreen, OemTarget?>>
+    ) {
+        val anyResolved: Boolean get() = screens.any { it.second != null }
+    }
+
+    /** One model-building worker; renders never contend with each other or with passes. */
+    private val modelQueue: ExecutorService by lazy {
+        Executors.newSingleThreadExecutor { r ->
+            Thread(r, "sentra-console").apply { isDaemon = true }
+        }
+    }
+
+    /** RM8 test seam: the name of the thread that built the LAST view model. */
+    @JvmField
+    internal var lastModelBuiltBy: String? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // r55/P0-05: the ONE launcher entry is repaired before anything else in the process —
@@ -52,7 +95,87 @@ class MainActivity : Activity() {
         render()
     }
 
+    /**
+     * r56-B (RM8): render schedules the read-only model build on the worker. With a main
+     * looper (real device) the caller returns at once and the finished model is posted back to
+     * the UI thread. Without one (JVM tests, no looper) the model is STILL built on the worker
+     * — render only blocks for the deterministic apply, exactly as before semantically.
+     */
     private fun render() {
+        val main = try {
+            Looper.getMainLooper()
+        } catch (t: Throwable) {
+            null
+        }
+        if (main == null) {
+            val applied = java.util.concurrent.CountDownLatch(1)
+            modelQueue.execute {
+                try {
+                    applyModel(buildModel())
+                } finally {
+                    applied.countDown()
+                }
+            }
+            try {
+                applied.await()
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        } else {
+            modelQueue.execute {
+                val model = buildModel()
+                Handler(main).post { applyModel(model) }
+            }
+        }
+    }
+
+    /** Read-only snapshot of everything the screen shows — the ONLY place that reads state. */
+    private fun buildModel(): ConsoleModel {
+        lastModelBuiltBy = Thread.currentThread().name
+        val tier = Enforcer.tier(this)
+        val notif = NotificationHealth.snapshot(this)
+        val health = Enforcer.healthObserveOnly(this)
+        // P0-04/M10: ONE immutable journal snapshot (taken under the journal lock, with the
+        // in-flight id sampled inside the SAME observation). The Result block and the log below
+        // both render THIS object, so a pass landing mid-build cannot pair pass 1's completion
+        // with pass 2's stamp/source (the torn dashboard).
+        val dash = PassJournal.dashboard(this)
+        // RM8: the durability flag is pass-scoped and reconciled against the journal — when the
+        // SAME pass whose result was marked unsaved now shows a matching completion, the
+        // uncertainty is cleared here instead of eternally warning about a result that recorded.
+        var unsaved = Remediation.lastPassUnsaved
+        val unsavedId = Remediation.lastUnsavedPassId
+        if (unsaved && unsavedId > 0L && dash.completed?.id == unsavedId) {
+            Remediation.clearUnsavedIfPass(unsavedId)
+            unsaved = false
+        }
+        val recorded = dash.completionState == EventLog.FieldState.PRESENT
+        val deliveryRecorded = recorded && dash.completed?.id == dash.delivery.id
+        // Pass-scoped delivery: a pending delivery only concerns the screen when it belongs to
+        // the newest pass this render talks about (the displayed completion, or a pass with no
+        // completion at all — a rejected/unsaved one).
+        val deliveryPending = dash.delivery.pending &&
+            dash.delivery.id >= (dash.completed?.id ?: 0L)
+        val screens = OemScreens.forDevice(Build.BRAND, Build.MANUFACTURER)
+            .map { it to OemLauncher.bestTarget(this, it) }
+        return ConsoleModel(
+            tier = tier,
+            entry = SelfHide.entryState(this),
+            notifState = notif.state,
+            health = health,
+            uninstallBlockedTri = if (tier.isDeviceOwner) {
+                Enforcer.isUninstallBlockedTri(this, Pinardin.PACKAGE)
+            } else null,
+            dash = dash,
+            recorded = recorded,
+            deliveryPending = deliveryPending,
+            deliveryRecorded = deliveryRecorded,
+            unsaved = unsaved,
+            screens = screens
+        )
+    }
+
+    private fun applyModel(m: ConsoleModel) {
         // m12: every note of THIS render lands in one local list, published atomically at the
         // end. A second render can no longer append to (and duplicate) the previous one.
         val out = ArrayList<String>()
@@ -63,9 +186,8 @@ class MainActivity : Activity() {
             setBackgroundColor(0xFF0B1220.toInt())
         }
 
-        val tier = Enforcer.tier(this)
         addTitle("Pinardin Helper")
-        addBanner(tier)
+        addBanner(m.tier)
 
         // r55/P0-05: a non-technical parent must be able to read what this is, what it may do
         // and what it honestly cannot do, before any switch state.
@@ -82,7 +204,7 @@ class MainActivity : Activity() {
 
         addSection("Launcher entry")
         // r55: exactly one entry, always visible — no hide/show control to misread any more.
-        when (SelfHide.entryState(this)) {
+        when (m.entry) {
             SelfHide.Entry.VISIBLE -> addNote(
                 "Launcher entry: visible — this icon always stays in your app list. " +
                     "(Older versions hid it; it is restored automatically.)"
@@ -99,9 +221,8 @@ class MainActivity : Activity() {
 
         // r55/P0-05: notification health as DISTINCT states — a muted channel is a different
         // fix than a denied permission, so they never collapse into "notifications may be off".
-        val notif = NotificationHealth.snapshot(this)
-        addNote(NotificationHealth.line(notif.state))
-        if (NotificationHealth.needsSettings(notif.state)) {
+        addNote(NotificationHealth.line(m.notifState))
+        if (NotificationHealth.needsSettings(m.notifState)) {
             addButton("Open this app's notification settings") {
                 try {
                     startActivity(
@@ -115,7 +236,7 @@ class MainActivity : Activity() {
             }
         }
 
-        val health = Enforcer.healthObserveOnly(this)
+        val health = m.health
         addStatusTri("Pinardin accessibility service ON", health.serviceTriState, critical = true)
         addStatusTri("Accessibility master switch ON", health.masterTriState, critical = true)
         addStatusTri("Notification listener granted", health.listenerTriState)
@@ -141,17 +262,16 @@ class MainActivity : Activity() {
             health.packageSuspensionTri == Enforcer.Tri.READ_FAILED) {
             addNote("⚠ Child app suspension state UNCONFIRMED (last probe unavailable)")
         }
-        if (tier.isDeviceOwner) {
+        if (m.tier.isDeviceOwner) {
             // Rendering is STRICTLY observational (per review): the uninstall-hardening pass
             // runs inside Remediation, never while drawing this screen. Here we only LOOK.
             // r42: tri-state — DPM unavailable renders '?' not a false ✗.
-            addStatusTri("Child app uninstall blocked",
-                Enforcer.isUninstallBlockedTri(this, Pinardin.PACKAGE))
+            addStatusTri("Child app uninstall blocked", m.uninstallBlockedTri)
             addNote("Hardening is applied automatically by the background repair passes.")
         }
 
         addSection("Defense")
-        if (!tier.canWriteSecure) {
+        if (!m.tier.canWriteSecure) {
             addNote(
                 "Tier 3 only — silent repair becomes possible with any one of these one-tap grants:\n" +
                     "\n  ${TierPolicy.grantCommandFor(Tier.SECURE_SETTINGS)}\n\n  " +
@@ -209,10 +329,8 @@ class MainActivity : Activity() {
         }
 
         addSection("OEM screens that resolve on ${Build.MODEL}")
-        val screens = OemScreens.forDevice(Build.BRAND, Build.MANUFACTURER)
         var anyResolved = false
-        for (screen in screens) {
-            val target = OemLauncher.bestTarget(this, screen)
+        for ((screen, target) in m.screens) {
             if (target != null) {
                 anyResolved = true
                 addStatus("${screen.title} → ${target.flat}", true)
@@ -231,10 +349,11 @@ class MainActivity : Activity() {
         addButton("Open battery optimisation screen") { OemLauncher.launchBattery(this) }
 
         addSection("Result")
-        // P0-04/M10: ONE immutable snapshot, taken inside the journal lock. The Result block
-        // and the log below both render THIS object, so a pass landing mid-render cannot pair
-        // pass 1's completion with pass 2's stamp/source (the torn dashboard).
-        val dash = PassJournal.dashboard(this)
+        // r56-B (RM8): the ENTIRE result narrative comes from the ONE immutable model, pass
+        // scoped. "Recorded" is only claimed when the matching completion exists; a pending
+        // delivery without one says NOT saved instead of both — the two contradictory claims
+        // ("still recorded" + "Result not saved") the rejected first pass used to print.
+        val dash = m.dash
         when {
             dash.inFlight -> addNote("Check in progress …")
             dash.startState == EventLog.FieldState.UNREADABLE ->
@@ -246,13 +365,14 @@ class MainActivity : Activity() {
             dash.startState == EventLog.FieldState.INVALID ->
                 addNote("⚠ Check start record malformed — an unfinished check cannot be ruled out.")
         }
-        if (dash.delivery.pending) {
-            // r54-b: the alert for this pass was attempted but not confirmed (no manager, threw,
-            // rejected write) — say so instead of silently implying the user saw it.
-            addNote("⚠ Notification not confirmed (${dash.delivery.state.name.lowercase()}) — the result is still recorded.")
-        }
-        if (Remediation.lastPassUnsaved) {
-            addNote("⚠ Result not saved (storage unavailable) — the last completed check below is older.")
+        when {
+            m.deliveryPending && m.deliveryRecorded ->
+                addNote("⚠ Notification not confirmed (${dash.delivery.state.name.lowercase()}) — the result is still recorded.")
+            m.deliveryPending ->
+                addNote("⚠ Notification not confirmed (${dash.delivery.state.name.lowercase()}) · " +
+                    "Result not saved (storage unavailable) — nothing is recorded yet.")
+            m.unsaved ->
+                addNote("⚠ Result not saved (storage unavailable) — the last completed check below is older.")
         }
         when {
             dash.completed != null -> addNote(
