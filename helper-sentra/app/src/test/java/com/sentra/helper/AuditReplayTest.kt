@@ -110,4 +110,18 @@ class AuditReplayTest {
     @Test fun netReturnLaunchLookupMissIsRecorded() = replay("netReturnLaunchLookupMissIsEvidence")
     @Test fun netReturnLaunchStartThrowIsRecorded() = replay("netReturnLaunchStartThrowsIsEvidence")
     @Test fun bothLaunchPathsKeepEarlierEvidence() = replay("bothLaunchPathsKeepEarlierEvidence")
+
+    // ---- review 49: package/settings scoping in facts+counts+boot, conservation association
+    @Test fun packageOnlyRefusalKeepsTheSettingsFactClean() =
+        replay("refusedUnhideOnlyKeepsSettingsUntouched")
+    @Test fun packageOnlyVerificationGetsPackageScopedWording() =
+        replay("verifiedUnsuspendOnlyIsPackageScoped")
+    @Test fun doubleRefusalWithVerifiedPackageKeepsItsCount() =
+        replay("doubleRefusalWithVerifiedPackageKeepsItsCount")
+    @Test fun refusedPackageNamesTheShortfallDomain() = replay("refusedPackageNamesTheShortfallDomain")
+    @Test fun verifiedSettingAndPackageShowBothLabeledCounts() =
+        replay("verifiedSettingAndPackageShowBothCounts")
+    @Test fun conservationRejectsIdTranspositionWithLabelsRetained() =
+        replay("conservationRejectsTranspositionWithAsymmetricEvidence")
+    @Test fun conservationRejectsMasterReadbackRelabel() = replay("conservationRejectsMasterRelabel")
 }

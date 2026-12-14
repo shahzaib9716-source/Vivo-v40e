@@ -53,15 +53,9 @@ class BootReceiver : BroadcastReceiver() {
                     // r15: render OUR OWN PASS's frozen report from the returned Pair — never
                     // the shared slot's (possibly newer) report.
                     result == null -> "boot check skipped (debounced)"
-                    else -> when (result.second.action) {
-                        Reporter.Action.BUMP_AND_ALERT ->
-                            "boot: ${result.second.title} (${result.first.verifiedCount} item(s))"
-                        Reporter.Action.ALERT_ONLY -> "boot: ${result.second.title}"
-                        Reporter.Action.ALERT_STILL_DOWN, Reporter.Action.LISTENER_DOWN,
-                        Reporter.Action.ADMIN_OFF, Reporter.Action.PACKAGE_SUSPENDED ->
-                            "boot: ${result.second.title}"
-                        Reporter.Action.CANCEL_AND_QUIET -> "boot check done (healthy)"
-                    }
+                    // r50: the line (title AND domain-labeled count) is frozen in the report —
+                    // boot no longer re-derives a whole-pass count for a settings-scoped title.
+                    else -> result.second.bootLine
                 },
                 Enforcer.tier(app).label
             )

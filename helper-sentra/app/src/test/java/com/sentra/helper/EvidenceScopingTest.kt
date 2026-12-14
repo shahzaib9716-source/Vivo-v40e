@@ -89,7 +89,7 @@ class EvidenceScopingTest {
         // Verified-repair arm: the summary admits the runtime dimension stayed unconfirmed.
         val fixed = Remediation.summarize("t", verifiedOutcome(), emptyList(), healthyAfter(),
             Reporter.freeze(verifiedOutcome(), healthyAfter()))
-        assertTrue(fixed.contains("FIXED+VERIFIED 1 item(s)"))
+        assertTrue(fixed.contains("FIXED+VERIFIED 1 setting(s) verified"))
         assertTrue(fixed.contains("child app activity unconfirmed"))
     }
 

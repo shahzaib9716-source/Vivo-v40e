@@ -60,8 +60,10 @@ object SafeStore {
     }
 
     /**
-     * Reads a Long preference. A value stored as text by an older build is parsed; a
-     * wrong-typed or unparseable value is [ReadResult.Unreadable] (never a silent default).
+     * Reads a Long preference. Two failure shapes stay DISTINCT: a value that reads as text an
+     * older build wrote, but does not parse, is [ReadResult.Malformed]; a storage/probe fault
+     * (or a nonexistent prefs store) is [ReadResult.Unreadable] — the type mismatch is the only
+     * case retried as text, so a transient fault can never be laundered into a confident value.
      */
     fun readLongValue(context: Context, key: String): ReadResult<Long> = try {
         val p = prefs(context) ?: return ReadResult.Unreadable
@@ -235,8 +237,8 @@ object EventLog {
             countState == FieldState.ABSENT && lastState == FieldState.ABSENT
 
         return Dashboard(
-            history = (historyRead as? SafeStore.ReadResult.Present)?.let { RingLog.decode(it.value) }
-                ?: emptyList(),
+            // r50: the decoded list computed above is REUSED — no second decode of the same key.
+            history = decodedHistory,
             historyState = historyState,
             fixCount = when {
                 countState == FieldState.PRESENT -> countValue

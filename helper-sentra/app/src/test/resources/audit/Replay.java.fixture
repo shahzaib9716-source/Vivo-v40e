@@ -32,7 +32,7 @@ public class Replay {
      * verified"). The full frozen summary is asserted, not a substring.
      */
     private static void assertRecoveredListenerSummary(String summary, EnforceOutcome o) {
-        assertTrue(summary, summary.endsWith("PARTIAL: 1 verified"
+        assertTrue(summary, summary.endsWith("PARTIAL: 1 setting(s) verified"
             + " · 1 failed/refused attempt(s), effect not verified"
             + " — [mid-pass] notification listener write returned false"));
         assertEquals("the negative fact must be persisted exactly once: " + summary,
@@ -96,9 +96,46 @@ public class Replay {
         }
     }
 
+    /**
+     * Canonical TARGET identity of an OpId, a fake preference key or a label prefix. The
+     * association check compares (OpId, target) PAIRS, so two ids may no longer be transposed
+     * while their labels stay put (review 49 item 3).
+     */
+    private static String targetOf(String token) {
+        switch (token) {
+            case "accessibility_enabled": case "accessibility master":
+            case "MASTER_A11Y_SWITCH": return "accessibility master";
+            case "enabled_accessibility_services": case "a11y service":
+            case "A11Y_SERVICE_LEDGER": return "a11y service";
+            case "enabled_notification_listeners": case "notification listener":
+            case "NOTIF_LISTENER_LEDGER": return "notification listener";
+            case "PACKAGE_UNHIDE": return "un-hide";
+            case "PACKAGE_UNSUSPEND": return "un-suspend";
+            default: return token;
+        }
+    }
+
+    /** The target an attempt LABEL claims (package labels carry prose around their verb). */
+    private static String labelTarget(String label) {
+        if (label.contains("un-suspend")) return "un-suspend";
+        if (label.contains("un-hide")) return "un-hide";
+        return targetOf(prefixOf(label));
+    }
+
     private static final List<String> READBACK_RELABELS = List.of(
         " (verified on re-read)", " (submitted; immediate readback was OFF)",
         " (submitted; readback unavailable)");
+
+    /**
+     * ONLY the two ledger writes read themselves back immediately, so ONLY they may ever be
+     * relabeled. A master entry wearing "(verified on re-read)" is a fabrication.
+     */
+    private static List<String> allowedRelabels(String opId) {
+        if (opId.equals("A11Y_SERVICE_LEDGER") || opId.equals("NOTIF_LISTENER_LEDGER")) {
+            return READBACK_RELABELS;
+        }
+        return List.of();
+    }
 
     private static void assertConservationLists(
             List<String> acceptedWrites, List<String> acceptedPackageOps, java.util.Set<String> unproven,
@@ -111,18 +148,24 @@ public class Replay {
         partitions.addAll(contradicted);
         partitions.addAll(unclassified);
 
-        // (1) typed identity+multiplicity: fake accepted key→OpId map vs the outcome's op record.
-        var expectedIds = new java.util.ArrayList<String>();
+        // (1) typed identity+multiplicity AND id→target ASSOCIATION: the fake's accepted
+        // key→OpId map is the reference, and each accepted op must appear with the target it
+        // actually belongs to. Two ids transposed with labels intact no longer pass.
+        var expectedAssoc = new java.util.ArrayList<String>();
         for (String write : acceptedWrites) {
             String key = write.substring(0, write.indexOf('='));
-            if (!unproven.contains(key)) expectedIds.add(opIdForWrite(write));
+            if (!unproven.contains(key)) expectedAssoc.add(opIdForWrite(write) + "@" + targetOf(key));
         }
-        expectedIds.addAll(acceptedPackageOps);
-        java.util.Collections.sort(expectedIds);
-        var actualIds = new java.util.ArrayList<>(opIds);
-        java.util.Collections.sort(actualIds);
-        assertEquals("accepted op identities+multiplicities (writes " + acceptedWrites
-            + " pkg " + acceptedPackageOps + ") vs op record " + opIds, expectedIds, actualIds);
+        for (String op : acceptedPackageOps) expectedAssoc.add(op + "@" + targetOf(op));
+        java.util.Collections.sort(expectedAssoc);
+        assertEquals("op labels and ids must stay aligned: " + opLabels, opIds.size(), opLabels.size());
+        var actualAssoc = new java.util.ArrayList<String>();
+        for (int i = 0; i < opIds.size(); i++) {
+            actualAssoc.add(opIds.get(i) + "@" + labelTarget(opLabels.get(i)));
+        }
+        java.util.Collections.sort(actualAssoc);
+        assertEquals("accepted op identity+target association (writes " + acceptedWrites
+            + " pkg " + acceptedPackageOps + ") vs op record " + opLabels, expectedAssoc, actualAssoc);
 
         // (2) exact labels: op labels vs the combined partitions.
         var expectedLabels = new java.util.ArrayList<>(opLabels);
@@ -131,8 +174,8 @@ public class Replay {
         java.util.Collections.sort(actualLabels);
         assertEquals("op labels vs partitions " + partitions, expectedLabels, actualLabels);
 
-        // (3) changed stream: same identity, order and cardinality; only documented readback
-        // relabelings of the SAME target may differ.
+        // (3) changed stream: same identity, order and cardinality; only the documented
+        // immediate-readback relabelings OF THAT SAME LEDGER OP may differ.
         assertEquals("changed entries vs op record", opLabels.size(), changed.size());
         for (int i = 0; i < opLabels.size(); i++) {
             String op = opLabels.get(i);
@@ -140,10 +183,11 @@ public class Replay {
             assertEquals("changed[$i] must keep the op's target", prefixOf(op), prefixOf(entry));
             if (!entry.equals(op)) {
                 boolean documented = false;
-                for (String suffix : READBACK_RELABELS) {
+                for (String suffix : allowedRelabels(opIds.get(i))) {
                     if (entry.equals(prefixOf(op) + suffix)) documented = true;
                 }
-                assertTrue("undocumented changed relabel at $i: " + entry, documented);
+                assertTrue("undocumented changed relabel at $i: " + entry
+                    + " for op " + opIds.get(i), documented);
             }
         }
 
@@ -248,7 +292,10 @@ public class Replay {
         assertEquals(1, p.getFirst().getVerifiedCount());
         assertEquals(Reporter.Kind.PARTIAL, p.getSecond().getKind());
         assertEquals("PARTIALLY_VERIFIED", p.getFirst().getVerdict());
-        assertTrue(log.list(c).get(0).contains("1 failed/refused attempt(s)"));
+        // r50: the shortfall is PACKAGE-domain — the verified settings stay fully verified.
+        assertFalse("fully verified settings wear 'partly restored': " + p.getSecond().getTitle(),
+            p.getSecond().getTitle().contains("settings partly restored"));
+        assertTrue(log.list(c).get(0).contains("1 package op(s) failed/refused"));
         noLaunchOrVisibilityChange(c);
     }
 
@@ -524,8 +571,8 @@ public class Replay {
             configurationFact(report));
         assertEquals("Pinardin settings healthy, but an attempt failed or was refused",
             report.getTitle());
-        assertEquals("an attempt this pass failed or was refused — its effect is NOT verified; "
-            + "check the dashboard", report.getBody());
+        assertEquals("a settings attempt this pass failed or was refused — its effect is " +
+            "NOT verified; check the dashboard", report.getBody());
 
         var summary = log.list(c).get(0);
         assertTrue(summary, summary.contains("ATTEMPT FAILED/REFUSED"));
@@ -765,13 +812,16 @@ public class Replay {
             configurationFact(report));
         assertFalse("a settings-restoration title rides zero settings evidence: "
             + report.getTitle(), report.getTitle().contains("settings"));
-        assertEquals("Pinardin partly restored (attempt failed or refused)", report.getTitle());
-        // Two real attempts were refused here (master + the recovery listener re-attempt);
-        // the settings axis still has ZERO accepted submissions.
-        assertEquals("0 setting(s) verified · 2 failed/refused attempt(s) · its effect is not verified",
+        // r50: package-scoped — the verified op IS a package one.
+        assertEquals("Pinardin child app package state verified (attempt failed or refused)",
+            report.getTitle());
+        // Two real SETTINGS attempts were refused here — the master write and the Enforcer
+        // listener write (not a Reviver package op); the settings axis still has ZERO accepted
+        // submissions, so the count is the labeled PACKAGE one.
+        assertEquals("1 package op(s) verified · 2 failed/refused attempt(s) · its effect is not verified",
             report.getBody());
         var summary = log.list(c).get(0);
-        assertTrue(summary, summary.contains("PARTIAL:"));
+        assertTrue(summary, summary.contains("PARTIAL: 1 package op(s) verified"));
         assertEquals("the 'effect not verified' phrase must appear once", 1,
             occurrences(summary.toLowerCase(), "effect not verified"));
         noLaunchOrVisibilityChange(c);
@@ -995,5 +1045,221 @@ public class Replay {
             .filter(f -> f.getType() == Reporter.ClaimType.LAUNCH_OUTCOME)
             .findFirst().orElseThrow().getText();
     }
-}
 
+    // ================================================ review-49 regressions
+
+    private static String runtimeFact(Reporter.PassReport report) {
+        return report.getFacts().stream()
+            .filter(f -> f.getType() == Reporter.ClaimType.RUNTIME_PROTECTION)
+            .findFirst().orElseThrow().getText();
+    }
+
+    /**
+     * Item 1 (major): an INITIALLY UNREADABLE master (so zero settings attempts, zero settings
+     * negatives), an independent recovery, and a REFUSED PACKAGE_UNHIDE. The package refusal
+     * used to contaminate the CONFIGURATION fact ("no accepted settings submission recorded")
+     * and the whole-app headline ("Pinardin healthy, but an attempt failed or was refused").
+     * A package-only refusal says nothing about the settings ledger.
+     */
+    public static void refusedUnhideOnlyKeepsSettingsUntouched() {
+        var c = new Context();
+        c.policy.owner = c.policy.hidden = true;   // the child is hidden; un-hide is refused
+        c.rows.throwMasterFromRead = 1;            // master unreadable pre-pass → no master write
+        c.rows.independentRecovery = true;         // ...an independent actor restores it later
+        var p = run(c);
+        var o = p.getFirst();
+        var report = p.getSecond();
+
+        assertTrue("no settings write may be attempted on an unreadable master: "
+            + c.rows.attempts, c.rows.attempts.isEmpty());
+        assertEquals(1, o.getNegativeAttempts().size());
+        assertTrue(o.getNegativeAttempts().get(0).startsWith("un-hide"));
+        assertEquals("the ONE negative is a PACKAGE one", 0, o.getSettingsNegativeCount());
+        assertEquals(1, o.getNegativeOps().size());
+        assertEquals(ItemVerifier.OpId.PACKAGE_UNHIDE, o.getNegativeOps().get(0).getOpId());
+        assertTrue("a refused op is not a submission", o.getOps().isEmpty());
+        assertTrue(o.getVerifiedItems().isEmpty());
+
+        // CONFIGURATION: settings-only — no settings attempt happened.
+        assertEquals("no settings changed", configurationFact(report));
+        // Neutral package-attempt headline, no whole-app health claim.
+        assertEquals("Pinardin child app package attempt failed or refused — settings untouched",
+            report.getTitle());
+        assertEquals("a package attempt this pass failed or was refused — its effect is NOT "
+            + "verified; check the dashboard", report.getBody());
+        // The runtime axis stays unverified.
+        assertEquals("child app runtime protection unverified (no fresh legitimate signal)",
+            runtimeFact(report));
+        // The persisted summary names the PACKAGE domain, not the settings one.
+        var summary = log.list(c).get(0);
+        assertTrue(summary, summary.contains("ATTEMPT FAILED/REFUSED"));
+        assertTrue(summary, summary.contains("1 package op(s) failed/refused, effect not verified"));
+        assertFalse("a package-only refusal may not say the settings effect is unverified: "
+            + summary, summary.contains("settings attempt"));
+        assertEquals("boot: " + report.getTitle(), report.getBootLine());
+        assertEquals("ATTEMPT_FAILED", o.getVerdict());
+        noLaunchOrVisibilityChange(c);
+    }
+
+    /**
+     * Item 2 (major): the ONLY verified op is a PACKAGE_UNSUSPEND; zero settings were accepted
+     * or verified. The old wording said "Pinardin restored (verified)" over
+     * "0 setting(s) verified" and persisted "FIXED+VERIFIED 0 item(s)". Both counts must be
+     * labeled and separate, the title must be package-scoped, and boot must reuse the wording.
+     */
+    public static void verifiedUnsuspendOnlyIsPackageScoped() {
+        var c = new Context();
+        c.policy.owner = true;
+        c.policy.suspended = true;                 // the child IS suspended
+        c.policy.acceptSuspend = true;             // ...the un-suspend is accepted and verified
+        c.rows.throwMasterFromRead = 1;            // master unreadable pre-pass → no settings attempt
+        c.rows.independentRecovery = true;         // ...recovered independently
+
+        var p = run(c);
+        var o = p.getFirst();
+        var report = p.getSecond();
+
+        assertEquals(1, o.getVerifiedCount());
+        assertTrue(o.getVerifiedItems().toString(),
+            o.getVerifiedItems().get(0).contains("un-suspend verified"));
+        assertEquals("zero settings verified", 0, o.getSettingsVerified());
+        assertEquals(Reporter.Kind.FIXED_VERIFIED, report.getKind());
+        assertEquals("no settings changed", configurationFact(report));
+
+        assertEquals("Pinardin child app package state verified", report.getTitle());
+        assertEquals("1 package op(s) verified", report.getBody());
+        var summary = log.list(c).get(0);
+        assertTrue(summary, summary.contains("FIXED+VERIFIED 1 package op(s) verified"
+            + " · child app activity unconfirmed"));
+        assertFalse("the zero settings count must not head the summary: " + summary,
+            summary.contains("0 item(s)"));
+        assertEquals("boot must reuse the frozen count wording",
+            "boot: Pinardin child app package state verified (1 package op(s) verified)",
+            report.getBootLine());
+        assertEquals(Reporter.Action.BUMP_AND_ALERT, report.getAction());
+        assertEquals(1, log.fixCount(c));
+    }
+
+    /**
+     * Item 2: BOTH settings writes refused plus a VERIFIED un-suspend used to persist
+     * "PARTIAL: 0 verified" next to a verified package op. The package op is a verified
+     * result and must be labeled as such.
+     */
+    public static void doubleRefusalWithVerifiedPackageKeepsItsCount() {
+        var c = new Context();
+        c.policy.owner = true;
+        c.policy.suspended = true;
+        c.policy.acceptSuspend = true;
+        c.rows.listener = "";                      // the listener write is refused too
+        c.rows.refuseMaster = true;                // the master write is refused
+        c.rows.independentRecovery = true;         // both settings rows read back fine
+
+        var p = run(c);
+        var o = p.getFirst();
+        var report = p.getSecond();
+
+        assertEquals(2, o.getNegativeAttempts().size());
+        assertEquals(1, o.getVerifiedCount());
+        assertEquals(0, o.getSettingsVerified());
+        assertEquals(Reporter.Kind.PARTIAL, report.getKind());
+        // Package-scoped: no settings evidence exists, so no settings-restoration claim.
+        assertEquals("Pinardin child app package state verified (attempt failed or refused)",
+            report.getTitle());
+        assertEquals("1 package op(s) verified · 2 failed/refused attempt(s)"
+            + " · its effect is not verified", report.getBody());
+        var summary = log.list(c).get(0);
+        assertTrue(summary, summary.contains("PARTIAL: 1 package op(s) verified"));
+        assertFalse("a verified package op may not persist as zero verified: " + summary,
+            summary.contains("PARTIAL: 0"));
+        assertEquals("boot: " + report.getTitle() + " (1 package op(s) verified)",
+            report.getBootLine());
+        noLaunchOrVisibilityChange(c);
+    }
+
+    /**
+     * Item 2: a verified SETTING next to a REFUSED package op — the settings are fully
+     * verified, so "settings partly restored" under-claims. The shortfall is package-domain
+     * and the wording must say so on every surface.
+     */
+    public static void refusedPackageNamesTheShortfallDomain() {
+        var c = new Context();
+        c.policy.owner = c.policy.hidden = true;   // un-hide is refused
+        var p = run(c);
+        var report = p.getSecond();
+
+        assertEquals("Pinardin settings verified, but the child app package attempt failed or "
+            + "refused", report.getTitle());
+        assertEquals("1 setting(s) verified · 1 package op(s) failed/refused"
+            + " · its effect is not verified", report.getBody());
+        var summary = log.list(c).get(0);
+        assertTrue(summary, summary.contains("PARTIAL: 1 setting(s) verified"));
+        assertTrue(summary, summary.contains("1 package op(s) failed/refused"));
+        assertEquals("boot: " + report.getTitle() + " (1 setting(s) verified)", report.getBootLine());
+        noLaunchOrVisibilityChange(c);
+    }
+
+    /**
+     * Item 2: one verified setting AND one verified package op — both labeled counts must be
+     * rendered, never a single unlabeled total.
+     */
+    public static void verifiedSettingAndPackageShowBothCounts() {
+        var c = new Context();
+        c.policy.owner = true;
+        c.policy.suspended = true;
+        c.policy.acceptSuspend = true;
+        c.rows.master = "0";                       // the master write is accepted + verified
+
+        var p = run(c);
+        var report = p.getSecond();
+        assertEquals(Reporter.Kind.FIXED_VERIFIED, report.getKind());
+        assertEquals("Pinardin restored (verified)", report.getTitle());
+        assertEquals("1 setting(s) + 1 package op(s) verified", report.getBody());
+        var summary = log.list(c).get(0);
+        assertTrue(summary, summary.contains("FIXED+VERIFIED 1 setting(s) + 1 package op(s)"
+            + " verified · child app activity unconfirmed"));
+        assertEquals("boot: Pinardin restored (verified)"
+            + " (1 setting(s) + 1 package op(s) verified)", report.getBootLine());
+    }
+
+    /**
+     * Item 3: an accepted-but-unresolved un-hide beside a verified master. Transposing the two
+     * ids (labels untouched, multiset unchanged) must now fail the association check.
+     */
+    public static void conservationRejectsTranspositionWithAsymmetricEvidence() throws Exception {
+        var c = new Context();
+        c.policy.owner = c.policy.hidden = true;
+        c.policy.acceptHide = true;                // accepted, but the post-read still reads hidden
+        var o = run(c).getFirst();
+        var ids = opIds(o);
+        assertEquals(2, ids.size());
+        assertEquals("MASTER_A11Y_SWITCH", ids.get(0));
+        assertEquals("PACKAGE_UNHIDE", ids.get(1));
+        assertTrue(o.getVerifiedItems().size() == 1 && o.getUnclassifiedItems().size() == 1);
+
+        var swapped = new ArrayList<>(ids);
+        swapped.set(0, "PACKAGE_UNHIDE");
+        swapped.set(1, "MASTER_A11Y_SWITCH");
+        expectFailure("two op ids transposed, labels retained", () -> assertConserved(c,
+            o.getChanged(), o.getVerifiedItems(), o.getContradictedItems(),
+            o.getUnclassifiedItems(), swapped, opLabels(o), o.getNegativeAttempts()));
+    }
+
+    /**
+     * Item 3: a MASTER entry forged as "(verified on re-read)" — only the two ledger writes
+     * read themselves back immediately, so the master may not wear it.
+     */
+    public static void conservationRejectsMasterRelabel() throws Exception {
+        var c = new Context();
+        var o = multiWritePass(c);
+        var changed = new ArrayList<>(o.getChanged());
+        int masterIdx = -1;
+        for (int i = 0; i < changed.size(); i++) {
+            if (changed.get(i).startsWith("accessibility master")) masterIdx = i;
+        }
+        assertTrue("the master entry must be present: " + changed, masterIdx >= 0);
+        changed.set(masterIdx, "accessibility master (verified on re-read)");
+        expectFailure("master entry relabeled as an immediate readback", () -> assertConserved(c,
+            changed, o.getVerifiedItems(), o.getContradictedItems(), o.getUnclassifiedItems(),
+            opIds(o), opLabels(o), o.getNegativeAttempts()));
+    }
+}

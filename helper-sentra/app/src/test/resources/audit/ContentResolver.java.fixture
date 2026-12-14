@@ -28,4 +28,6 @@ public class ContentResolver {
     public int listenerReads;
     /** Throw on the Nth and every later listener read (0 = never): an unavailable FINAL read. */
     public int throwListenerFromRead;
+    /** Throw on the Nth master read (0 = never): lets the pre-pass master row be unreadable. */
+    public int throwMasterFromRead;
 }

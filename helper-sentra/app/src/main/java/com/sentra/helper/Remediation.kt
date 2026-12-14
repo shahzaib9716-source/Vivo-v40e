@@ -364,11 +364,13 @@ object Remediation {
                 "OK (settings verified · runtime unverified)"
             // r49: the summary's item count is the SETTINGS count — same axis as the
             // CONFIGURATION fact and the titles.
-            Reporter.Kind.FIXED_VERIFIED -> "FIXED+VERIFIED ${outcome.settingsVerified} item(s) · child app activity unconfirmed"
+            // r50: the frozen, domain-labeled count wording is reused verbatim (it renders
+            // "1 setting(s) + 1 package op(s) verified" / package-only counts too).
+            Reporter.Kind.FIXED_VERIFIED -> "FIXED+VERIFIED ${report.counts} · child app activity unconfirmed"
             Reporter.Kind.SETTINGS_ONLY_VERIFIED ->
-                "SETTINGS VERIFIED ${outcome.settingsVerified} item(s) — overall status unconfirmed"
+                "SETTINGS VERIFIED ${report.counts} — overall status unconfirmed"
             Reporter.Kind.PARTIAL ->
-                "PARTIAL: ${outcome.settingsVerified} verified"
+                "PARTIAL: ${report.counts}"
             Reporter.Kind.SUSPENDED_CURRENT -> "CHILD APP SUSPENDED — see dashboard"
             Reporter.Kind.SUSPENSION_UNCONFIRMED -> "SUSPENSION STATE UNCONFIRMED"
             Reporter.Kind.SUBMITTED_INCONCLUSIVE ->

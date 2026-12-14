@@ -74,6 +74,15 @@ data class EnforceOutcome(
         else negativeOps.count { it.opId.domain == ItemVerifier.Domain.SETTINGS }
 
     /**
+     * r50 (review 49 improvements): the PACKAGE side of both counts, typed here at the
+     * finalized boundary so no consumer re-derives domain arithmetic from list sizes.
+     */
+    val packageVerified: Int get() = (verifiedItems.size - settingsVerified).coerceAtLeast(0)
+
+    /** r50: refusals/failures on the PACKAGE axis (whole-pass negatives minus settings ones). */
+    val packageNegativeCount: Int get() = (negativeAttempts.size - settingsNegativeCount).coerceAtLeast(0)
+
+    /**
      * The ONE verdict every surface (toast, boot log, notification, counter) must consume.
      * PARTIAL distinguishes "some items verified, others contradicted/unresolved" from a
      * clean sweep — a contradicted item must never ride a RESTORED_VERIFIED banner.

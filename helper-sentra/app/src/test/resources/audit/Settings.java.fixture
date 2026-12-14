@@ -11,6 +11,10 @@ public class Settings {
                     // A separate actor may restore the row before the final observation.
                     if (rows.independentRecovery && !rows.masterReads.isEmpty()) rows.master = "1";
                     rows.masterReads.add(rows.master);
+                    // An unreadable PRE-PASS row: no master write may be attempted on it.
+                    if (rows.throwMasterFromRead > 0 && rows.masterReads.size() == rows.throwMasterFromRead) {
+                        throw new IllegalStateException("master row unavailable");
+                    }
                     return rows.master;
                 case "enabled_accessibility_services": return rows.service;
                 case "enabled_notification_listeners":

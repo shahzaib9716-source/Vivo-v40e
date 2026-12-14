@@ -38,7 +38,8 @@ class NegativeWordingTest {
         assertTrue(d.title, d.title.contains("settings"))
         assertFalse("a runtime-health claim on a settings-only observation: ${d.title}",
             d.title.contains("Pinardin healthy"))
-        assertEquals("Attempt failed or was refused; effect not verified", d.reason)
+        // r50: the reason is domain-labeled and carries the count.
+        assertEquals("1 failed/refused attempt(s), effect not verified", d.reason)
         assertTrue("the body must not repeat the unqualified health claim: ${d.body}",
             d.body.contains("unverified") || d.body.contains("failed") || d.body.contains("refused"))
     }
