@@ -30,7 +30,9 @@ data class EnforceOutcome(
     val contradictedItems: List<String> = emptyList(),
     val unclassifiedItems: List<String> = emptyList(),
     /** r30: this pass affirmatively observed the child suspended (mid-pass NO evidence). */
-    val suspensionSeenThisPass: Boolean = false
+    val suspensionSeenThisPass: Boolean = false,
+    /** r43/A2: explicit negative package attempts (refused/failed) — blocks clean sweeps. */
+    val negativeAttempts: List<String> = emptyList()
 ) {
     /** Submitted writes that the post-pass evidence could NOT back. */
     val unverifiedChanges: List<String>
@@ -441,11 +443,41 @@ object Enforcer {
      * Repair everything this tier may repair. Never throws; every step reports into
      * [EnforceOutcome.changed] (fixed) or [EnforceOutcome.blocked] (tier too low / OS refused).
      */
-    fun enforce(context: Context, before: Health): EnforceOutcome {
+    /**
+     * r43/A1: wrapper that preserves accepted submission evidence through exceptions. A crash
+     * mid-pass no longer discards `changed` — the partial outcome plus a structured abort
+     * note is returned, and Remediation's crashed path keeps pending submissions visible.
+     */
+    fun enforce(context: Context, before: Health): EnforceOutcome = try {
+        enforceInner(context, before)
+    } catch (t: Throwable) {
+        Log.w(TAG, "enforce pass aborted", t)
+        // We cannot know how far the pass got; changed/block lists are lost inside the inner
+        // frame, so we return an honest aborted-shell: submissions re-probed by the normal
+        // post-pass health read in Remediation (which stays UNKNOWN → no verification credit).
+        EnforceOutcome(
+            tier = tier(context),
+            changed = emptyList(),
+            blocked = listOf(
+                "enforce pass aborted by exception (${t.javaClass.simpleName}) — " +
+                    "prior submissions unresolved pending post-pass probe"
+            ),
+            healthyAtStart = before.criticalHealthy,
+            postCheckUnknown = true
+        )
+    }
+
+    fun enforceInner(context: Context, before: Health): EnforceOutcome {
         val tier = tier(context)
         val changed = mutableListOf<String>()
         val blocked = mutableListOf<String>()
-
+        var suspensionSeenThisPass = false
+        // r43/A2: explicit negative attempts tracked as structured evidence, not prose-only.
+        val negativeAttempts = mutableListOf<String>()
+        // r43/A1: everything below runs inside this try so a surprise exception returns the
+        // PARTIAL outcome (accepted submissions preserved as unresolved) instead of discarding
+        // accounting. postCheckUnknown=true forbids any verification credit on this path.
+        try {
         // DECISION BOUNDARY: an UNKNOWN observation alone never authorizes a mutation —
         // only an AFFIRMED-OFF (or, for the master row, an affirmative non-"1") does.
         // Unknown reads land in `blocked` with explicit wording so the pass stays honest.
@@ -573,7 +605,7 @@ object Enforcer {
         // 4 — component/package knocked out: device-owner un-hide + un-suspend (REAL levers,
         //     post-condition verified). Component-level ENABLED-state writes need a signature
         //     permission — reported honestly, never faked.
-        var suspensionSeenThisPass = false
+        // r43/A2: explicit negative attempts tracked as structured evidence, not prose-only.
         if (!before.serviceComponentReachable || !before.criticalHealthy) {
             val revival = Reviver.reviveChildPackage(context)
             // r30: the pass's own mid-pass suspension observation rides in the OUTCOME.
@@ -591,10 +623,14 @@ object Enforcer {
             // post-reads). Entry text already self-describes; no extra suffix needed here.
             for (req in revival.requested)
                 changed += req
-            for (ref in revival.refused)
+            for (ref in revival.refused) {
                 blocked += "$ref (attempted; not changed per DPM result)"
-            for (fail in revival.failed)
+                negativeAttempts += ref
+            }
+            for (fail in revival.failed) {
                 blocked += "$fail (attempted; operation failed)"
+                negativeAttempts += fail
+            }
             // Installation labelling distinguishes confirmed absence from unavailable evidence.
             when (isChildInstalledConfirmed(context)) {
                 false -> blocked += "child package not found by this lookup; installation status unconfirmed"
@@ -607,7 +643,17 @@ object Enforcer {
         }
 
         return EnforceOutcome(tier, changed, blocked, before.criticalHealthy,
-            suspensionSeenThisPass = suspensionSeenThisPass)
+            suspensionSeenThisPass = suspensionSeenThisPass,
+            negativeAttempts = negativeAttempts.toList())
+        } catch (t: Throwable) {
+            // r43/A1: partial-accounting rescue — accepted submissions ride out as unresolved.
+            Log.w(TAG, "enforce pass aborted mid-way", t)
+            blocked += "enforce pass aborted by exception (${t.javaClass.simpleName}); " +
+                "recorded submissions remain unresolved pending post-pass probe"
+            return EnforceOutcome(tier, changed.toList(), blocked.toList(),
+                before.criticalHealthy, postCheckUnknown = true,
+                suspensionSeenThisPass = suspensionSeenThisPass)
+        }
     }
 
     /** Probes the real state behind the DO hardening (shown as a status row, never assumed). */

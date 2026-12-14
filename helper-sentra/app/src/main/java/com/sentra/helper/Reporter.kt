@@ -250,6 +250,14 @@ object Reporter {
 
         // 5. no submissions, affirmatively healthy
         if (after.affirmativelyHealthy) {
+            // r43/A2-residual: a refusal/failure attempt in THIS pass's history means the
+            // quiet-cancel arm may NOT silently swallow it as a routine healthy check.
+            if (finalized.negativeAttempts.isNotEmpty()) {
+                return Decision(Action.ALERT_ONLY,
+                    "Pinardin healthy but a package attempt needs review",
+                    "negative attempt recorded this pass — check the dashboard",
+                    Kind.SUBMITTED_INCONCLUSIVE, "attempted package op not applied (observed)")
+            }
             // r33: healthy-CANCEL also requires a certain suspension read.
             if (suspensionCertaintyUnknown) {
                 return Decision(Action.ALERT_ONLY, "Pinardin settings verified (overall status unconfirmed)",

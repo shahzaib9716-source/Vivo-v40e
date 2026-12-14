@@ -169,7 +169,13 @@ object Remediation {
         // r27/r30: ALSO suppress while a suspension episode is open (suspected OR unconfirmed)
         // judging by the ADJUSTED snapshot; the report says "suspended"/"unconfirmed";
         // silently launching contradicts it.
-        if (reconciled.hasVerified && finalSnapshotOrAdjusted?.suspensionEpisode == "CLEAR") {
+        // r23/r27/r43: gates judge the PASS's own evidence (incl. refused/failed attempts via
+        // negativeAttempts + unresolved reconciliations) — a partial/contested pass neither
+        // launches nor hides. Computed before `finalized` exists; same facts feed it.
+        val contested = reconciled.contradicted.isNotEmpty() ||
+            reconciled.unverified.isNotEmpty() ||
+            outcome.negativeAttempts.isNotEmpty()
+        if (reconciled.hasVerified && !contested && finalSnapshotOrAdjusted?.suspensionEpisode == "CLEAR") {
             val kicked = try {
                 Reviver.launchChildRequest(app)
             } catch (t: Throwable) {
@@ -185,8 +191,10 @@ object Remediation {
         // r25/r26: access persists on ANY partial/contradicted/unresolved outcome AND on an
         // open suspension episode — mixed passes and unconfirmed suspension keep dashboard.
         val cleanSweep = reconciled.hasVerified &&
-            reconciled.contradicted.isEmpty() && reconciled.unverified.isEmpty()
-        if (cleanSweep && finalSnapshotOrAdjusted != null && finalSnapshotOrAdjusted.affirmativelyHealthy &&
+            reconciled.contradicted.isEmpty() && reconciled.unverified.isEmpty() &&
+            // r43/A2: refused/failed attempts also block setup completion.
+            outcome.negativeAttempts.isEmpty()
+        if (cleanSweep && finalSnapshotOrAdjusted != null && finalSnapshotOrAdjusted.settingsAffirmativelyHealthy &&
             finalSnapshotOrAdjusted.suspensionEpisode == "CLEAR") {
             SelfHide.autoHideAfterSetup(app)
         }
