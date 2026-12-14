@@ -42,9 +42,30 @@ object Remediation {
 
     val lastPassUnsaved: Boolean get() = lastUnsavedPassId != 0L
 
+    /**
+     * r57-B (D10): the console's ONE locked durability reconcile. Reads the pass-scoped
+     * uncertainty and — only when THIS observation proves the very same pass recorded
+     * ([matchingCompletedId]) — withdraws it, atomically with the read: another thread's pass
+     * landing in between can neither lose its own fresh mark nor inherit the cleared one.
+     * Returns the (still-unsaved?, pass id) pair the console renders.
+     */
+    fun unsavedFor(matchingCompletedId: Long?): Pair<Boolean, Long> = synchronized(lock) {
+        val id = lastUnsavedPassId
+        when {
+            id == 0L -> false to 0L
+            id > 0L && matchingCompletedId == id -> {
+                lastUnsavedPassId = 0L
+                false to id
+            }
+            else -> true to id
+        }
+    }
+
     /** r56-B (RM8): clear the unsaved mark once the same pass is provably recorded. */
     fun clearUnsavedIfPass(id: Long) {
-        if (id > 0L && lastUnsavedPassId == id) lastUnsavedPassId = 0L
+        synchronized(lock) {
+            if (id > 0L && lastUnsavedPassId == id) lastUnsavedPassId = 0L
+        }
     }
 
     /**
@@ -63,6 +84,24 @@ object Remediation {
         lastRunMono = 0L
         hasRun = false
         PassJournal.resetIdentityForTests()
+    }
+
+    /** r57-B (D10) test seam: plant a pass-scoped unsaved mark directly. */
+    fun markUnsavedForTests(id: Long) {
+        lastUnsavedPassId = id
+    }
+
+    /**
+     * r57-B (D12) test seam: drain the ordered pass queue — every queued unit (recovery,
+     * parked pass, debounced caller) has fully finished before a fixture tears down, so no
+     * assertion races a still-running publication.
+     */
+    fun drainForTests() {
+        try {
+            queue.submit {}.get(10, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (t: Throwable) {
+            Log.w(TAG, "queue drain interrupted", t)
+        }
     }
 
     /** Debounce: several triggers usually land together (settings write + state callback). */

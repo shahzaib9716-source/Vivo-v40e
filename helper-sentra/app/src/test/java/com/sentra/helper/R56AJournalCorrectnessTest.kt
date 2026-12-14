@@ -223,8 +223,10 @@ class R56AJournalCorrectnessTest {
         val c = ctx()
         PassJournal.nextId(c)                                     // reserves #…0001 (the "real" pass)
 
-        // A pass whose START was never reserved…
-        val ghost = request(c, 1_000_000L + 4097L * 2, "ghost")
+        // A pass whose START was never reserved (r57-B: an arbitrary FAR-FUTURE id — the old
+        // fixture hardcoded a pre-shard budget estimate; membership, not magnitude, decides).
+        val ghostFuture = 6_000_001L
+        val ghost = request(c, ghostFuture, "ghost")
         val firstTry = PassJournal.finish(c, ghost)
         assertTrue("never-started ids are not credited while another pass is pending: $firstTry",
             firstTry is PassJournal.FinishResult.NotStarted)
@@ -234,7 +236,7 @@ class R56AJournalCorrectnessTest {
         // …and again after the reserved pass completed: id comparison must not resurrect it.
         val real = 1_000_000L + 1
         assertTrue(PassJournal.finish(c, request(c, real, "real")) is PassJournal.FinishResult.Saved)
-        val secondTry = PassJournal.finish(c, request(c, 1_000_000L + 4097L * 2, "ghost"))
+        val secondTry = PassJournal.finish(c, request(c, ghostFuture, "ghost"))
         assertTrue("an id never reserved stays uncreditable: $secondTry",
             secondTry is PassJournal.FinishResult.NotStarted)
         assertEquals("exactly one credit happened", 1, PassJournal.state(c).fixCount)
@@ -524,9 +526,14 @@ class R56AJournalCorrectnessTest {
         c.journal.failWritesFromWrite = Int.MAX_VALUE
         step(c)
         assertTrue(EventLog.list(c).size > anchored)
+        // Once a process has recorded, its own anchor holds the steady-state throttle…
+        mono.addAndGet(5_000L)
+        step(c)
+        // …r57-B (D11): a BARE process restart still records its first healthy decision —
+        // what happened since the anchor is unprovable. A failed START leaves no marker.
         PassJournal.resetProcessForTests()
         mono.addAndGet(10_000L)
-        assertFalse("after the recovery line the throttle holds again",
+        assertTrue("conservative first record after restart (r57-B D11)",
             PassJournal.shouldLog(c, PassJournal.HealthClass.HEALTHY))
     }
 
@@ -548,9 +555,13 @@ class R56AJournalCorrectnessTest {
         // consuming pass is HEALTHY so the transition-aware throttle re-engages after it.
         Settings.Secure.masterRow = 1
         step(c)
+        mono.addAndGet(5_000L)
+        step(c)
+        // r57-B (D11): after a record landed, the anchor governs within THIS process; a bare
+        // restart still records its first decision (see the D11 fixtures in R57BSurfacesTest).
         PassJournal.resetProcessForTests()
         mono.addAndGet(10_000L)
-        assertFalse("steady state after the evidence landed",
+        assertTrue("conservative first record after restart (r57-B D11)",
             PassJournal.shouldLog(c, PassJournal.HealthClass.HEALTHY))
     }
 

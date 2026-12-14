@@ -57,11 +57,26 @@ object Notifier {
     @Volatile
     var entryGate: java.util.concurrent.CountDownLatch? = null
 
+    /**
+     * r57-B (D12): the observable PLATFORM HANDOFF. The JVM fixture fakes have a real
+     * notification manager, but the mockable android.jar cannot execute the real
+     * Notification.Builder chain (every chained framework setter returns null), which is why
+     * the old accepted-post fixtures recorded zero posts and an accidental UNCONFIRMED. The
+     * hook — installed by fixtures only, run INSIDE [alert] after the durable claim and the
+     * entry seams, before any decoration — is the platform boundary op itself: it posts
+     * through the (real) manager and returns the true outcome, so the accepted-post boundary,
+     * the exact post count and the UNCONFIRMED/FAILED controls are all real assertions.
+     * Null in production: the real decoration + NotificationManagerCompat path always runs.
+     */
+    @Volatile
+    internal var postHook: ((Context, String, String) -> Delivery)? = null
+
     fun resetPublicationForTests() {
         lastAttemptedAlert = null
         cancelAttempts = 0
         onEntry = null
         entryGate = null
+        postHook = null
     }
 
     fun ensureChannels(context: Context) {
@@ -123,6 +138,9 @@ object Notifier {
         onEntry?.invoke()
         entryGate?.await()
         try {
+            // r57-B (D12): fixture-installed platform boundary op (see [postHook]) — INSIDE the
+            // guarded section, so a thrown platform op is the honest UNCONFIRMED, not a crash.
+            postHook?.let { hook -> return hook(context, title, text) }
             ensureChannels(context)
             val nm = try {
                 context.getSystemService(NotificationManager::class.java)

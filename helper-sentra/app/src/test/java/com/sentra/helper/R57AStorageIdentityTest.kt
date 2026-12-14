@@ -346,9 +346,11 @@ class R57AStorageIdentityTest {
 
     @Test
     fun `d5 - deleting any mandatory field from a real record is rejected without rewrite`() {
+        // r57-B: the permanent fin evidence moved OUT of the blob into its own sharded keys,
+        // so `fin=` is no longer a blob field (the shards are validated where they live).
         val mandatory = listOf(
             "boot=", "seq=", "last=", "schema=", "legacy=", "legacyKnown=", "count=",
-            "countEver=", "dedup=", "fin=", "history=", "noted=", "alertPosted=",
+            "countEver=", "dedup=", "history=", "noted=", "alertPosted=",
             "delivery=", "lastRunMs=", "creditId=", "logMono="
         )
         for (prefix in mandatory) {
@@ -384,7 +386,9 @@ class R57AStorageIdentityTest {
             Case("countEver flag garbage") { replaceLine(it, "countEver=", "countEver=2") },
             Case("dedup flag garbage") { replaceLine(it, "dedup=", "dedup=yes") },
             Case("duplicate key") { it + "\nlast=99" },
-            Case("duplicate fin key") { it + "\nfin=" },
+            // r57-B: fin lines no longer exist in the blob (sharded instead) — a duplicate
+            // reservation line exercises the same duplicate-key strictness.
+            Case("duplicate res key") { it + "\nres=1" },
             Case("history escape garbage") { replaceLine(it, "history=", "history=%ZZ") },
             Case("delivery garbage") { replaceLine(it, "delivery=", "delivery=oops") },
             Case("delivery bad state") { replaceLine(it, "delivery=", "delivery=0:WAT:0") },

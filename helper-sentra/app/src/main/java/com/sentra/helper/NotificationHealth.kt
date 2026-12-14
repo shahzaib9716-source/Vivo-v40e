@@ -83,7 +83,19 @@ object NotificationHealth {
         else -> false
     }
 
-    fun snapshot(context: Context): Snapshot {
+    /**
+     * Full probe, for callers that have no journal snapshot of their own: the delivery fact
+     * is read from the journal HERE.
+     */
+    fun snapshot(context: Context): Snapshot = snapshot(context, PassJournal.delivery(context))
+
+    /**
+     * r57-B (D10): classify against a delivery the CALLER already owns. The console pairs
+     * this with its ONE locked [PassJournal.dashboard] snapshot — no second journal read
+     * behind the dashboard's back, so a pass landing between the two observations can no
+     * longer render "accepted" health beside "not confirmed" in one screen.
+     */
+    fun snapshot(context: Context, delivery: PassJournal.Delivery): Snapshot {
         val permissionGranted = try {
             context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
                 PackageManager.PERMISSION_GRANTED
@@ -115,12 +127,6 @@ object NotificationHealth {
             }
         }
 
-        val delivery = try {
-            PassJournal.delivery(context).state
-        } catch (t: Throwable) {
-            PassJournal.DeliveryState.NONE
-        }
-
-        return Snapshot(classify(permissionGranted, globallyEnabled, channelBlocked, delivery))
+        return Snapshot(classify(permissionGranted, globallyEnabled, channelBlocked, delivery.state))
     }
 }

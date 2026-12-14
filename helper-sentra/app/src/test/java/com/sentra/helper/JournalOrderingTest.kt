@@ -5,6 +5,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -263,10 +264,17 @@ class JournalOrderingTest {
     @Test
     fun `a rejected posted-marker write stops retrying after the cap`() {
         val c = ctx()
-        // r56-B (RM10): the platform genuinely ACCEPTS the alert — what keeps failing is the
-        // posted-marker commit after every call (alternate writes: the attempt claim lands,
-        // its confirmation never does). Not the old "no manager" shortcut.
-        c.notifications = android.app.NotificationManager()
+        // r56-B (RM10), r57-B (D12): the platform genuinely ACCEPTS every post (the manager's
+        // post count moves — asserted below); what keeps failing is the posted-marker commit
+        // after each call (alternate writes: the attempt claim lands, its confirmation never
+        // does). The rejected acknowledgement op is completeDelivery(ACCEPTED) — the marker
+        // never persists and the posted count keeps climbing while the cap holds the loop.
+        val nm = android.app.NotificationManager()
+        c.notifications = nm
+        Notifier.postHook = { _, _, _ ->
+            nm.notify(Notifier.ALERT_ID, null)
+            Notifier.Delivery.ACCEPTED
+        }
         val id = PassJournal.nextId(c)
         assertTrue(PassJournal.finish(c, request(c, id, "retry")) is PassJournal.FinishResult.Saved)
 
@@ -275,6 +283,8 @@ class JournalOrderingTest {
 
         assertEquals("the cap counts the DURABLE attempt claims, unconfirmed posts included",
             PassJournal.MAX_DELIVERY_ATTEMPTS, PassJournal.delivery(c).attempts)
+        assertEquals("every accepted post really reached the platform",
+            PassJournal.MAX_DELIVERY_ATTEMPTS, nm.posted)
         assertEquals("a posted marker that never persisted is never claimed posted",
             0L, PassJournal.alertPostedId(c))
         assertNull("exhausted — no further repost", PassJournal.pendingAlert(c))
@@ -402,12 +412,14 @@ class JournalOrderingTest {
         val skipped = Remediation.run(c, "debounced")
         assertEquals(Remediation.PassResult.Skipped, skipped)
 
-        // r56-B (RM10): a REAL interrupted waiter instead of a constructed value. The queued
-        // pass parks on the gate; a second caller lines up BEHIND it and gets interrupted —
-        // it returns Interrupted while the parked pass itself still completes and credits.
+        // r56-B (RM10), r57-B (D12): a REAL interrupted waiter and a REAL parked pass,
+        // IDENTIFIED INDEPENDENTLY: each thread's own returned result is captured, so the
+        // parked pass's Completed can never be confused with (or read as) the waiter's
+        // Interrupted — and the queue drains before any teardown/assertion.
         val gate = CountDownLatch(1)
         Remediation.passGate = gate
-        val parked = Thread { Remediation.run(c, "parked", force = true) }
+        val parkedResult = arrayOfNulls<Remediation.PassResult>(1)
+        val parked = Thread { parkedResult[0] = Remediation.run(c, "parked", force = true) }
         parked.start()
         awaitState(parked, Thread.State.WAITING)          // admitted, parked before its START
         val waiterResult = arrayOfNulls<Remediation.PassResult>(1)
@@ -420,11 +432,22 @@ class JournalOrderingTest {
         waiter.join(10_000)
         gate.countDown()
         parked.join(10_000)
+        Remediation.drainForTests()
         Remediation.passGate = null
-        val r = waiterResult[0]
-        assertTrue("a genuinely interrupted waiter is Interrupted: $r", r is Remediation.PassResult.Interrupted)
-        assertEquals("waiter", (r as Remediation.PassResult.Interrupted).source)
-        assertTrue("the parked pass itself still completed", Remediation.lastPassReport?.saved == true)
+
+        val wr = waiterResult[0]
+        assertTrue("a genuinely interrupted waiter is Interrupted: $wr", wr is Remediation.PassResult.Interrupted)
+        assertEquals("waiter", (wr as Remediation.PassResult.Interrupted).source)
+        val pr = parkedResult[0]
+        assertTrue("the parked pass itself completed: $pr", pr is Remediation.PassResult.Completed)
+        assertTrue("and its own report is the saved one",
+            (pr as Remediation.PassResult.Completed).report.saved)
+        // The two results are INDEPENDENT objects with independent identities: nothing of the
+        // parked pass leaked into the waiter's answer (nor vice versa).
+        assertNotEquals(pr, wr)
+        // Drain semantics: the interrupted waiter LEFT ITS CALLABLE QUEUED — after the drain
+        // it has legitimately run too (r56-B RM10), and no in-flight uncertainty remains.
+        assertFalse("a drained queue settles all durability marks", Remediation.lastPassUnsaved)
 
         // Not started (no durable START) is a FAILED pass, not a completed one and not a skip.
         c.journal.failWriteForKeys = setOf(PassJournal.KEY_START_ID)
@@ -488,9 +511,18 @@ class JournalOrderingTest {
         mono.addAndGet(2_000L)
         Remediation.run(c, "recovery", force = true)
         assertTrue("the recovery line landed: ${EventLog.list(c)}", EventLog.list(c).size > anchored)
+        val afterRecovery = EventLog.list(c).size
+        mono.addAndGet(5_000L)
+        Remediation.run(c, "steady2", force = true)
+        assertEquals("once THIS process has recorded, the throttle anchors again (r57-B D11)",
+            afterRecovery, EventLog.list(c).size)
+
+        // r57-B (D11): a bare process restart can no longer keep the window silent — what
+        // happened between the durable anchor and now is unprovable, so the FIRST healthy
+        // decision of the new process is recorded. (Previously: assertFalse.)
         PassJournal.resetProcessForTests()
         mono.addAndGet(10_000L)
-        assertFalse("steady state after the break was consumed",
+        assertTrue("conservative first record after restart",
             PassJournal.shouldLog(c, PassJournal.HealthClass.HEALTHY))
     }
 }

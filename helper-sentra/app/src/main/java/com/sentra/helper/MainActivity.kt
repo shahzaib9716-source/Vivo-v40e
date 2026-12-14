@@ -19,6 +19,7 @@ import android.widget.TextView
 import android.widget.Toast
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * Status console for the helper. Answers, without guesswork:
@@ -56,28 +57,185 @@ class MainActivity : Activity() {
         val dash: PassJournal.Dashboard,
         /** A matching completion exists in the journal — "recorded" may be claimed. */
         val recorded: Boolean,
-        /** The pending delivery belongs to the newest pass on screen (pass-scoped, RM8). */
-        val deliveryPending: Boolean,
-        /** The pending delivery's own completion is the one displayed. */
+        /**
+         * r57-B (D10): the durability facts, EACH SCOPED TO ITS OWN PASS.
+         *  - [deliveryPendingMatching]: a pending delivery for the displayed completion —
+         *    "the result is still recorded" speaks.
+         *  - [deliveryPendingNewer]: a pending delivery newer than any recorded completion —
+         *    an unrecorded newer pass (it can no longer print "nothing is recorded yet" over
+         *    a recorded older completion).
+         *  - [deliveryOlder]: a pending OLDER delivery beside a newer result — historical.
+         *  - [unsaved]: pass-scoped uncertainty reconciled atomically at model-build time.
+         */
+        val deliveryPendingMatching: Boolean,
+        val deliveryPendingNewer: Boolean,
+        val deliveryOlder: Boolean,
         val deliveryRecorded: Boolean,
-        /** Pass-scoped durability flag, reconciled against the journal at build time (RM8). */
         val unsaved: Boolean,
         /** Resolved OEM screens, in order; null target = not resolved by this check. */
         val screens: List<Pair<OemScreen, OemTarget?>>
     ) {
         val anyResolved: Boolean get() = screens.any { it.second != null }
-    }
 
-    /** One model-building worker; renders never contend with each other or with passes. */
-    private val modelQueue: ExecutorService by lazy {
-        Executors.newSingleThreadExecutor { r ->
-            Thread(r, "sentra-console").apply { isDaemon = true }
+        /**
+         * r57-B (D10): the warning notes for THIS model — each fact its own line, so a
+         * pending delivery never swallows the unsaved warning and vice versa. The matching /
+         * older deliveries preserve their RM8/RM9 wording; a newer unrecorded delivery states
+         * exactly the pass it concerns without denying the recorded completion.
+         */
+        fun warnLines(dash: PassJournal.Dashboard): List<String> = buildList {
+            val stateTxt = dash.delivery.state.name.lowercase()
+            if (deliveryPendingMatching) {
+                add("⚠ Notification not confirmed ($stateTxt) — the result is still recorded.")
+            } else if (deliveryPendingNewer) {
+                add("⚠ Notification not confirmed ($stateTxt) · Result not saved — check #${
+                    dash.delivery.id} never recorded its result.")
+            } else if (deliveryOlder) {
+                add("⚠ Notification not confirmed ($stateTxt) for the EARLIER check #${dash.delivery.id}" +
+                    " — its result is recorded below; no newer unrecorded delivery exists.")
+            }
+            if (unsaved) {
+                add("⚠ Result not saved (storage unavailable) — the last completed check below is older.")
+            }
         }
     }
+
+    /**
+     * r57-B (D10): the durability reconcile the MODEL builds from — pass-scoped resolution
+     * against ONE journal observation, exposed pure so the scoping rules are testable
+     * without an activity, a looper or the framework.
+     */
+    object ConsoleDurability {
+        /** Decompose [dash]'s delivery against its own completion (see [ConsoleModel]). */
+        fun of(dash: PassJournal.Dashboard, unsaved: Boolean): Tail = Tail(
+            deliveryPendingMatching = dash.delivery.pending &&
+                dash.completed != null && dash.delivery.id == dash.completed.id,
+            deliveryPendingNewer = dash.delivery.pending &&
+                dash.delivery.id > (dash.completed?.id ?: 0L),
+            deliveryOlder = dash.delivery.pending &&
+                dash.completed != null && dash.delivery.id < dash.completed.id,
+            deliveryRecorded = dash.delivery.pending &&
+                dash.completed != null && dash.delivery.id == dash.completed.id,
+            unsaved = unsaved
+        )
+
+        /** The pass-scoped durability decomposition of ONE journal observation. */
+        data class Tail(
+            val deliveryPendingMatching: Boolean,
+            val deliveryPendingNewer: Boolean,
+            val deliveryOlder: Boolean,
+            val deliveryRecorded: Boolean,
+            val unsaved: Boolean
+        ) {
+            /**
+             * The warning notes for THIS decomposition — each fact its own line, so a pending
+             * delivery never swallows the unsaved warning and vice versa. The matching/older
+             * deliveries preserve the RM8/RM9 wording; a newer unrecorded delivery names the
+             * exact pass without denying the recorded older completion.
+             */
+            fun warnLines(dash: PassJournal.Dashboard): List<String> = buildList {
+                val stateTxt = dash.delivery.state.name.lowercase()
+                if (deliveryPendingMatching) {
+                    add("⚠ Notification not confirmed ($stateTxt) — the result is still recorded.")
+                } else if (deliveryPendingNewer) {
+                    add("⚠ Notification not confirmed ($stateTxt) · Result not saved — check #" +
+                        "${dash.delivery.id} never recorded its result.")
+                } else if (deliveryOlder) {
+                    add("⚠ Notification not confirmed ($stateTxt) for the EARLIER check #" +
+                        "${dash.delivery.id} — its result is recorded below.")
+                }
+                if (unsaved) {
+                    add("⚠ Result not saved (storage unavailable) — the last completed check below is older.")
+                }
+            }
+        }
+    }
+
+    /**
+     * r57-B (lifecycle): ONE console worker PER ACTIVITY INSTANCE, created lazily and shut
+     * down on [onDestroy]. Each recreated activity used to leak its executor thread (11 live
+     * workers were observed) because `by lazy` on the single instance pinned the first
+     * activity's queue forever. Callbacks submitted after destroy are counted and discarded —
+     * a stale render never touches a dead activity.
+     */
+    internal class ConsoleWorkers(private val name: String) {
+        private val lock = Any()
+        private var executor: ExecutorService? = null
+        /** Test/inspection counters: created executors, still-live ones, discarded callbacks. */
+        var executorsCreated = 0
+            private set
+        var staleCallbacksDiscarded = java.util.concurrent.atomic.AtomicInteger(0)
+            private set
+
+        val liveExecutors: Int
+            get() = synchronized(lock) { if (executor != null) 1 else 0 }
+
+        val destroyed: Boolean
+            get() = synchronized(lock) { shutdown }
+
+        private var shutdown = false
+
+        /** Submits [block]; false when the console is already destroyed (callback discarded). */
+        fun post(block: () -> Unit): Boolean {
+            val exec = synchronized(lock) {
+                if (shutdown) {
+                    staleCallbacksDiscarded.incrementAndGet()
+                    return false
+                }
+                (executor ?: Executors.newSingleThreadExecutor { r ->
+                    Thread(r, name).apply { isDaemon = true }
+                }.also {
+                    executor = it
+                    executorsCreated++
+                })
+            }
+            return try {
+                exec.execute(block)
+                true
+            } catch (t: java.util.concurrent.RejectedExecutionException) {
+                staleCallbacksDiscarded.incrementAndGet()
+                false
+            }
+        }
+
+        /** Shuts the worker down; running work finishes, queued callbacks are dropped. */
+        fun destroy() {
+            val exec = synchronized(lock) {
+                shutdown = true
+                executor.also { executor = null }
+            }
+            exec?.shutdownNow()
+        }
+
+        /** Test seam: bounded wait until the worker thread actually terminated. */
+        fun awaitTerminationForTests(): Boolean {
+            val exec = synchronized(lock) { executor } ?: return true
+            return try {
+                exec.awaitTermination(10, TimeUnit.SECONDS)
+            } catch (t: InterruptedException) {
+                Thread.currentThread().interrupt()
+                false
+            }
+        }
+    }
+
+    /**
+     * r57-B (lifecycle): this instance's OWN console worker — created on first render, shut
+     * down in [onDestroy]. Never shared across activity instances, so a recreated console no
+     * longer leaks its predecessor's executor thread.
+     */
+    private val workers = ConsoleWorkers("sentra-console")
 
     /** RM8 test seam: the name of the thread that built the LAST view model. */
     @JvmField
     internal var lastModelBuiltBy: String? = null
+
+    override fun onDestroy() {
+        super.onDestroy()
+        // r57-B (lifecycle): the model builder stops with the activity. Pending renders are
+        // dropped and later (stale) ones are discarded — they would touch a dead `root`.
+        workers.destroy()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -109,20 +267,21 @@ class MainActivity : Activity() {
         }
         if (main == null) {
             val applied = java.util.concurrent.CountDownLatch(1)
-            modelQueue.execute {
+            val queued = workers.post {
                 try {
                     applyModel(buildModel())
                 } finally {
                     applied.countDown()
                 }
             }
+            if (!queued) applied.countDown()       // destroyed mid-render: nothing to apply
             try {
                 applied.await()
             } catch (e: InterruptedException) {
                 Thread.currentThread().interrupt()
             }
         } else {
-            modelQueue.execute {
+            workers.post {
                 val model = buildModel()
                 Handler(main).post { applyModel(model) }
             }
@@ -133,29 +292,22 @@ class MainActivity : Activity() {
     private fun buildModel(): ConsoleModel {
         lastModelBuiltBy = Thread.currentThread().name
         val tier = Enforcer.tier(this)
-        val notif = NotificationHealth.snapshot(this)
         val health = Enforcer.healthObserveOnly(this)
         // P0-04/M10: ONE immutable journal snapshot (taken under the journal lock, with the
-        // in-flight id sampled inside the SAME observation). The Result block and the log below
-        // both render THIS object, so a pass landing mid-build cannot pair pass 1's completion
-        // with pass 2's stamp/source (the torn dashboard).
+        // in-flight id sampled inside the SAME observation). Every rendered fact — completion,
+        // history, count, stamp AND the delivery — comes from THIS object.
         val dash = PassJournal.dashboard(this)
-        // RM8: the durability flag is pass-scoped and reconciled against the journal — when the
-        // SAME pass whose result was marked unsaved now shows a matching completion, the
-        // uncertainty is cleared here instead of eternally warning about a result that recorded.
-        var unsaved = Remediation.lastPassUnsaved
-        val unsavedId = Remediation.lastUnsavedPassId
-        if (unsaved && unsavedId > 0L && dash.completed?.id == unsavedId) {
-            Remediation.clearUnsavedIfPass(unsavedId)
-            unsaved = false
-        }
+        // r57-B (D10): notification health is classified from the SNAPSHOT'S OWN delivery —
+        // never from a second journal read that a pass landing in between could have flipped.
+        val notif = NotificationHealth.snapshot(this, dash.delivery)
+        // RM8 → r57-B (D10): the durability flag is pass-scoped and reconciled AGAINST THIS
+        // OBSERVATION, atomically — when the very pass marked unsaved shows its matching
+        // completion here, the uncertainty is withdrawn as part of this build; a concurrent
+        // pass can neither lose its own fresh mark nor inherit the cleared one.
+        val (unsaved, _) = Remediation.unsavedFor(dash.completed?.id)
         val recorded = dash.completionState == EventLog.FieldState.PRESENT
-        val deliveryRecorded = recorded && dash.completed?.id == dash.delivery.id
-        // Pass-scoped delivery: a pending delivery only concerns the screen when it belongs to
-        // the newest pass this render talks about (the displayed completion, or a pass with no
-        // completion at all — a rejected/unsaved one).
-        val deliveryPending = dash.delivery.pending &&
-            dash.delivery.id >= (dash.completed?.id ?: 0L)
+        // r57-B (D10): the delivery/decoration split, scoped BY ID against the SAME snapshot.
+        val tail = ConsoleDurability.of(dash, unsaved)
         val screens = OemScreens.forDevice(Build.BRAND, Build.MANUFACTURER)
             .map { it to OemLauncher.bestTarget(this, it) }
         return ConsoleModel(
@@ -168,9 +320,11 @@ class MainActivity : Activity() {
             } else null,
             dash = dash,
             recorded = recorded,
-            deliveryPending = deliveryPending,
-            deliveryRecorded = deliveryRecorded,
-            unsaved = unsaved,
+            deliveryPendingMatching = tail.deliveryPendingMatching,
+            deliveryPendingNewer = tail.deliveryPendingNewer,
+            deliveryOlder = tail.deliveryOlder,
+            deliveryRecorded = tail.deliveryRecorded,
+            unsaved = tail.unsaved,
             screens = screens
         )
     }
@@ -349,10 +503,10 @@ class MainActivity : Activity() {
         addButton("Open battery optimisation screen") { OemLauncher.launchBattery(this) }
 
         addSection("Result")
-        // r56-B (RM8): the ENTIRE result narrative comes from the ONE immutable model, pass
-        // scoped. "Recorded" is only claimed when the matching completion exists; a pending
-        // delivery without one says NOT saved instead of both — the two contradictory claims
-        // ("still recorded" + "Result not saved") the rejected first pass used to print.
+        // r56-B (RM8) → r57-B (D10): the ENTIRE result narrative comes from the ONE immutable
+        // model, pass scoped. Older-delivery and newer-unsaved facts render INDEPENDENTLY
+        // (each scoped to its own pass id) — a pending delivery can no longer swallow the
+        // unsaved warning, deny a recorded older completion, or glue two passes together.
         val dash = m.dash
         when {
             dash.inFlight -> addNote("Check in progress …")
@@ -365,15 +519,7 @@ class MainActivity : Activity() {
             dash.startState == EventLog.FieldState.INVALID ->
                 addNote("⚠ Check start record malformed — an unfinished check cannot be ruled out.")
         }
-        when {
-            m.deliveryPending && m.deliveryRecorded ->
-                addNote("⚠ Notification not confirmed (${dash.delivery.state.name.lowercase()}) — the result is still recorded.")
-            m.deliveryPending ->
-                addNote("⚠ Notification not confirmed (${dash.delivery.state.name.lowercase()}) · " +
-                    "Result not saved (storage unavailable) — nothing is recorded yet.")
-            m.unsaved ->
-                addNote("⚠ Result not saved (storage unavailable) — the last completed check below is older.")
-        }
+        ConsoleDurability.of(m.dash, m.unsaved).warnLines(m.dash).forEach { addNote(it) }
         when {
             dash.completed != null -> addNote(
                 "Last ${if (dash.interrupted) "historical" else "completed"} check: ${dash.completed.line}"

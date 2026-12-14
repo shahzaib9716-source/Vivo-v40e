@@ -88,10 +88,27 @@ object PassJournal {
     internal const val KEY_INTERRUPT_NOTED = "pass_interrupt_noted_id"
 
     /*
-     * r56-A (RC3): finalized-identity evidence is PERMANENT — the `fin` map is never trimmed,
+     * r56-A (RC3): finalized-identity evidence is PERMANENT — the fin map is never trimmed,
      * so a replay of the very first id after any number of newer passes is still a recognized
      * duplicate (the old 4,096-entry eviction window re-credited evicted ids).
+     *
+     * r57-B (finalization cost): that permanence used to live INSIDE the blob — every journal
+     * transaction re-encoded, re-sorted and rewrote the whole map (a ~100 KB `fin=` line at a
+     * few thousand completions). The evidence now lives in its own FIXED-SHARD keys next to
+     * the blob: a transaction stages only the shard(s) whose entries it changed, so the
+     * per-commit cost is entries/shards instead of the whole history, while uniqueness stays
+     * permanent (each id:digest pair is kept forever, in exactly one shard).
      */
+
+    /** The permanent-finalization evidence shards (r57-B), inside the ISOLATED journal store. */
+    internal const val FIN_SHARD_PREFIX = "fin_"
+
+    /** Fixed shard count: per-commit fin cost is bounded by entries/[FIN_SHARDS]. */
+    internal const val FIN_SHARDS = 32
+
+    internal fun finShardKey(shard: Int): String = "$FIN_SHARD_PREFIX$shard"
+
+    private fun finShardOf(id: Long): Int = (id % FIN_SHARDS).toInt()
 
     /** Sequence room per boot. Far above any plausible number of passes in one process. */
     private const val BOOT_SPAN = 1_000_000L
@@ -205,7 +222,15 @@ object PassJournal {
              * r57-A (D9): the raw durable blob this state was decoded from (null = adopted
              * from the legacy image, so the comparison target is "no blob yet").
              */
-            val base: String? = null
+            val base: String? = null,
+            /**
+             * r57-B: the decoded blob still carried an inline `fin=` line (a pre-shard
+             * record). Until a transaction of this process rewrites the state, the inline
+             * entries are part of the durable evidence, so the next commit dumps every
+             * populated shard (one-time migration) instead of diffing against shards that do
+             * not cover the inline entries yet.
+             */
+            val blobCarriedFin: Boolean = false
         ) : Load()
         object Unreadable : Load()
         data class Invalid(val reason: String) : Load()
@@ -250,6 +275,7 @@ object PassJournal {
         synchronized(registry) { registry.clear() }
         inFlightId = 0L
         streakBroken = false
+        recordedInProcess = false
     }
 
     /** Test seam kept from v1: identity lives durably now, so this is a process restart. */
@@ -486,7 +512,9 @@ object PassJournal {
             // two concurrent healthy passes cannot both pass the throttle. A durable streak
             // break (RM9) forces the record even inside the throttle window.
             val doLog = req.log &&
-                (req.force || st.streakBreak || shouldLogState(st, req.healthClass, excludeId = req.id))
+                (req.force || st.streakBreak ||
+                    shouldLogState(st, req.healthClass, excludeId = req.id,
+                        continuityProven = recordedInProcess))
             var next = st.copy(
                 fin = fin,
                 reserved = st.reserved - req.id,
@@ -526,7 +554,11 @@ object PassJournal {
 
             return when (val c = commit(context, store, next)) {
                 Commit.Saved -> {
-                    if (doLog) streakBroken = false
+                    if (doLog) {
+                        streakBroken = false
+                        // r57-B (D11): this process owns the throttle anchor from here on.
+                        recordedInProcess = true
+                    }
                     FinishResult.Saved(completion.credited, credit.next, credit.saturated)
                 }
                 Commit.Rejected -> FinishResult.Rejected("commit rejected")
@@ -854,13 +886,25 @@ object PassJournal {
 
     /**
      * r54-b: an unsaved/rejected/interrupted pass breaks the "stable" streak, so the NEXT
-     * healthy pass is recorded even if it falls inside the throttle window. r56-A (RM9): the
+     * healthy pass is recorded even if it lands inside the throttle window. r56-A (RM9): the
      * break is also persisted in the journal state where storage permits, so a process reset
      * cannot re-suppress recovery inside the window; conservative post-restart behaviour is
      * additionally derived from any outstanding reservation (see [shouldLogState]).
+     *
+     * r57-B (D11): the durable break itself can be unwritable — a rejected journal commit
+     * takes the START AND the break down together, leaving NO durable marker. What survives
+     * is process-relative: whether THIS process has recorded a line of its own. Until it has,
+     * a fresh process's first healthy decision inside the window is recorded ("conservative
+     * first record") — what happened between the durable anchor and now is unprovable, so
+     * recovery may not be silently throttled away. The flag lives only in this process; once
+     * a line is recorded, the anchor is ours and the steady-state throttle applies again.
      */
     @Volatile
     private var streakBroken = false
+
+    /** r57-B (D11): has THIS process recorded a journal line? (See [shouldLogState].) */
+    @Volatile
+    private var recordedInProcess = false
 
     /** Break the streak in-process, and durably where storage permits ([context] given). */
     fun breakStableStreak(context: Context? = null) {
@@ -879,14 +923,20 @@ object PassJournal {
     }
 
     fun shouldLog(context: Context, cls: HealthClass): Boolean =
-        shouldLogState(snapshotOf(context), cls)
+        shouldLogState(snapshotOf(context), cls, continuityProven = recordedInProcess)
 
     /**
      * Throttle decision over a KNOWN state so two concurrent callers cannot both log. A
      * dangling reservation (an unfinished pass that is not [excludeId]) is conservative
      * evidence of instability after a restart: the next line is always recorded.
+     *
+     * r57-B (D11): [continuityProven] — the caller's process has recorded a line itself. A
+     * fresh process cannot prove that no unrecorded failures happened between the durable
+     * anchor and now (a failed START leaves no marker), so its first healthy decision is
+     * always recorded.
      */
-    private fun shouldLogState(st: Snap?, cls: HealthClass, excludeId: Long = 0L): Boolean {
+    private fun shouldLogState(st: Snap?, cls: HealthClass, excludeId: Long = 0L,
+                               continuityProven: Boolean = true): Boolean {
         if (cls != HealthClass.HEALTHY) return true
         if (streakBroken) return true
         if (st == null) return true
@@ -894,6 +944,8 @@ object PassJournal {
         // RM9: an unfinished reservation the caller does not own ⇒ recovery must not be silent.
         val dangling = st.pending?.takeIf { it.id != excludeId && it.id > (st.completed?.id ?: 0L) }
         if (dangling != null) return true
+        // r57-B (D11): conservative first record after a process restart.
+        if (!continuityProven) return true
         if (st.lastHealth != HealthClass.HEALTHY) return true
         val lastMono = st.lastLogMono
         // 0 = no previous recorded invocation at all: log rather than treat it as "just now".
@@ -1046,6 +1098,36 @@ object PassJournal {
         val prefs = SafeStore.prefs(context, SafeStore.JOURNAL_FILE)
             ?: return Commit.Indeterminate("storage unavailable")
         val encoded = encode(next)
+        // r57-B: which fin SHARDS this transaction must (re)write — computed against the
+        // confirmed state BEFORE it advances, and staged into the SAME editor as the blob, so
+        // the shards commit and roll back with the journal atomically. A pre-shard record
+        // (inline `fin=` line, [Load.Ok.blobCarriedFin]) is one-time dumped in full: its
+        // entries are durable evidence the shard diff alone would not cover.
+        val prev = store.confirmed
+        val prevFin = prev?.state?.fin ?: emptyMap()
+        val fullDump = prev == null || prev.blobCarriedFin
+        val shardWrites = LinkedHashMap<Int, String>()
+        for (shard in 0 until FIN_SHARDS) {
+            val nextEntries = next.fin.entries
+                .filter { finShardOf(it.key) == shard }
+                .sortedBy { it.key }
+            if (fullDump) {
+                if (nextEntries.isNotEmpty()) {
+                    shardWrites[shard] = nextEntries.joinToString(",") { "${it.key}:${it.value}" }
+                } else if (prev != null) {
+                    shardWrites[shard] = ""              // legacy layout: drop stale shard keys
+                }
+            } else {
+                val prevEntries = prevFin.entries
+                    .filter { finShardOf(it.key) == shard }
+                    .sortedBy { it.key }
+                if (prevEntries != nextEntries) {
+                    shardWrites[shard] =
+                        if (nextEntries.isEmpty()) ""
+                        else nextEntries.joinToString(",") { "${it.key}:${it.value}" }
+                }
+            }
+        }
         try {
             if (expect != null) {
                 when (val cur = SafeStore.readStringValue(context, SafeStore.JOURNAL_FILE, KEY_BLOB)) {
@@ -1058,6 +1140,9 @@ object PassJournal {
             }
             val e = prefs.edit()
             mirror(e, next, encoded)
+            for ((shard, payload) in shardWrites) {
+                if (payload.isEmpty()) e.remove(finShardKey(shard)) else e.putString(finShardKey(shard), payload)
+            }
             if (!e.commit()) {
                 Log.w(TAG, "journal commit rejected — confirmed state unchanged")
                 return Commit.Rejected
@@ -1169,17 +1254,51 @@ object PassJournal {
      * corrupt blob stays Invalid (fail closed) until a transaction rewrites it. The blob lives
      * in the journal's OWN store (r57-A D1); an absent blob retries the legacy migration, a
      * refused migration is retried on every use (r57-A D4).
+     *
+     * r57-B: the permanent fin evidence is decoded from its fixed shards next to the blob
+     * ([withFinShards]) — an inline pre-shard `fin=` line, when present, is still honored.
      */
     private fun load(context: Context, store: Store): Load {
         store.confirmed?.let { return it }
         return when (val raw = SafeStore.readStringValue(context, SafeStore.JOURNAL_FILE, KEY_BLOB)) {
             is SafeStore.ReadResult.Present -> when (val parsed = decode(raw.value)) {
-                is Load.Ok -> parsed.also { store.confirmed = it }
+                is Load.Ok -> parsed.withFinShards(context).also { store.confirmed = it }
                 else -> parsed
             }
             SafeStore.ReadResult.Absent -> importLegacy(context)?.also { store.confirmed = it } ?: Load.Unreadable
             else -> Load.Unreadable
         }
+    }
+
+    /**
+     * r57-B: fold the shard-held fin evidence into the decoded state. An unreadable shard or
+     * a malformed entry degrades exactly like the old inline evidence did — dedup fails
+     * closed — and a shard entry contradicting another copy of the same id does too.
+     */
+    private fun Load.Ok.withFinShards(context: Context): Load.Ok {
+        var dedupKnown = state.dedupKnown
+        val merged = LinkedHashMap(state.fin)
+        for (shard in 0 until FIN_SHARDS) {
+            when (val r = SafeStore.readStringValue(context, SafeStore.JOURNAL_FILE, finShardKey(shard))) {
+                is SafeStore.ReadResult.Present -> for (part in r.value.split(',')) {
+                    if (part.isEmpty()) continue
+                    val i = part.indexOf(':')
+                    val id = if (i > 0) part.substring(0, i).toLongOrNull() else null
+                    val digest = if (i > 0) part.substring(i + 1) else null
+                    when {
+                        id == null || id <= 0L || digest.isNullOrEmpty() || digest.isEmpty() -> dedupKnown = false
+                        else -> {
+                            val prev = merged.put(id, digest)
+                            if (prev != null && prev != digest) dedupKnown = false
+                        }
+                    }
+                }
+                SafeStore.ReadResult.Absent -> Unit
+                else -> dedupKnown = false              // fin evidence unreadable: fail closed
+            }
+        }
+        return if (merged == state.fin && dedupKnown == state.dedupKnown) this
+        else Load.Ok(state.copy(fin = merged, dedupKnown = dedupKnown), base, blobCarriedFin)
     }
 
     /**
@@ -1407,8 +1526,9 @@ object PassJournal {
         ).append('\n')
         append("countEver=").append(if (s.countEver) 1 else 0).append('\n')
         append("dedup=").append(if (s.dedupKnown) 1 else 0).append('\n')
-        append("fin=").append(s.fin.entries.sortedByDescending { it.key }
-            .joinToString(",") { "${it.key}:${it.value}" }).append('\n')
+        // r57-B: the fin map no longer rides the blob — its permanent evidence lives in the
+        // fixed shard keys, staged per-changed-shard by [commit] (one-time migration out of
+        // pre-shard `fin=` lines happens on the first commit after such a decode).
         if (s.finLegacy.isNotEmpty()) {
             append("finL=").append(s.finLegacy.sorted().joinToString(",")).append('\n')
         }
@@ -1505,19 +1625,25 @@ object PassJournal {
         }
 
         // ---- finalized identity
+        // r57-B: an inline `fin=` line is OPTIONAL now — the evidence lives in the fixed
+        // shards ([withFinShards]); a pre-shard record still carries the line and its
+        // entries are honored (and migrated out by the next committed transaction).
         val fin = LinkedHashMap<Long, String>()
         val finLegacy = LinkedHashSet<Long>()
-        for (part in (f["fin"] ?: return Load.Invalid("fin")).split(',')) {
-            if (part.isEmpty()) continue
-            val i = part.indexOf(':')
-            val id = if (i > 0) part.substring(0, i).toLongOrNull() else null
-            val digest = if (i > 0) part.substring(i + 1) else null
-            when {
-                id == null || id <= 0L || digest == null -> dedupKnown = false
-                // r57-A (D6): a legacy EMPTY digest is known-finalized evidence with an
-                // unknowable payload — it never blocks allocation and never conflicts.
-                digest.isEmpty() -> finLegacy.add(id)
-                else -> fin[id] = digest
+        val blobCarriedFin = f.containsKey("fin")
+        if (blobCarriedFin) {
+            for (part in f["fin"]!!.split(',')) {
+                if (part.isEmpty()) continue
+                val i = part.indexOf(':')
+                val id = if (i > 0) part.substring(0, i).toLongOrNull() else null
+                val digest = if (i > 0) part.substring(i + 1) else null
+                when {
+                    id == null || id <= 0L || digest == null -> dedupKnown = false
+                    // r57-A (D6): a legacy EMPTY digest is known-finalized evidence with an
+                    // unknowable payload — it never blocks allocation and never conflicts.
+                    digest.isEmpty() -> finLegacy.add(id)
+                    else -> fin[id] = digest
+                }
             }
         }
         for (part in (f["finL"] ?: "").split(',')) {
@@ -1681,7 +1807,8 @@ object PassJournal {
                 lastRunMs = if (lastRunMs > 0L) lastRunMs else completed?.completedMs ?: 0L,
                 creditId = creditId
             ),
-            base = raw
+            base = raw,
+            blobCarriedFin = blobCarriedFin
         )
     }
 
