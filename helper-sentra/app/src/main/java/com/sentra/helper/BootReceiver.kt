@@ -45,9 +45,9 @@ class BootReceiver : BroadcastReceiver() {
         // P0-04: an interrupted pre-reboot check and an unposted alert are settled first.
         Remediation.recover(app)
 
-        if (Enforcer.isDeviceOwner(app)) {
-            Enforcer.hardenIfDeviceOwner(app)                         // rebuild DO hardening after reboot
-        }
+        // r56-A (RC3): the pre-START harden call was REMOVED — [Remediation.pass] hardens INSIDE
+        // the journaled pass, where the action belongs to a START-reserved, attributed pass
+        // instead of mutating device policy before any identity exists.
 
         val result = Remediation.run(app, "boot:$label", force = true, boot = true)
         // M5: a normal pass carries its own boot line INSIDE the journal transaction — there is

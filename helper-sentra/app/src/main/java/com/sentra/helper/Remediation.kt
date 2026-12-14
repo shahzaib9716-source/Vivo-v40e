@@ -226,7 +226,7 @@ object Remediation {
             PassJournal.appendUnbound(app, RingLog.line(nowMs(), source, "boot check not recorded", reason))
         }
         publish(app, 0L, source, report, unsaved = true)
-        PassJournal.breakStableStreak()
+        PassJournal.breakStableStreak(app)
         return PassResult.Failed(reason, report)
     }
 
@@ -493,7 +493,11 @@ object Remediation {
         // r15/r30: FREEZE FIRST (single truth) against the ADJUSTED snapshot — the same-pass
         // suspension observation participates in the frozen report.
         val passReport = Reporter.freeze(finalized, finalSnapshotOrAdjusted, passId)
-        return deliver(app, passId, source, finalized, passReport, harden, finalSnapshotOrAdjusted, boot = boot)
+        // r56-A (RC1): the collected mid-pass evidence rides the NORMAL exit too — the old
+        // call site dropped `extra` here, so probe/launch evidence vanished on every regular
+        // completion instead of being committed with its own pass.
+        return deliver(app, passId, source, finalized, passReport, harden, finalSnapshotOrAdjusted,
+            boot = boot, extra = extra)
     }
 
     /**
@@ -502,6 +506,13 @@ object Remediation {
      *
      * A rejected commit keeps the current failure visible and returns the report flagged
      * [Reporter.PassReport.saved] = false — no credit, no "saved" claim.
+     *
+     * r56-A (RC1): the completion ([PassJournal.finish]) is the SOLE writer of pass-bound
+     * history/boot lines — there is NO fallback append for the non-success branches (the old
+     * independent appender persisted a boot line with no completion behind a selectively
+     * rejected pass commit, and duplicated it after a lost read-back). Duplicate and conflict
+     * payloads are never republished: the STORED record wins and [publish] is not re-invoked
+     * for them. Uncertain commits are reconciled by id before anything is claimed.
      */
     private fun deliver(
         app: Context,
@@ -518,7 +529,6 @@ object Remediation {
         val summary = summarize(source, finalized, harden, after, report, passId)
         val healthClass = healthClassOf(report)
         val credit = report.action == Reporter.Action.BUMP_AND_ALERT
-        // r54-b: mid-pass lines and the boot surface's output are committed by THIS transaction.
         val bootLine = if (boot) report.bootLine else null
         val result = PassJournal.finish(
             app,
@@ -536,22 +546,25 @@ object Remediation {
                 publish(app, passId, source, report, unsaved = false)
                 PassResult.Completed(finalized, report)
             }
-            // Same pass finalized twice (retrigger, recovery): the first commit stands and no
-            // second credit or history line is written — but boot output still has to appear.
+            // Same pass finalized twice (retrigger, recovery): the FIRST record stands — its
+            // stored payload, not this call's. Nothing is republished (the original alert, if
+            // any, was published with the stored record; recovery re-posts undelivered alerts
+            // from the journal, not from here).
             is PassJournal.FinishResult.Duplicate -> {
-                lastPassReport = report
-                if (bootLine != null) appendBoot(app, passId, bootLine)
-                publish(app, passId, source, report, unsaved = false)
-                PassResult.Completed(finalized, report)
+                Log.i(TAG, "duplicate finalization of #$passId — the stored record stands")
+                val storedReport = reportFromStored(result.completion, report, saved = true)
+                lastPassUnsaved = false
+                lastPassReport = storedReport
+                PassResult.Completed(finalized, storedReport)
             }
-            // Same id, different payload: the stored record wins, nothing changes.
+            // Same id, different payload: the stored record wins, nothing changes, and the
+            // incoming payload is never published as if it had been recorded.
             is PassJournal.FinishResult.Conflict -> {
                 Log.w(TAG, "result conflicts with the stored record for #$passId")
-                val conflicted = report.copy(saved = false)
+                val conflicted = reportFromStored(result.completion, report, saved = false)
                 lastPassUnsaved = true
                 lastPassReport = conflicted
-                if (bootLine != null) appendBoot(app, passId, bootLine)
-                publish(app, passId, source, conflicted, unsaved = true)
+                PassJournal.breakStableStreak(app)
                 PassResult.Completed(finalized, conflicted)
             }
             is PassJournal.FinishResult.NotStarted -> {
@@ -559,7 +572,7 @@ object Remediation {
                 val unsavedReport = report.copy(saved = false)
                 lastPassUnsaved = true
                 lastPassReport = unsavedReport
-                if (bootLine != null) appendBoot(app, passId, bootLine)
+                PassJournal.breakStableStreak(app)
                 publish(app, passId, source, unsavedReport, unsaved = true)
                 PassResult.Completed(finalized, unsavedReport)
             }
@@ -568,34 +581,46 @@ object Remediation {
                 val unsavedReport = report.copy(saved = false)
                 lastPassUnsaved = true
                 lastPassReport = unsavedReport
-                PassJournal.breakStableStreak()
-                if (bootLine != null) appendBoot(app, passId, bootLine)
+                PassJournal.breakStableStreak(app)
                 publish(app, passId, source, unsavedReport, unsaved = true)
                 PassResult.Completed(finalized, unsavedReport)
             }
-            // The write may have landed but was not acknowledged: keep the caveat and publish
-            // nothing — a re-read reconciles it by pass id, so a recovery post is not lost.
+            // The write may have landed but was not acknowledged: reconcile by id BEFORE
+            // deciding what was recorded (r56-A RC1) — then keep the honest caveat and publish
+            // nothing: a re-read/recovery carries the durable alert if the write did land.
             is PassJournal.FinishResult.Indeterminate -> {
-                Log.w(TAG, "result unconfirmed (${(result as PassJournal.FinishResult.Indeterminate).reason})")
+                val reconciled = when (val read = PassJournal.readCompletion(app)) {
+                    is PassJournal.Read.Present -> if (read.value.id == passId) "found durable" else "different id #${read.value.id}"
+                    else -> "still unrecorded (${read.javaClass.simpleName})"
+                }
+                Log.w(TAG, "result unconfirmed (${(result as PassJournal.FinishResult.Indeterminate).reason}); reconcile by id: $reconciled")
                 val unsavedReport = report.copy(saved = false)
                 lastPassUnsaved = true
                 lastPassReport = unsavedReport
-                PassJournal.breakStableStreak()
-                if (bootLine != null) appendBoot(app, passId, bootLine)
-                // Part A rule kept: the write may have landed, so no alert is sent — a re-read
-                // reconciles by pass id and recovery carries the (durable) alert afterwards.
+                PassJournal.breakStableStreak(app)
                 PassResult.Completed(finalized, unsavedReport)
             }
         }
     }
 
-    /** Boot output for a pass whose completion is already durable (or unrecordable). */
-    private fun appendBoot(app: Context, passId: Long, line: String) {
-        try {
-            PassJournal.appendBound(app, passId, listOf(line))
-        } catch (t: Throwable) {
-            Log.w(TAG, "boot line not recorded", t)
-        }
+    /**
+     * The report of a duplicate/conflict branch: rebuilt from the STORED completion where one
+     * exists (the record — including its kind/title/body — is what stands), falling back to
+     * this call's report text only when the id carries adopted legacy evidence.
+     */
+    private fun reportFromStored(
+        stored: PassJournal.Completion?,
+        incoming: Reporter.PassReport,
+        saved: Boolean
+    ): Reporter.PassReport {
+        val completion = stored ?: return incoming.copy(saved = saved)
+        return incoming.copy(
+            kind = runCatching { Reporter.Kind.valueOf(completion.kind) }.getOrDefault(incoming.kind),
+            action = runCatching { Reporter.Action.valueOf(completion.action) }.getOrDefault(incoming.action),
+            title = completion.title,
+            body = completion.body,
+            saved = saved
+        )
     }
 
     private fun healthClassOf(report: Reporter.PassReport): PassJournal.HealthClass = when (report.kind) {
@@ -610,35 +635,44 @@ object Remediation {
      * Publish the alert for [passId], never out of order: an older completion arriving late
      * (recovery, duplicate, unsaved replay) cannot relabel the state a newer pass already
      * published. The ordering check AND the attempt record happen inside the journal lock.
+     *
+     * r56-A (RC2): publication authorization is MANDATORY — only [PassJournal.DeliveryClaim.Publish]
+     * may reach the notifier. An unconfirmed/unreadable claim authorizes nothing (the old code
+     * fell through, so a stale pass published over a newer one, a rejected claim commit drove
+     * eight dispatches with the durable attempt count still 1, and the notifier was reached
+     * with delivery state NONE); the call returns with an explicit unconfirmed diagnostic and
+     * the shared alert is never replaced.
      */
     internal fun publish(app: Context, passId: Long, source: String, report: Reporter.PassReport, unsaved: Boolean) {
-        val claim = PassJournal.beginDelivery(app, passId)
-        when (claim) {
+        when (val claim = PassJournal.beginDelivery(app, passId)) {
+            is PassJournal.DeliveryClaim.Publish -> Unit
             is PassJournal.DeliveryClaim.Skip -> {
                 Log.i(TAG, "publication skipped (#$passId ${claim.reason})")
                 return
             }
+            // No durable claim ⇒ no dispatch and no state rewrite; say so and stand down.
             is PassJournal.DeliveryClaim.Indeterminate -> {
-                Log.w(TAG, "publication unconfirmed (#$passId ${claim.reason})")
+                Log.w(TAG, "publication unconfirmed (#$passId ${claim.reason}) — not dispatched")
+                return
             }
-            // Publish/Unreadable: the only states below that may touch the notifier.
-            else -> Unit
+            is PassJournal.DeliveryClaim.Unreadable -> {
+                Log.w(TAG, "publication unverified (#$passId ${claim.reason}) — not dispatched")
+                return
+            }
         }
-        val unreadable = claim is PassJournal.DeliveryClaim.Unreadable
         val body = buildString {
             append(report.body)
             if (unsaved) append(" · Result not saved (storage unavailable)")
-            if (unreadable) append(" · Ordering unverified")
             append(" · ").append(source)
         }
         // r54-b/M11: a quiet pass with no accepted submission does not CANCEL anything — the
         // cancel call itself can fail and would hide the failure behind a quiet action.
         val state = if (report.action != Reporter.Action.CANCEL_AND_QUIET) {
             Notifier.alert(app, report.title, body, openSettings = false)
-        } else if (unsaved || unreadable) {
-            // M11: a quiet pass whose record did not persist (or whose ordering is unknown) must
-            // SURFACE that instead of cancelling: cancelling the shared notification would delete
-            // the caveat, and a failed cancel is invisible. The notice stands on its own.
+        } else if (unsaved) {
+            // M11: a quiet pass whose record did not persist must SURFACE that instead of
+            // cancelling: cancelling the shared notification would delete the caveat, and a
+            // failed cancel is invisible. The notice stands on its own.
             Notifier.alert(app, report.title, body, openSettings = false)
         } else {
             Notifier.cancelAlert(app)

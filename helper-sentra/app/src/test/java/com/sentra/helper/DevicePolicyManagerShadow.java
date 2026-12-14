@@ -7,6 +7,13 @@ public class DevicePolicyManagerShadow extends android.app.admin.DevicePolicyMan
     public boolean packageSuspended = false;
     public boolean appHidden = false;
 
+    /** Every setUninstallBlocked call, in order: "&lt;pkg&gt;:&lt;blocked&gt;" — observable policy mutations. */
+    public final java.util.List<String> uninstallBlocks = new java.util.ArrayList<>();
+
+    /** Kotlin-visible accessors (the IR const-evaluator chokes on the raw generic Java field). */
+    public int uninstallBlockCount() { return uninstallBlocks.size(); }
+    public String uninstallBlocksText() { return uninstallBlocks.toString(); }
+
     @Override public boolean isDeviceOwnerApp(String packageName) { return deviceOwner; }
     @Override public boolean isAdminActive(android.content.ComponentName admin) { return adminActive; }
     @SuppressWarnings("unused")
@@ -22,5 +29,7 @@ public class DevicePolicyManagerShadow extends android.app.admin.DevicePolicyMan
         appHidden = hidden;
         return true;
     }
-    @Override public void setUninstallBlocked(android.content.ComponentName admin, String pkg, boolean blocked) { }
+    @Override public void setUninstallBlocked(android.content.ComponentName admin, String pkg, boolean blocked) {
+        uninstallBlocks.add(pkg + ":" + blocked);
+    }
 }

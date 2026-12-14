@@ -72,8 +72,11 @@ object PassJournal {
     internal const val KEY_CREDIT_IDS = "pass_credit_ids"
     internal const val KEY_INTERRUPT_NOTED = "pass_interrupt_noted_id"
 
-    /** Every id ever finalized is kept; this only bounds a pathological store. */
-    private const val MAX_FINALIZED = 4096
+    /*
+     * r56-A (RC3): finalized-identity evidence is PERMANENT — the `fin` map is never trimmed,
+     * so a replay of the very first id after any number of newer passes is still a recognized
+     * duplicate (the old 4,096-entry eviction window re-credited evicted ids).
+     */
 
     /** Sequence room per boot. Far above any plausible number of passes in one process. */
     private const val BOOT_SPAN = 1_000_000L
@@ -142,9 +145,21 @@ object PassJournal {
         val countEver: Boolean = false,
         val pending: StartMarker? = null,
         val startMalformed: Boolean = false,
+        /**
+         * r56-A (RC3): ids whose START is durably confirmed and that have not completed yet.
+         * A completion is only credited for an id that is a member — an id comparison against
+         * the newest record is not membership evidence.
+         */
+        val reserved: Set<Long> = emptySet(),
         val completed: Completion? = null,
         val doneMalformed: Boolean = false,
+        /** r56-A (RC3): permanent evidence — every id ever finalized keeps its payload digest. */
         val fin: Map<Long, String> = emptyMap(),
+        /**
+         * r56-A (RM6): ids adopted from legacy `pass_credit_ids` — known finalized, payload
+         * unknown, so any replay is a duplicate without a byte comparison.
+         */
+        val finLegacy: Set<Long> = emptySet(),
         val dedupKnown: Boolean = true,
         val history: List<String> = emptyList(),
         val historyKnown: Boolean = true,
@@ -154,6 +169,12 @@ object PassJournal {
         val delivery: Delivery = Delivery(),
         val lastHealth: HealthClass? = null,
         val lastLogMono: Long = 0L,
+        /**
+         * r56-A (RM9): persisted "the stable streak is broken" — set by an unsuccessful
+         * finalization where storage permits, consumed by the next recorded line. Survives a
+         * process reset, unlike the in-process [streakBroken] flag.
+         */
+        val streakBreak: Boolean = false,
         /** Completion stamp as the legacy readers see it; survives a store with no record. */
         val lastRunMs: Long = 0L,
         val creditId: Long = 0L
@@ -216,8 +237,17 @@ object PassJournal {
                 is Load.Invalid -> return StartResult.Refused(load.reason)
             }
             val id = allocate(st) ?: return StartResult.Refused("ordering state unreadable")
+            // r56-A (RM6): the START itself reserves ORDERING durably — boot/seq/last advance in
+            // the SAME commit as the marker, so even a store that loses the marker cannot hand
+            // the id out twice, and a second JVM on the same image allocates above it.
             val next = reconcileInto(st, startedMs, nowMs())
-                .copy(pending = StartMarker(id, startedMs))
+                .copy(
+                    pending = StartMarker(id, startedMs),
+                    boot = id / BOOT_SPAN,
+                    seq = id % BOOT_SPAN,
+                    lastId = maxOf(st.lastId, id),
+                    reserved = st.reserved + id
+                )
             return when (commit(context, store, next)) {
                 Commit.Saved -> StartResult.Started(id, startedMs).also { markInFlight(id) }
 
@@ -239,7 +269,16 @@ object PassJournal {
      */
     private fun allocate(st: Snap): Long? {
         if (!st.dedupKnown) return null
-        val floor = maxOf(st.lastId, st.pending?.id ?: 0L, st.completed?.id ?: 0L)
+        // The ordering floor: everything this store has durably claimed — reservations, markers,
+        // completed records and (RM6) adopted legacy credit evidence alike.
+        val floor = maxOf(
+            st.lastId,
+            st.pending?.id ?: 0L,
+            st.completed?.id ?: 0L,
+            st.reserved.maxOrNull() ?: 0L,
+            st.fin.maxOfOrNull { it.key } ?: 0L,
+            st.finLegacy.maxOrNull() ?: 0L
+        )
         if (floor < 0L) return null
         var seed = st.boot
         var seq = st.seq
@@ -265,10 +304,11 @@ object PassJournal {
         synchronized(store.lock) {
             val st = (load(context, store) as? Load.Ok)?.state ?: return false
             if (id <= 0L || id < st.lastId) return false
-            if (st.fin.containsKey(id)) return false
+            if (st.fin.containsKey(id) || id in st.finLegacy) return false
             val next = reconcileInto(st, startedMs, nowMs()).copy(
                 boot = id / BOOT_SPAN, seq = id % BOOT_SPAN, lastId = id,
-                pending = StartMarker(id, startedMs)
+                pending = StartMarker(id, startedMs),
+                reserved = st.reserved + id
             )
             return commit(context, store, next) == Commit.Saved
         }
@@ -304,7 +344,8 @@ object PassJournal {
         data class Saved(val credited: Boolean, val count: Int?, val saturated: Boolean = false) :
             FinishResult()
 
-        data class Duplicate(val completion: Completion) : FinishResult()
+        /** The stored record wins; null when only adopted legacy evidence exists for the id. */
+        data class Duplicate(val completion: Completion?) : FinishResult()
         class NotStarted(val reason: String) : FinishResult()
         class Rejected(val reason: String) : FinishResult()
 
@@ -316,6 +357,12 @@ object PassJournal {
     /**
      * Atomically finalize one pass: outcome, completion stamp, credit and history line ride ONE
      * commit of the whole journal. Nothing is credited or published without it.
+     *
+     * r56-A (RC1): this is the SOLE writer of pass-bound history lines — the mid-pass extra
+     * evidence and the boot surface's output ride every commit path they belong to, and there
+     * is no fallback writer anywhere else. r56-A (RC3): a completion requires durable
+     * membership in the outstanding reservation set; the digest binds EVERY persisted payload
+     * field; finalized identity is permanent evidence.
      */
     fun finish(context: Context, req: Finish): FinishResult {
         val store = store(context) ?: return FinishResult.Indeterminate("storage unavailable")
@@ -326,9 +373,8 @@ object PassJournal {
                 is Load.Invalid -> return FinishResult.Indeterminate("journal malformed: ${load.reason}")
             }
             val pending = st.pending
-            // A duplicate needs no START: the pass is already durable. Only an id that was never
-            // finalized needs the START prerequisite.
             val digest = digestOf(req)
+            // Durable duplicate/conflict evidence first, then adopted legacy evidence.
             val known = st.fin[req.id]
             if (known != null) {
                 if (known != digest) {
@@ -337,27 +383,24 @@ object PassJournal {
                 }
                 // Byte-preserving no-op; only a leftover START of this same pass is repaired.
                 if (pending != null && pending.id == req.id) {
-                    val repaired = st.copy(pending = null)
+                    val repaired = st.copy(pending = null, reserved = st.reserved - req.id)
                     if (commit(context, store, repaired) != Commit.Saved) {
                         return FinishResult.Indeterminate("duplicate not acknowledged")
                     }
                 }
-                return FinishResult.Duplicate(st.completed?.takeIf { it.id == req.id } ?: completionOf(req))
+                return FinishResult.Duplicate(st.completed?.takeIf { it.id == req.id })
             }
-            if (pending == null) {
-                // No START left. Allow a genuine late finish whose START was superseded by a
-                // NEWER completed pass; anything else was never confirmed as started.
-                val superseded = st.completed != null && req.id < st.completed.id && req.id <= st.lastId
-                if (!superseded) return FinishResult.NotStarted("no confirmed START")
+            if (req.id in st.finLegacy) {
+                // Adopted legacy credit evidence: the id IS finalized, the payload unknowable.
+                return FinishResult.Duplicate(st.completed?.takeIf { it.id == req.id })
             }
-            // A newer START may already have superseded this id (22 finishing after 23 started):
-            // accept it, but only the pass that owns the current START clears it.
-            if (pending != null && req.id > pending.id) {
-                return FinishResult.NotStarted("START belongs to #${pending.id}")
-            }
+            // r56-A (RC3): DURABLE membership in the outstanding reservation set — never an id
+            // comparison against the newest record. The START's own id is implicitly reserved.
+            val outstanding = req.id in st.reserved || pending?.id == req.id
+            if (!outstanding) return FinishResult.NotStarted("no durable reservation for #${req.id}")
             // Unreadable uniqueness evidence: the id may or may not have been finalized already.
             if (!st.dedupKnown) return FinishResult.Indeterminate("dedup evidence unreadable")
-            // r54-b: unreadable HISTORY cannot hold a record. Crediting anyway produced a
+            // Unreadable HISTORY cannot hold a record. Crediting anyway produced a
             // "saved" pass with no line anywhere (and the ring was silently destroyed by the
             // next write). Fail closed: nothing is credited or published without a record.
             if (!st.historyKnown) return FinishResult.Indeterminate("history unreadable")
@@ -380,10 +423,13 @@ object PassJournal {
             val fin = LinkedHashMap(st.fin)
             fin[req.id] = digest
             // Both the log decision and the stamp live in the same transaction, under the lock:
-            // two concurrent healthy passes cannot both pass the throttle.
-            val doLog = req.log && (req.force || shouldLogState(st, req.healthClass))
+            // two concurrent healthy passes cannot both pass the throttle. A durable streak
+            // break (RM9) forces the record even inside the throttle window.
+            val doLog = req.log &&
+                (req.force || st.streakBreak || shouldLogState(st, req.healthClass, excludeId = req.id))
             var next = st.copy(
-                fin = trimFinalized(fin),
+                fin = fin,
+                reserved = st.reserved - req.id,
                 count = when (val n = credit.next) {
                     null -> st.count
                     else -> Count.Value(n)
@@ -394,7 +440,9 @@ object PassJournal {
                 lastHealth = req.healthClass,
                 // r54-b: the throttle anchor only advances when a line actually persisted —
                 // a suppressed pass must not postpone the next line by another minute.
-                lastLogMono = if (doLog) Monotonic.now() else st.lastLogMono
+                lastLogMono = if (doLog) Monotonic.now() else st.lastLogMono,
+                // RM9: a recorded line is the recovery evidence — the durable break is consumed.
+                streakBreak = if (doLog) false else st.streakBreak
             )
             if (isNewest) {
                 next = next.copy(
@@ -449,24 +497,18 @@ object PassJournal {
         }
     }
 
-    private fun trimFinalized(fin: Map<Long, String>): Map<Long, String> {
-        if (fin.size <= MAX_FINALIZED) return fin
-        return fin.entries.sortedByDescending { it.key }.take(MAX_FINALIZED)
-            .associateTo(LinkedHashMap()) { it.key to it.value }
-    }
-
-    private fun completionOf(req: Finish): Completion = Completion(
-        id = req.id, completedMs = req.completedMs, source = req.source,
-        kind = req.report.kind.name, action = req.report.action.name,
-        title = req.report.title, body = req.report.body, line = req.line,
-        healthClass = req.healthClass, credited = false
-    )
-
-    /** Deterministic digest of the fields that are persisted with the record. */
+    /**
+     * Deterministic digest of every field persisted with the RECORD (r56-A RC3) — including the
+     * credit decision input that becomes the persisted `credited` bit. The bound history lines
+     * ([Finish.extra]/[Finish.bootLine]) are history entries, not record payload: they can only
+     * be written by the transaction that WON the id, so a late duplicate can never overwrite
+     * them and a changed-bound-lines replay is still safely answered from the stored record.
+     */
     private fun digestOf(req: Finish): String {
         val payload = listOf(
             req.completedMs, req.source, req.report.kind.name, req.report.action.name,
-            req.report.title, req.report.body, req.line, req.healthClass.name
+            req.report.title, req.report.body, req.line, req.healthClass.name,
+            req.creditEligible
         ).joinToString("\u0002")
         var h = -0x340d631b7bdddcdbL
         for (ch in payload) {
@@ -501,6 +543,8 @@ object PassJournal {
             val st = (load(context, store) as? Load.Ok)?.state ?: return false
             if (!needsNotice(st)) return true
             val next = notice(st, nowMs)
+            // r56-A (RM5): nothing was acknowledged (unreadable history) — unreconciled.
+            if (next === st) return false
             return commit(context, store, next) == Commit.Saved
         }
     }
@@ -512,19 +556,28 @@ object PassJournal {
         return st.interruptNoted < marker.id
     }
 
+    /**
+     * r56-A (RM5): the interruption line AND its acknowledgement are ONE transaction — and an
+     * unreadable history cannot carry the evidence line, so nothing is acknowledged at all
+     * (the old code advanced `noted` with no evidence and returned "reconciled"). Acknowledging
+     * also retires the dead pass's outstanding reservation.
+     */
     private fun notice(st: Snap, nowMs: Long): Snap {
         val marker = st.pending ?: return st
         if (!needsNotice(st)) return st
+        if (!st.historyKnown) return st                       // no evidence ⇒ no acknowledgement
         val line = RingLog.line(
             nowMs, "startup",
             "INTERRUPTED — check started ${stampOrUnknown(marker.startedMs)} left no saved result"
         )
         return st.copy(
-            history = if (st.historyKnown) RingLog.append(st.history, line) else st.history,
+            history = RingLog.append(st.history, line),
             interruptNoted = marker.id,
+            reserved = st.reserved - marker.id,
             // r54-b: an interruption ends the stable streak — the next healthy pass is
             // recorded even if it lands inside the throttle window.
-            lastHealth = null
+            lastHealth = null,
+            streakBreak = true
         )
     }
 
@@ -544,18 +597,12 @@ object PassJournal {
         object Unreadable : Read<Nothing>()
     }
 
-    /** Append lines bound to an existing record in one transaction (boot output on replay). */
-    fun appendBound(context: Context, id: Long, lines: List<String>) {
-        if (lines.isEmpty()) return
-        val store = store(context) ?: return
-        synchronized(store.lock) {
-            val st = (load(context, store) as? Load.Ok)?.state ?: return
-            if (!st.historyKnown) return
-            var h = st.history
-            for (l in lines) h = RingLog.append(h, l)
-            commit(context, store, st.copy(history = h))
-        }
-    }
+    /**
+     * r56-A (RC1): DELETED. A pass-bound line was writable only inside the pass's own
+     * transaction ([finish]); the independent appender ignored the id, so a rejected pass
+     * commit could still persist its boot line (a record-less line) and a lost read-back
+     * could persist it twice. Non-pass lines go through [appendHistory]/[appendUnbound].
+     */
 
     /** Unbound append for the one case with no durable pass at all (check not started). */
     fun appendUnbound(context: Context, line: String) {
@@ -602,9 +649,11 @@ object PassJournal {
     )
 
     /**
-     * r54-b: ONE immutable dashboard snapshot. The journal state AND the mirrored ring/count/
-     * stamp are read inside the same lock, once, so a repaint can no longer pair pass 1's
-     * completion with pass 2's stamp (the torn dashboard), and no field is re-probed later.
+     * r54-b: ONE immutable dashboard snapshot. r56-A (RC4): the completion, the count, the
+     * history and the stamp ALL come from the ONE confirmed journal snapshot — the mirrored
+     * preference keys are write-through copies owned by [mirror] and are NOT authoritative
+     * (a rejected memory-first commit leaves its staged values readable there). Fields are
+     * rendered with their own [EventLog.FieldState]; nothing is re-probed afterwards.
      */
     data class Dashboard(
         val completed: Completion?,
@@ -621,24 +670,18 @@ object PassJournal {
         val fixCount: Int?,
         val countState: EventLog.FieldState,
         val lastRunMs: Long?,
-        val lastState: EventLog.FieldState
+        val lastState: EventLog.FieldState,
+        /** A known live zero on a runtime-proven fresh store (RM7) — a real zero, not absence. */
+        val freshZero: Boolean = false
     ) {
         val freshInstall: Boolean
             get() = historyState == EventLog.FieldState.ABSENT &&
-                countState == EventLog.FieldState.ABSENT && lastState == EventLog.FieldState.ABSENT
+                lastState == EventLog.FieldState.ABSENT &&
+                (countState == EventLog.FieldState.ABSENT || freshZero)
     }
 
     fun dashboard(context: Context): Dashboard {
-        val store = store(context)
-        // Pair of (journal load, mirrored ring/count/stamp) captured under ONE lock.
-        val pair: Pair<Load, EventLog.Dashboard?> = if (store == null) {
-            Load.Unreadable to null
-        } else synchronized(store.lock) {
-            // The ring/count/stamp reads happen INSIDE the journal lock: one point in time.
-            load(context, store) to EventLog.snapshot(context)
-        }
-        val load = pair.first
-        val st = (load as? Load.Ok)?.state
+        val st = snapshotOf(context)
         val doneState = when {
             st == null -> EventLog.FieldState.UNREADABLE
             st.doneMalformed -> EventLog.FieldState.INVALID
@@ -655,7 +698,42 @@ object PassJournal {
         val inFlight = inFlightId
         val interrupted = st != null && marker != null && marker.id != inFlight &&
             marker.id >= (st.completed?.id ?: 0L)
-        val log = pair.second ?: EventLog.snapshot(context)
+        // Journal-owned history: known ⇒ present; known-empty ⇒ readable-absent; unknown
+        // provenance ⇒ the history cannot be trusted for display at all.
+        val historyState = when {
+            st == null -> EventLog.FieldState.UNREADABLE
+            !st.historyKnown -> EventLog.FieldState.UNREADABLE
+            st.history.isEmpty() -> EventLog.FieldState.ABSENT
+            else -> EventLog.FieldState.PRESENT
+        }
+        val countState = when {
+            st == null -> EventLog.FieldState.UNREADABLE
+            st.count is Count.Value -> EventLog.FieldState.PRESENT
+            st.count is Count.Malformed -> EventLog.FieldState.INVALID
+            st.count == Count.Unknown -> EventLog.FieldState.UNREADABLE
+            else -> EventLog.FieldState.ABSENT
+        }
+        val lastState = when {
+            st == null -> EventLog.FieldState.UNREADABLE
+            st.lastRunMs > 0L -> EventLog.FieldState.PRESENT
+            else -> EventLog.FieldState.ABSENT
+        }
+        // A genuinely fresh store (runtime-proven zero provenance, no credit evidence) has a
+        // KNOWN live zero and a known "never ran" stamp; evidence without a total stays
+        // unavailable, and a present-but-empty history never masquerades as a fresh install.
+        val freshProvenance = st?.legacy == 0 && st.legacyKnown && !st.countEver
+        val freshZero = freshProvenance && countState == EventLog.FieldState.PRESENT &&
+            st.count == Count.Value(0) && st.history.isEmpty()
+        val freshEverywhere = freshProvenance && historyState == EventLog.FieldState.ABSENT
+        val fixCount = when (val cnt = st?.count) {
+            null -> null
+            is Count.Value -> cnt.n
+            is Count.Malformed -> null
+            Count.Unknown -> null
+            Count.Absent -> if (freshEverywhere) 0 else null
+        }
+        val lastRun = st?.lastRunMs?.takeIf { it > 0L }
+            ?: if (freshEverywhere) 0L else null
         return Dashboard(
             completed = st?.completed,
             completionState = doneState,
@@ -666,12 +744,13 @@ object PassJournal {
             delivery = st?.delivery ?: Delivery(),
             legacyCount = st?.legacy?.takeIf { it > 0 },
             legacyInvalid = st?.legacyKnown == false,
-            history = log.history,
-            historyState = log.historyState,
-            fixCount = log.fixCount,
-            countState = log.countState,
-            lastRunMs = log.lastRunMs,
-            lastState = log.lastState
+            history = st?.history ?: emptyList(),
+            historyState = historyState,
+            fixCount = fixCount,
+            countState = countState,
+            lastRunMs = lastRun,
+            lastState = lastState,
+            freshZero = freshZero
         )
     }
 
@@ -695,24 +774,46 @@ object PassJournal {
 
     /**
      * r54-b: an unsaved/rejected/interrupted pass breaks the "stable" streak, so the NEXT
-     * healthy pass is recorded even if it falls inside the throttle window. In-memory by
-     * design: the confirmed state did not advance for those passes.
+     * healthy pass is recorded even if it falls inside the throttle window. r56-A (RM9): the
+     * break is also persisted in the journal state where storage permits, so a process reset
+     * cannot re-suppress recovery inside the window; conservative post-restart behaviour is
+     * additionally derived from any outstanding reservation (see [shouldLogState]).
      */
     @Volatile
     private var streakBroken = false
 
-    fun breakStableStreak() {
+    /** Break the streak in-process, and durably where storage permits ([context] given). */
+    fun breakStableStreak(context: Context? = null) {
         streakBroken = true
+        val ctx = context ?: return
+        val store = store(ctx) ?: return
+        try {
+            synchronized(store.lock) {
+                val st = (load(ctx, store) as? Load.Ok)?.state ?: return
+                if (st.streakBreak) return
+                commit(ctx, store, st.copy(streakBreak = true))
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "streak-break state not persisted — staying conservative in-process", t)
+        }
     }
 
     fun shouldLog(context: Context, cls: HealthClass): Boolean =
         shouldLogState(snapshotOf(context), cls)
 
-    /** Throttle decision over a KNOWN state so two concurrent callers cannot both log. */
-    private fun shouldLogState(st: Snap?, cls: HealthClass): Boolean {
+    /**
+     * Throttle decision over a KNOWN state so two concurrent callers cannot both log. A
+     * dangling reservation (an unfinished pass that is not [excludeId]) is conservative
+     * evidence of instability after a restart: the next line is always recorded.
+     */
+    private fun shouldLogState(st: Snap?, cls: HealthClass, excludeId: Long = 0L): Boolean {
         if (cls != HealthClass.HEALTHY) return true
         if (streakBroken) return true
         if (st == null) return true
+        if (st.streakBreak) return true
+        // RM9: an unfinished reservation the caller does not own ⇒ recovery must not be silent.
+        val dangling = st.pending?.takeIf { it.id != excludeId && it.id > (st.completed?.id ?: 0L) }
+        if (dangling != null) return true
         if (st.lastHealth != HealthClass.HEALTHY) return true
         val lastMono = st.lastLogMono
         // 0 = no previous recorded invocation at all: log rather than treat it as "just now".
@@ -889,12 +990,16 @@ object PassJournal {
             is Count.Malformed -> e.putString(EventLog.KEY_FIX_COUNT, n.raw)
             else -> e.remove(EventLog.KEY_FIX_COUNT)
         }
-        if (s.historyKnown) e.putString(EventLog.KEY, RingLog.encode(s.history)) else e.remove(EventLog.KEY)
+        // r56-A (RM5): when the history evidence is INCOMPLETE the previous ring bytes are the
+        // only copy — never delete them and never overwrite them with a partial state.
+        if (s.historyKnown) e.putString(EventLog.KEY, RingLog.encode(s.history))
         if (s.legacy != null && s.legacy!! > 0) e.putString(KEY_LEGACY_COUNT, s.legacy.toString())
         else e.remove(KEY_LEGACY_COUNT)
         if (s.schema > 0) e.putString(KEY_COUNT_SCHEMA, s.schema.toString()) else e.remove(KEY_COUNT_SCHEMA)
-        if (s.fin.isNotEmpty()) {
-            e.putString(KEY_CREDIT_IDS, s.fin.keys.sortedDescending().take(32).joinToString(","))
+        // RM6: adopted legacy credit ids stay listed alongside digested ones (round-trips).
+        val creditIds = (s.fin.keys + s.finLegacy).sortedDescending().take(32)
+        if (creditIds.isNotEmpty()) {
+            e.putString(KEY_CREDIT_IDS, creditIds.joinToString(","))
         } else e.remove(KEY_CREDIT_IDS)
         e.putLong(KEY_ALERT_STATE_ID, s.alertState)
         e.putLong(KEY_ALERT_POSTED_ID, s.alertPosted)
@@ -922,7 +1027,16 @@ object PassJournal {
         }
     }
 
-    /** First use on a pre-v2 store: adopt the old total once, atomically, with provenance. */
+    /**
+     * First use on a pre-v2 store: adopt the old total once, atomically, with provenance.
+     *
+     * r56-A (RM5): unreadable or malformed legacy history is adopted as INCOMPLETE — the raw
+     * key is left exactly as it was (never overwritten, never deleted), and nothing downstream
+     * may credit against history that cannot be interpreted. r56-A (RM6/RM7): reservations,
+     * ordering floors, acknowledgements and credit evidence are imported and validated; a
+     * genuinely fresh store starts from a known live ZERO; legacy credited ids get a valid
+     * representation ([Snap.finLegacy]) that survives their own cold reload.
+     */
     private fun importLegacy(context: Context): Load.Ok? {
         val countRaw = SafeStore.readStringValue(context, EventLog.KEY_FIX_COUNT)
         if (countRaw == SafeStore.ReadResult.Unreadable) return null
@@ -931,13 +1045,17 @@ object PassJournal {
         // The pre-v2 history is the only copy of previous passes: adopt it verbatim rather than
         // starting empty (an empty ring reads as "no passes ever ran").
         var historyKnown = true
-        val historyRaw = SafeStore.readStringValue(context, EventLog.KEY)
-        val history = when (historyRaw) {
-            is SafeStore.ReadResult.Present -> RingLog.decode(historyRaw.value) ?: run {
-                historyKnown = false
-                emptyList()
+        val history = when (val historyRaw = SafeStore.readStringValue(context, EventLog.KEY)) {
+            is SafeStore.ReadResult.Present -> {
+                val decoded = RingLog.decode(historyRaw.value)
+                if (decoded.isEmpty() && historyRaw.value.isNotEmpty()) {
+                    // Separators/garbage without one decodable entry: incomplete, NOT empty.
+                    historyKnown = false
+                    emptyList()
+                } else decoded
             }
             SafeStore.ReadResult.Absent -> emptyList()
+            // RM5: a read fault ⇒ adopt nothing, mark incomplete, and PRESERVE the original.
             else -> run {
                 historyKnown = false
                 emptyList()
@@ -946,13 +1064,35 @@ object PassJournal {
         val lastRun = (SafeStore.readLongValue(context, EventLog.KEY_LAST) as? SafeStore.ReadResult.Present)?.value ?: 0L
         val creditId = (SafeStore.readLongValue(context, EventLog.KEY_CREDIT_ID) as? SafeStore.ReadResult.Present)?.value ?: 0L
         var dedupKnown = true
-        val fin = LinkedHashMap<Long, String>()
+        val finLegacy = LinkedHashSet<Long>()
         if (creditedIds is SafeStore.ReadResult.Present) {
             for (part in creditedIds.value.split(',')) {
-                val id = part.trim().toLongOrNull()
-                if (id == null || id <= 0L) dedupKnown = false else fin[id] = "";
+                val trimmed = part.trim()
+                if (trimmed.isEmpty()) continue
+                val id = trimmed.toLongOrNull()
+                if (id == null || id <= 0L) dedupKnown = false else finLegacy.add(id)
             }
         }
+        // RM6: reservations, ordering floors, acknowledgements and credit evidence are imported
+        // and validated — with a valid representation for the legacy ids themselves.
+        val startId = SafeStore.readLongValue(context, KEY_START_ID)
+        val startMs = SafeStore.readLongValue(context, KEY_START_MS)
+        var startMalformed = false
+        var importedPending: StartMarker? = null
+        when (startId) {
+            is SafeStore.ReadResult.Present ->
+                if (startId.value > 0L) {
+                    importedPending = StartMarker(
+                        startId.value,
+                        (startMs as? SafeStore.ReadResult.Present)?.value ?: 0L
+                    )
+                } else startMalformed = true
+            // Key present but unreadable (wrong type / storage fault on the specific key).
+            else -> if (SafeStore.contains(context, KEY_START_ID)) startMalformed = true
+        }
+        val interruptNoted =
+            (SafeStore.readLongValue(context, KEY_INTERRUPT_NOTED) as? SafeStore.ReadResult.Present)
+                ?.value?.takeIf { it > 0L } ?: 0L
         val count = when (countRaw) {
             is SafeStore.ReadResult.Present ->
                 countRaw.value.toIntOrNull()?.takeIf { it >= 0 }?.let { Count.Value(it) }
@@ -962,9 +1102,16 @@ object PassJournal {
         }
         val explicitLegacy = (legacyRaw as? SafeStore.ReadResult.Present)?.value?.toIntOrNull()
         val countKnown = (count as? Count.Value)?.n
-        val priorEvidence = count != Count.Absent || legacyRaw is SafeStore.ReadResult.Present
+        val priorEvidence = count != Count.Absent || legacyRaw is SafeStore.ReadResult.Present ||
+            finLegacy.isNotEmpty() || creditId > 0L || lastRun > 0L
         // Fresh store: provenance is zero (runtime-proven), NOT "unknown"/legacy. Evidence that
-        // exists but cannot be interpreted stays unknown and blocks any reset.
+        // exists but cannot be interpreted stays unknown and blocks any reset. RM7: a genuinely
+        // fresh store starts from a known LIVE zero — atomically with the adopting commit — so
+        // the dashboard never renders "unavailable (record incomplete)" for a store it knows
+        // is fresh.
+        var liveCount = count
+        val freshStore = !priorEvidence
+        if (freshStore) liveCount = Count.Value(0)
         val legacy = when {
             explicitLegacy != null -> explicitLegacy
             countKnown != null -> countKnown
@@ -974,21 +1121,23 @@ object PassJournal {
         val legacyKnown = legacy != null && count != Count.Unknown
         val doneId = (SafeStore.readLongValue(context, KEY_DONE_ID) as? SafeStore.ReadResult.Present)?.value
         val state = Snap(
-            count = count,
+            count = liveCount,
             countEver = priorEvidence,
             legacy = legacy,
             legacyKnown = legacyKnown,
             schema = 1,
-            fin = fin,
+            pending = importedPending,
+            reserved = if (importedPending != null) setOf(importedPending.id) else emptySet(),
+            startMalformed = startMalformed,
+            finLegacy = finLegacy,
             dedupKnown = dedupKnown,
             history = history,
             historyKnown = historyKnown,
+            interruptNoted = interruptNoted,
             lastRunMs = lastRun,
             creditId = creditId,
             alertState = (SafeStore.readLongValue(context, KEY_ALERT_STATE_ID) as? SafeStore.ReadResult.Present)?.value ?: 0L,
-            alertPosted = (SafeStore.readLongValue(context, KEY_ALERT_POSTED_ID) as? SafeStore.ReadResult.Present)?.value ?: 0L,
-            startMalformed = SafeStore.contains(context, KEY_START_ID) &&
-                (SafeStore.readLongValue(context, KEY_START_ID) !is SafeStore.ReadResult.Present)
+            alertPosted = (SafeStore.readLongValue(context, KEY_ALERT_POSTED_ID) as? SafeStore.ReadResult.Present)?.value ?: 0L
         )
         if (doneId != null && doneId > 0L) {
             val ms = (SafeStore.readLongValue(context, KEY_DONE_MS) as? SafeStore.ReadResult.Present)?.value ?: 0L
@@ -1036,6 +1185,12 @@ object PassJournal {
         append("dedup=").append(if (s.dedupKnown) 1 else 0).append('\n')
         append("fin=").append(s.fin.entries.sortedByDescending { it.key }
             .joinToString(",") { "${it.key}:${it.value}" }).append('\n')
+        if (s.finLegacy.isNotEmpty()) {
+            append("finL=").append(s.finLegacy.sorted().joinToString(",")).append('\n')
+        }
+        if (s.reserved.isNotEmpty()) {
+            append("res=").append(s.reserved.sorted().joinToString(",")).append('\n')
+        }
         s.pending?.let { append("pending=").append(it.id).append(':').append(it.startedMs).append('\n') }
         if (s.startMalformed) append("startMalformed=1\n")
         s.completed?.let {
@@ -1062,6 +1217,7 @@ object PassJournal {
         append("lastRunMs=").append(s.lastRunMs).append('\n')
         append("creditId=").append(s.creditId).append('\n')
         append("logMono=").append(s.lastLogMono).append('\n')
+        if (s.streakBreak) append("streakBreak=1\n")
     }
 
     private fun decode(raw: String): Load {
@@ -1090,12 +1246,28 @@ object PassJournal {
                 fin[id] = digest
             }
         }
+        // RM6: adopted legacy credit ids — a valid representation that survives cold reloads.
+        var finLegacy = LinkedHashSet<Long>()
+        for (part in (f["finL"] ?: "").split(',')) {
+            if (part.isEmpty()) continue
+            val id = part.toLongOrNull()
+            if (id == null || id <= 0L) dedupKnown = false else finLegacy.add(id)
+        }
+        // Outstanding reservations (RC3): ids whose START was durably confirmed.
+        var reserved = LinkedHashSet<Long>()
+        for (part in (f["res"] ?: "").split(',')) {
+            if (part.isEmpty()) continue
+            val id = part.toLongOrNull()
+            if (id == null || id <= 0L) dedupKnown = false else reserved.add(id)
+        }
         val pending = f["pending"]?.let { p ->
             val i = p.indexOf(':')
             val id = if (i > 0) p.substring(0, i).toLongOrNull() else null
             val ms = if (i > 0) p.substring(i + 1).toLongOrNull() ?: 0L else 0L
             id?.takeIf { it > 0L }?.let { StartMarker(it, ms) }
         }
+        // A present START marker is itself durable reservation evidence for its own id.
+        pending?.let { reserved.add(it.id) }
         val doneId = f["doneId"]?.toLongOrNull()
         var doneMalformed = false
         val completed = if (doneId != null && doneId > 0L) {
@@ -1126,7 +1298,12 @@ object PassJournal {
                 else -> c.toIntOrNull()?.takeIf { it >= 0 }?.let { Count.Value(it) } ?: Count.Unknown
             }
         }
-        val history = (f["history"] ?: "").split('\u0003').filter { it.isNotEmpty() }.map(::unesc)
+        // RM5: the history field is REQUIRED in a well-formed blob — a truncated record that
+        // lost it has NO trustworthy history evidence (the old decoder read absence as a
+        // known-empty ring and let credit through).
+        val historyField = f["history"]
+        val historyKnown = f.containsKey("history") && f["historyKnown"] != "0"
+        val history = (historyField ?: "").split('\u0003').filter { it.isNotEmpty() }.map(::unesc)
         val delivery = f["delivery"]?.let { d ->
             val i = d.indexOf(':')
             if (i <= 0) Delivery() else {
@@ -1156,15 +1333,18 @@ object PassJournal {
                 completed = completed,
                 doneMalformed = doneMalformed || f["doneMalformed"] == "1",
                 fin = fin,
+                finLegacy = finLegacy,
                 dedupKnown = dedupKnown,
+                reserved = reserved,
                 history = history,
-                historyKnown = f["historyKnown"] != "0",
+                historyKnown = historyKnown,
                 interruptNoted = f["noted"]?.toLongOrNull() ?: 0L,
                 alertState = f["alertState"]?.toLongOrNull() ?: 0L,
                 alertPosted = f["alertPosted"]?.toLongOrNull() ?: 0L,
                 delivery = delivery,
                 lastHealth = runCatching { HealthClass.valueOf(f["health"] ?: "") }.getOrNull(),
                 lastLogMono = f["logMono"]?.toLongOrNull() ?: 0L,
+                streakBreak = f["streakBreak"] == "1",
                 lastRunMs = f["lastRunMs"]?.toLongOrNull() ?: completed?.completedMs ?: 0L,
                 creditId = f["creditId"]?.toLongOrNull() ?: 0L
             )

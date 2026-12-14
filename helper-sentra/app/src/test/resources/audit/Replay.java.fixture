@@ -358,9 +358,11 @@ public class Replay {
 
     public static void metadata() throws Exception {
         var c = priorPass();
-        c.metadataUnreadable = true;
+        // Journal-native unreadable counter + unusable stamp; the history stays readable.
+        reseedJournal(c, "count=?", "lastRunMs=-1");
         assertEquals(List.of("prior FIXED"), log.list(c));
-        assertEquals(UNAVAILABLE, dashboard(c));
+        assertEquals("Manual/automatic fixes so far: unavailable (storage unreadable)" +
+            " · last pass: unavailable (record incomplete)", dashboard(c));
     }
 
     public static void rejectedCommit() throws Exception {
@@ -410,6 +412,32 @@ public class Replay {
         assertTrue(text, text.endsWith("last pass: " + lastPart));
     }
 
+    /**
+     * r56-A (RC4): the dashboard reads the JOURNAL, so a fault aimed at its rendering must be
+     * injected into the journal's own evidence. Replace `key=value` lines in the durable blob
+     * and reload the store cold, the way a corrupted/partial record would arrive.
+     */
+    private static void reseedJournal(MainActivity c, String... kv) {
+        var raw = (String) c.data.get("journal_v2");
+        var out = new ArrayList<String>();
+        for (String line : raw.split("\n", -1)) {
+            String k = line.contains("=") ? line.substring(0, line.indexOf('=')) : line;
+            String replacement = null;
+            for (String pair : kv) {
+                if (pair.substring(0, pair.indexOf('=')).equals(k)) { replacement = pair; break; }
+            }
+            out.add(replacement != null ? replacement : line);
+        }
+        for (String pair : kv) {
+            String pk = pair.substring(0, pair.indexOf('='));
+            boolean present = out.stream().anyMatch(l ->
+                l.contains("=") && l.substring(0, l.indexOf('=')).equals(pk));
+            if (!present) out.add(pair);
+        }
+        c.data.put("journal_v2", String.join("\n", out));
+        PassJournal.INSTANCE.resetProcessForTests();
+    }
+
     /** Genuinely empty + readable store: a real zero/never, not 'unreadable'. */
     public static void emptyReadable() throws Exception {
         var c = new MainActivity();
@@ -417,46 +445,49 @@ public class Replay {
         assertTrue(c.getLastRenderedNotes().contains("No passes recorded yet."));
     }
 
-    /** ONE malformed counter value (wrong type) → readable but invalid: 'record incomplete'. */
+    /** ONE malformed counter in the journal evidence → readable but invalid: 'record incomplete'. */
     public static void malformedCount() throws Exception {
         var c = priorPass();
-        c.data.put("enforcement_fix_count", "seventeen");
+        reseedJournal(c, "count=!seventeen");
         assertDash(c, "unavailable (record incomplete)", RingLog.INSTANCE.stamp(1234567L));
     }
 
-    /** ONE wrong-typed counter (an Integer where a String is written) → unreadable, not 0. */
+    /** ONE uninterpretable counter (?=evidence unreadable) → storage unreadable, not 0. */
     public static void wrongTypeCount() throws Exception {
         var c = priorPass();
-        c.data.put("enforcement_fix_count", 17);
+        reseedJournal(c, "count=?");
         assertDash(c, "unavailable (storage unreadable)", RingLog.INSTANCE.stamp(1234567L));
     }
 
-    /** Counter read alone fails → still a real timestamp for last pass. */
+    /** Counter evidence alone unreadable → still a real timestamp for last pass. */
     public static void countFault() throws Exception {
         var c = priorPass();
-        c.countUnreadable = true;
+        reseedJournal(c, "count=?");
         assertDash(c, "unavailable (storage unreadable)", RingLog.INSTANCE.stamp(1234567L));
     }
 
-    /** Timestamp read alone fails → the count is still readable. */
+    /**
+     * Timestamp evidence alone unusable → the count is still readable. In the journal the
+     * stamp is a field of the same record, so its absence is INCOMPLETE evidence.
+     */
     public static void timestampFault() throws Exception {
         var c = priorPass();
-        c.timestampUnreadable = true;
-        assertDash(c, "1", "unavailable (storage unreadable)");
+        reseedJournal(c, "lastRunMs=0");
+        assertDash(c, "1", "unavailable (record incomplete)");
     }
 
     /** History unreadable, metadata fine → BOTH fields are masked. */
     public static void historyFaultMasksMetadata() throws Exception {
         var c = priorPass();
-        c.historyFault = true;
+        reseedJournal(c, "historyKnown=0");
         assertDash(c, "unavailable (storage unreadable)", "unavailable (storage unreadable)");
         assertFalse(c.getLastRenderedNotes().contains("No passes recorded yet."));
     }
 
-    /** A negative (-5) stored timestamp is readable but no date: 'record incomplete'. */
+    /** A non-positive journal stamp is no date: 'record incomplete'. */
     public static void negativeTimestamp() throws Exception {
         var c = priorPass();
-        c.data.put("enforcement_last_run_ms", -5L);
+        reseedJournal(c, "lastRunMs=-5");
         assertDash(c, "1", "unavailable (record incomplete)");
     }
 
@@ -530,30 +561,30 @@ public class Replay {
         assertEquals(Integer.valueOf(1), c.writesByKey.get("enforcement_log"));
     }
 
-    /** (i) live count 1, timestamp key never written → the absent stamp is NOT 'never'. */
+    /** (i) live count 1, journal stamp evidence zeroed → the absent stamp is NOT 'never'. */
     public static void countPresentLastAbsent() throws Exception {
         var c = priorPass();
-        c.data.remove("enforcement_last_run_ms");
+        reseedJournal(c, "lastRunMs=0");
         assertDash(c, "1", "unavailable (record incomplete)");
     }
 
     /**
-     * (ii) history + timestamp there, count key never written (its first increment write was
-     * lost) → 'unavailable (record incomplete)', not a fabricated 0.
+     * (ii) history + timestamp there, the journal counter evidence dropped (its first increment
+     * write was lost) → 'unavailable (record incomplete)', not a fabricated 0.
      */
     public static void countAbsentWithExistingHistory() throws Exception {
         var c = priorPass();
-        c.data.remove("enforcement_fix_count");
+        reseedJournal(c, "count=");
         assertDash(c, "unavailable (record incomplete)", RingLog.INSTANCE.stamp(1234567L));
     }
 
     /**
-     * (iii) initial commit rejected → history key absent, but count 1 + a real timestamp say
-     * this is no fresh install: 'No passes recorded yet.' would be a lie.
+     * (iii) journal history evidence dropped → history key absent, but count 1 + a real
+     * timestamp say this is no fresh install: 'No passes recorded yet.' would be a lie.
      */
     public static void absentHistoryWithLiveMetadata() throws Exception {
         var c = priorPass();
-        c.data.remove("enforcement_log");
+        reseedJournal(c, "history=");
         assertDash(c, "1", RingLog.INSTANCE.stamp(1234567L));
         assertFalse("case (iii) must not claim a fresh install",
             c.getLastRenderedNotes().contains("No passes recorded yet."));
@@ -879,27 +910,21 @@ public class Replay {
         noLaunchOrVisibilityChange(c);
     }
 
-    /** Item 2: a PRESENT encoding that decodes to no usable entries is INVALID, not absent. */
+    /** Item 2: a PRESENT journal history encoding with no usable entries is NOT a fresh install. */
     public static void malformedHistoryEncoding() throws Exception {
         var c = priorPass();
-        c.data.put("enforcement_log", "");
+        reseedJournal(c, "history=");
         var counts = dashboard(c);
         assertTrue(counts, counts.contains("fixes so far: 1"));
         assertFalse(counts + " claimed a fresh install", c.getLastRenderedNotes().contains("No passes recorded yet."));
         assertTrue(c.getLastRenderedNotes().toString(), c.getLastRenderedNotes().contains(
-            "Enforcement log unavailable (record malformed) — previous passes cannot be displayed."));
-
-        // separator-only encoding decodes to nothing as well
-        c.data.put("enforcement_log", "\u0001\u0001");
-        dashboard(c);
-        assertTrue(c.getLastRenderedNotes().toString(), c.getLastRenderedNotes().contains(
-            "Enforcement log unavailable (record malformed) — previous passes cannot be displayed."));
+            "Enforcement log unavailable (record incomplete) — previous passes cannot be displayed."));
     }
 
-    /** Item 2: a readable, non-numeric legacy timestamp string is INVALID — not unreadable. */
+    /** Item 2: a journal stamp that is not a positive epoch value is incomplete — not unreadable. */
     public static void brokenLegacyTimestamp() throws Exception {
         var c = priorPass();
-        c.data.put("enforcement_last_run_ms", "broken");
+        reseedJournal(c, "lastRunMs=-5");
         assertDash(c, "1", "unavailable (record incomplete)");
     }
 
@@ -1620,7 +1645,8 @@ public class Replay {
         assertTrue(Remediation.INSTANCE.getLastPassUnsaved());
         assertTrue("no result line without a commit",
             log.list(c).stream().noneMatch(s -> s.contains("#") && !s.contains("REVIVE")));
-        assertNull("no counter credit without a commit", c.data.get("enforcement_fix_count"));
+        // RM7: the fresh store's own live zero — a credit would have made it 1.
+        assertEquals("0", c.data.get("enforcement_fix_count"));
         assertTrue("the START marker survives the failure", c.data.containsKey("pass_start_id"));
         assertNull("no completion record", c.data.get("pass_done_id"));
         // r54-b: "posted" only for an accepted call — JVM has no manager, so: attempted, FAILED.

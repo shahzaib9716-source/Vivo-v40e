@@ -89,6 +89,7 @@ class JournalTransactionTest {
 
         // Storage dies for the completion commit: commit() answers false but memory already
         // holds the new values (the platform's memory-first behaviour).
+        Notifier.resetPublicationForTests()
         Settings.Secure.masterRow = 0                       // make the pass actually do work
         c.prefs.failWritesFromWrite = c.prefs.writes + 1
         mono.addAndGet(2_000L)
@@ -100,8 +101,7 @@ class JournalTransactionTest {
         assertEquals("no ghost history line", 1, passLines(c).size)
         assertTrue("the rejected START stays visible as an interruption",
             PassJournal.state(c).interrupted)
-        assertTrue("the caveat is published",
-            Notifier.lastAttemptedAlert?.second?.contains("Result not saved") == true)
+        assertUnconfirmedClaimAuthorizesNothing(c)
 
         // A later commit must rebuild from the CONFIRMED state, not from the poisoned memory.
         c.prefs.failWritesFromWrite = Int.MAX_VALUE
@@ -113,6 +113,11 @@ class JournalTransactionTest {
         assertEquals("the ghost line never became durable", 2, passLines(c).size)
         assertFalse(PassJournal.state(c).interrupted)
         assertEquals(2, PassJournal.state(c).fixCount)
+    }
+
+    private fun assertUnconfirmedClaimAuthorizesNothing(c: android.content.Context) {
+        assertNull("an unconfirmed delivery claim authorizes nothing (RC2)",
+            Notifier.lastAttemptedAlert)
     }
 
     /* --------------------------------------------------------------- 2. lost read-back */
@@ -178,14 +183,15 @@ class JournalTransactionTest {
         c.prefs.data.remove(PassJournal.KEY_START_ID)
         c.prefs.data.remove(PassJournal.KEY_START_MS)
         // no pending record in the journal
-        seed(c, "boot=1", "seq=0", "last=$id")
+        seed(c, "boot=1", "seq=0", "last=$id", "history=")
 
         val res = PassJournal.finish(c, request(c, id, "direct", 1L))
 
         assertTrue("finish without a START must be refused: $res",
             res is PassJournal.FinishResult.NotStarted)
         assertEquals("only the seed's own allocation write", 1, c.prefs.writes)
-        assertNull(c.prefs.data[EventLog.KEY_FIX_COUNT])
+        // RM7: the adopting commit initialises a known live zero on a genuinely fresh store.
+        assertEquals("0", c.prefs.data[EventLog.KEY_FIX_COUNT])
         assertTrue(EventLog.list(c).isEmpty())
     }
 
@@ -329,17 +335,18 @@ class JournalTransactionTest {
     }
 
     @Test
-    fun `a quiet first pass records the schema without a bogus legacy zero`() {
+    fun `a quiet first pass records the schema with a known live zero`() {
         val c = ctx()
 
         val report = Remediation.run(c, "quiet", force = true)!!.report!!
 
         assertTrue(report.saved)
         assertEquals("1", c.prefs.data[PassJournal.KEY_COUNT_SCHEMA])
-        assertNull("no live count before the first credit", c.prefs.data[EventLog.KEY_FIX_COUNT])
+        // RM7: a genuinely fresh store initialises a known LIVE zero, not 'unavailable'.
+        assertEquals("0", c.prefs.data[EventLog.KEY_FIX_COUNT])
         assertNull("an uncredited fresh pass owns no legacy head", c.prefs.data[PassJournal.KEY_LEGACY_COUNT])
         assertFalse("legacy 0 must not read as malformed", PassJournal.state(c).legacyInvalid)
-        assertNull(PassJournal.state(c).fixCount)
+        assertEquals(0, PassJournal.state(c).fixCount)
     }
 
     @Test
@@ -427,7 +434,7 @@ class JournalTransactionTest {
     @Test
     fun `a start record without a stamp stays unknown, never epoch`() {
         val c = ctx()
-        seed(c, "boot=1", "seq=5", "last=1000005", "pending=1000005:")
+        seed(c, "boot=1", "seq=5", "last=1000005", "pending=1000005:", "history=")
 
         val state = PassJournal.state(c)
 
