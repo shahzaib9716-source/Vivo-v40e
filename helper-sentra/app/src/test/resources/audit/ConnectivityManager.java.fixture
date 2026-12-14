@@ -1,0 +1,22 @@
+package android.net;
+
+import java.util.HashSet;
+import java.util.Set;
+
+/** Connectivity double: `online` decides VALIDATED; no counterpressure otherwise. */
+public class ConnectivityManager {
+    public Network activeNetwork = new Network();
+    public boolean online;
+    public int reads;
+
+    /** Android exposes this as a getter; Kotlin callers bind to the method, not the field. */
+    public Network getActiveNetwork() { return activeNetwork; }
+
+    public NetworkCapabilities getNetworkCapabilities(Network network) {
+        reads++;
+        Set<Integer> caps = new HashSet<>();
+        caps.add(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        if (online) caps.add(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+        return new NetworkCapabilities(caps);
+    }
+}

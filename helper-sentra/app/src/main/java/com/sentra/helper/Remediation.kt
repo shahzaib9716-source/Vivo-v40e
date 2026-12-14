@@ -142,15 +142,20 @@ object Remediation {
         // (stable op IDs minted in Enforcer/Reviver) is judged by the FINAL snapshot's OWN
         // tri-state for its target — never by the aggregate criticalHealthy, never by wording.
         val reconciled = ItemVerifier.typedReconcile(outcome.ops, after)
-        // r44b (audit replay): aborted passes earn NO verification credit even when the
-        // post-pass snapshot happens to read healthy — the exception severed the causal
-        // chain between submission and final state.
-        val verifiedRepair = reconciled.hasVerified && after != null &&
-            !after.observationUnknown && !outcome.postCheckUnknown
         // r12: aggregate-restoration honesty — even a clean-sweep of submitted items is NOT a
         // "Pinardin restored" claim while the final snapshot affirmatively shows a critical
         // field still DOWN (e.g. verified listener but blocked component/master).
         val outstandingCriticalFailure = after != null && !after.criticalHealthy
+        // r47 (review 46): THE final combined uncertainty — settings (an unavailable field), the
+        // listener row and the launch dimension (the producer aborted) together, resolved ONCE
+        // here. Every verification/automatic-action decision below consumes THIS; using only the
+        // producer's postCheckUnknown let an unavailable final listener read still trigger a
+        // launch, and gave credit to a pass whose own snapshot could not be read.
+        val finalUnknown = after == null || after.observationUnknown || outcome.postCheckUnknown
+        // r44b (audit replay): aborted passes earn NO verification credit even when the
+        // post-pass snapshot happens to read healthy — the exception severed the causal
+        // chain between submission and final state. r47: same for any unavailable final read.
+        val verifiedRepair = reconciled.hasVerified && !finalUnknown
 
         // r30/r32 AFTER-ASSEMBLY: suspension observations (pre-pass NO *or* mid-pass NO) that
         // the final probe did NOT affirmatively re-verify flip a decoded CLEAR to
@@ -183,9 +188,10 @@ object Remediation {
         val contested = reconciled.contradicted.isNotEmpty() ||
             reconciled.unverified.isNotEmpty() ||
             outcome.negativeAttempts.isNotEmpty() ||
-            // r44b/A1 (audit replay): an ABORTED pass must never auto-launch/hide — the
-            // post-pass probe never validated the submissions.
-            outcome.postCheckUnknown
+            // r44b/A1 + r47: an ABORTED pass, or ANY unavailable final read (settings,
+            // listener, launch), must never auto-launch/hide — the submissions (or the state
+            // they were meant to reach) were never validated.
+            finalUnknown
         if (reconciled.hasVerified && !contested && finalSnapshotOrAdjusted != null &&
             finalSnapshotOrAdjusted.observationUnknown.not() &&
             finalSnapshotOrAdjusted.suspensionEpisode == "CLEAR") {
@@ -208,10 +214,11 @@ object Remediation {
         // open suspension episode — mixed passes and unconfirmed suspension keep dashboard.
         val cleanSweep = reconciled.hasVerified &&
             reconciled.contradicted.isEmpty() && reconciled.unverified.isEmpty() &&
-            // r43/A2: refused/failed attempts also block setup completion.
+            // r43/A2: refused/failed attempts also block setup completion (consulted here,
+            // separately from the partitions — they are not accepted ops).
             outcome.negativeAttempts.isEmpty() &&
-            // r44b/A1 (audit replay): aborted pass never flips visibility.
-            !outcome.postCheckUnknown &&
+            // r44b/A1 + r47: aborted pass, or any unavailable final read, never flips visibility.
+            !finalUnknown &&
             // r44/A5 (audit): full aggregation strength for a visibility change — an
             // unconfirmed suspension must NOT remove dashboard access.
             finalSnapshotOrAdjusted?.suspensionEpisode != "OPEN_UNCONFIRMED" &&
@@ -232,7 +239,8 @@ object Remediation {
         }
         if (netFlip == "came-online" && NetState.classify(app) == NetState.State.VALIDATED &&
             finalSnapshotOrAdjusted?.criticalHealthy == true &&
-            // r44/A2: same contended/abort discipline as the primary launch gate.
+            // r44/A2 + r47: same contended/abort discipline as the primary launch gate — and
+            // the COMBINED uncertainty, so an unavailable listener read suppresses the kick.
             !contested &&
             finalSnapshotOrAdjusted?.suspensionEpisode == "CLEAR") {
             Reviver.launchChildRequest(app)?.let {
@@ -246,21 +254,23 @@ object Remediation {
         // outcome so downstream consumers (toast/boot/summary) cannot reflate contradicted
         // items into a success claim.
         val finalized = outcome.copy(
-            verified = verifiedRepair && !(outcome.postCheckUnknown && after != null && !after.observationUnknown),
-            postCheckUnknown = after == null || after.observationUnknown || outcome.postCheckUnknown,
+            verified = verifiedRepair && !finalUnknown,
+            postCheckUnknown = finalUnknown,
             // r44b (audit replay): an aborted pass's reconciled-'verified' items are NOT
             // credit — the exception severed submission→state causality. They demote to
-            // UNRESOLVED (conserving accounting: every submission stays in a partition, the
-            // sum equals the accepted submissions), and get zero verification weight.
-            verifiedItems = if (outcome.postCheckUnknown) emptyList() else reconciled.verified,
+            // UNRESOLVED (conserving accounting: every ACCEPTED submission stays in a
+            // partition, the sum equals the accepted submissions), and get zero verification
+            // weight. r47: same for any unavailable final read.
+            verifiedItems = if (finalUnknown) emptyList() else reconciled.verified,
             contradictedItems = reconciled.contradicted,
-            // r44b (audit replay): use the STRUCTURED negatives — the '(attempted' prose
-            // marker missed settings write-refusals, letting a denied listener ride a
-            // FIXED_VERIFIED banner. Package negatives live here too.
+            // r47 (review 46, CONSERVATION): partitions hold ACCEPTED ops ONLY. A refused or
+            // failed attempt was never accepted, so it no longer doubles the partition — it
+            // stays in negativeAttempts, where the verdict, clean-sweep and Reporter consult
+            // it separately. (Before: 1 accepted + 1 refusal produced 2 partition entries, and
+            // a refusal-only pass produced 2 entries for 0 accepted ops.)
             unclassifiedItems =
-                if (outcome.postCheckUnknown) reconciled.verified + reconciled.unverified +
-                    outcome.negativeAttempts
-                else reconciled.unverified + outcome.negativeAttempts,
+                if (finalUnknown) reconciled.verified + reconciled.unverified
+                else reconciled.unverified,
             // P0-01: the launch axis travels inside the frozen result.
             launchOutcome = launchFact
         )
@@ -336,7 +346,9 @@ object Remediation {
             Reporter.Kind.SUBMITTED_INCONCLUSIVE ->
                 "SUBMITTED, verification inconclusive"
             Reporter.Kind.NEGATIVE_ATTEMPTS_REVIEW ->
-                "ATTEMPT(S) NOT APPLIED — review advised"
+                // r47 (review 46): "not applied" over-claimed for a thrown exception; the
+                // shared category says failed-or-refused with the effect unverified.
+                "ATTEMPT FAILED/REFUSED — effect not verified, review advised"
             Reporter.Kind.STATUS_UNKNOWN ->
                 // r23: keep the attempt visible without implying success.
                 "STATUS UNKNOWN (cause not determined)" +

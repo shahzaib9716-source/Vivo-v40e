@@ -158,32 +158,32 @@ class MainActivity : Activity() {
         addButton("Open battery optimisation screen") { OemLauncher.launchBattery(this) }
 
         addSection("Enforcement log (last ${RingLog.CAP})")
-        val log = EventLog.list(this)
-        // r44b (audit replay): empty-vs-unreadable distinction — a failed read must never
-        // display as "No passes recorded yet" (that claims a FRESH installation).
-        if (log.isEmpty()) {
-            if (EventLog.historyReadable(this)) addNote("No passes recorded yet.")
+        // r47 (review 46): ONE snapshot, read once, rendered only from its validated fields.
+        // Nothing below re-probes with a fallback getter, so two reads can no longer disagree
+        // (a failed 2nd counter read used to print 0; a failed 1st history read used to print
+        // "No passes recorded yet"). Unknown NEVER renders as healthy/0/never.
+        val snap = EventLog.snapshot(this)
+        if (snap.history.isEmpty()) {
+            if (snap.historyReadable) addNote("No passes recorded yet.")
             else addNote("Enforcement log unavailable (storage unreadable) — previous passes cannot be displayed.")
         } else {
-            log.forEach { addLogLine(it) }
+            snap.history.forEach { addLogLine(it) }
         }
-        val lastRun = EventLog.lastRun(this)
-        // r44/A5+r44b (audit): unavailable STORAGE (history or metadata) must read as
-        // UNKNOWN, never "never"/zero — a fresh-install impression lies about lost data.
-        val historyKnown = EventLog.historyReadable(this)
-        val metaKnown = EventLog.fixCountReadable(this) && EventLog.lastRunReadable(this)
+        // An unreadable HISTORY masks BOTH metadata fields: the count/timestamp cannot be
+        // presented as a dashboard of a history that is itself lost.
+        val metadataLost = !snap.historyReadable
+        val unavailable = "unavailable (storage unreadable)"
         addNote(
             "Manual/automatic fixes so far: " +
-                (when {
-                    !metaKnown -> "unavailable (storage unreadable)"
-                    else -> "${EventLog.fixCount(this)}"
-                }) +
+                (if (metadataLost) unavailable else snap.fixCount?.toString() ?: unavailable) +
                 " · last pass: " +
-                (when {
-                    !metaKnown || !historyKnown -> "unavailable (storage unreadable)"
-                    lastRun == 0L -> "never"
-                    else -> RingLog.stamp(lastRun)
-                })
+                when {
+                    metadataLost -> unavailable
+                    snap.lastRunMs == null -> unavailable
+                    // 0 is the genuine "never ran" value; only an ABSENT key yields it.
+                    snap.lastRunMs == 0L -> "never"
+                    else -> RingLog.stamp(snap.lastRunMs)
+                }
         )
 
         addButton("Refresh") { render() }

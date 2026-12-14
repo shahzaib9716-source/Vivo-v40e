@@ -2,6 +2,7 @@ package android.content;
 
 import android.app.admin.DevicePolicyManager;
 import android.content.pm.PackageManager;
+import android.net.ConnectivityManager;
 import java.lang.reflect.Proxy;
 import java.util.*;
 
@@ -10,10 +11,11 @@ public class Context {
     public final DevicePolicyManager policy = new DevicePolicyManager();
     public final ContentResolver rows = new ContentResolver();
     public final PackageManager packages = new PackageManager();
+    public final ConnectivityManager net = new ConnectivityManager();
     public final List<String> notes = new ArrayList<>();
     public final Map<String, Object> data = new HashMap<>();
-    public boolean unreadable, rejectCommit, abortAtPackagePolicy;
-    public boolean metadataUnreadable;
+    public boolean unreadable, rejectCommit, abortAtPackagePolicy, abortAfterRefusals;
+    public boolean metadataUnreadable, countUnreadable, timestampUnreadable, historyFault;
     public int policyReads, failedAt;
 
     public Context getApplicationContext() { return this; }
@@ -22,11 +24,16 @@ public class Context {
     public PackageManager getPackageManager() { return packages; }
     public int checkSelfPermission(String permission) { return 0; }
     public Object getSystemService(Class<?> type) {
+        if (type == ConnectivityManager.class) return net;
         if (type != DevicePolicyManager.class) return null;
         ++policyReads;
         // Cases.kt:28. Inject once at the policy lookup after package discovery, not
         // at an arbitrary index. Both the initial and final health reads stay usable.
-        if (abortAtPackagePolicy && packages.checkedAfterAcceptance && failedAt == 0) {
+        // abortAfterRefusals: the same injection point, reachable when NOTHING was accepted
+        // (checkedAfterAcceptance only latches on an accepted master write).
+        if (abortAtPackagePolicy && (packages.checkedAfterAcceptance
+                || (abortAfterRefusals && rows.attempts.size() >= 2))
+                && failedAt == 0) {
             failedAt = policyReads;
             throw new IllegalStateException("DPM unavailable");
         }
@@ -34,17 +41,36 @@ public class Context {
     }
 
     public Context() { rows.device = this; }
+
+    /** Independent, per-key storage faults: each read of the named field fails. */
+    private boolean faultForKey(String key) {
+        boolean metadata = key.equals("enforcement_fix_count")
+            || key.equals("enforcement_last_run_ms");
+        return (metadataUnreadable && metadata)
+            || (countUnreadable && key.equals("enforcement_fix_count"))
+            || (timestampUnreadable && key.equals("enforcement_last_run_ms"))
+            || (historyFault && key.equals("enforcement_log"));
+    }
+
     public SharedPreferences getSharedPreferences(String file, int mode) {
         if (unreadable) throw new IllegalStateException("storage unavailable");
         return (SharedPreferences) Proxy.newProxyInstance(getClass().getClassLoader(),
             new Class<?>[]{SharedPreferences.class}, (p, method, args) -> {
                 switch (method.getName()) {
+                    case "contains":
+                        if (faultForKey((String) args[0])) throw new IllegalStateException("read failed");
+                        return data.containsKey(args[0]);
                     case "getString": case "getLong": case "getBoolean":
-                        if (metadataUnreadable && (args[0].equals("enforcement_fix_count") ||
-                                args[0].equals("enforcement_last_run_ms"))) {
-                            throw new IllegalStateException("metadata unavailable");
-                        }
-                        return data.getOrDefault(args[0], args[1]);
+                        String key = (String) args[0];
+                        if (faultForKey(key)) throw new IllegalStateException("read failed");
+                        Object stored = data.get(key);
+                        if (stored == null) return args[1];
+                        // Strict like the platform: a wrong-typed value throws, never defaults.
+                        Class<?> want = method.getName().equals("getString") ? String.class
+                            : method.getName().equals("getLong") ? Long.class : Boolean.class;
+                        if (!want.isInstance(stored))
+                            throw new ClassCastException("wrong type for " + key);
+                        return stored;
                     case "edit": return editor();
                     default: throw new UnsupportedOperationException(method.getName());
                 }

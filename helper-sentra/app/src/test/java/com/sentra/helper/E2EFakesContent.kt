@@ -9,18 +9,47 @@ class ContentResolver
 class FakePrefs : android.content.SharedPreferences {
     val data = LinkedHashMap<String, Any>()
     var failWrites = false
+    /** Number of durable write operations (commit/apply) that actually landed. */
+    var writes = 0
+    /** Key whose every read throws (persistent storage fault). */
+    var failReadsForKey: String? = null
+    /** One-shot read fault on the NEXT read, whatever the key. */
+    var failNextReadOnce = false
+
+    private fun guardRead(key: String) {
+        if (failNextReadOnce) {
+            failNextReadOnce = false
+            throw IllegalStateException("storage read failed")
+        }
+        if (key == failReadsForKey) throw IllegalStateException("storage read failed")
+    }
 
     private fun writable(): android.content.SharedPreferences.Editor =
         if (failWrites) throw IllegalStateException("storage unavailable") else Editor()
 
     override fun getAll(): MutableMap<String, *> = LinkedHashMap(data as Map<String, Any>)
-    override fun getString(key: String, def: String?): String? = (data[key] as? String) ?: def
+    override fun getString(key: String, def: String?): String? {
+        guardRead(key)
+        val stored = data[key] ?: return def
+        return stored as? String ?: throw ClassCastException("wrong type for $key")
+    }
     override fun getStringSet(key: String, def: MutableSet<String>?): MutableSet<String>? = def
     override fun getInt(key: String, def: Int): Int = (data[key] as? Int) ?: def
-    override fun getLong(key: String, def: Long): Long = (data[key] as? Long) ?: def
+    override fun getLong(key: String, def: Long): Long {
+        guardRead(key)
+        val stored = data[key] ?: return def
+        return stored as? Long ?: throw ClassCastException("wrong type for $key")
+    }
     override fun getFloat(key: String, def: Float): Float = (data[key] as? Float) ?: def
-    override fun getBoolean(key: String, def: Boolean): Boolean = (data[key] as? Boolean) ?: def
-    override fun contains(key: String): Boolean = data.containsKey(key)
+    override fun getBoolean(key: String, def: Boolean): Boolean {
+        guardRead(key)
+        val stored = data[key] ?: return def
+        return stored as? Boolean ?: throw ClassCastException("wrong type for $key")
+    }
+    override fun contains(key: String): Boolean {
+        guardRead(key)
+        return data.containsKey(key)
+    }
     override fun edit(): android.content.SharedPreferences.Editor = writable()
     override fun registerOnSharedPreferenceChangeListener(l: android.content.SharedPreferences.OnSharedPreferenceChangeListener?) {}
     override fun unregisterOnSharedPreferenceChangeListener(l: android.content.SharedPreferences.OnSharedPreferenceChangeListener?) {}
@@ -35,8 +64,8 @@ class FakePrefs : android.content.SharedPreferences {
         override fun putBoolean(k: String, v: Boolean) = apply { ops[k] = v }
         override fun remove(k: String) = apply { ops.remove(k) }
         override fun clear() = apply { ops.clear() }
-        override fun commit(): Boolean { if (failWrites) return false; data.putAll(ops); return true }
-        override fun apply() { if (!failWrites) data.putAll(ops) }
+        override fun commit(): Boolean { if (failWrites) return false; data.putAll(ops); writes++; return true }
+        override fun apply() { if (!failWrites) { data.putAll(ops); writes++ } }
     }
 }
 

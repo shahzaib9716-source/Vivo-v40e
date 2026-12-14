@@ -64,10 +64,15 @@ data class EnforceOutcome(
             // with none, the plain unknown verdict remains.
             postCheckUnknown && changed.isNotEmpty() -> "SUBMITTED_UNVERIFIED"
             postCheckUnknown -> "STATUS_UNKNOWN"
+            // r47 (review 46): a refused/failed attempt is NOT a partition entry, so a
+            // clean-sweep also has to consult negativeAttempts separately — otherwise one
+            // verified item next to one refusal wears RESTORED_VERIFIED.
             verifiedItems.isNotEmpty() && contradictedItems.isEmpty() &&
-                unclassifiedItems.isEmpty() -> "RESTORED_VERIFIED"
+                unclassifiedItems.isEmpty() && negativeAttempts.isEmpty() -> "RESTORED_VERIFIED"
             verifiedItems.isNotEmpty() -> "PARTIALLY_VERIFIED"
+            // No accepted submission at all: a refusal-only pass made no change to verify.
             changed.isNotEmpty() -> "SUBMITTED_UNVERIFIED"
+            negativeAttempts.isNotEmpty() -> "ATTEMPT_FAILED"
             else -> "NOTHING_TO_VERIFY"
         }
 
@@ -685,9 +690,13 @@ object Enforcer {
             Log.w(TAG, "enforce pass aborted mid-way", t)
             blocked += "enforce pass aborted by exception (${t.javaClass.simpleName}); " +
                 "recorded submissions remain unresolved pending post-pass probe"
+            // r47 (review 46): the rescue must carry the STRUCTURED negatives too. Dropping
+            // them left `blocked` claiming the refusal while negativeAttempts read empty, so
+            // the pass could not report what it knew.
             return EnforceOutcome(tier, changed.toList(), blocked.toList(),
                 before.criticalHealthy, postCheckUnknown = true,
                 suspensionSeenThisPass = suspensionSeenThisPass,
+                negativeAttempts = negativeAttempts.toList(),
                 ops = ops.toList())
         }
     }

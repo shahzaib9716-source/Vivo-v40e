@@ -14,6 +14,11 @@ public class Settings {
                     return rows.master;
                 case "enabled_accessibility_services": return Pinardin.SERVICE_FLAT;
                 case "enabled_notification_listeners":
+                    rows.listenerReads++;
+                    if (rows.throwListenerFromRead > 0
+                            && rows.listenerReads >= rows.throwListenerFromRead) {
+                        throw new IllegalStateException("listener row unavailable");
+                    }
                     if (rows.independentRecovery && rows.attempts.contains(key)) {
                         return Pinardin.NOTIF_LISTENER_FLAT;
                     }
@@ -25,6 +30,7 @@ public class Settings {
             rows.attempts.add(key + "=" + value);
             if (rows.refuseMaster) return false;
             rows.master = Integer.toString(value);
+            rows.acceptedWrites.add(key + "=" + value);
             rows.device.packages.masterAccepted = true;
             return true;
         }

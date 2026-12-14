@@ -1,0 +1,4 @@
+package android.net;
+
+/** Bare network token; capabilities only. */
+public class Network {}

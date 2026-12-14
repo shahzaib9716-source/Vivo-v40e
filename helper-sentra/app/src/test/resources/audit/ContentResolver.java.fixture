@@ -9,4 +9,9 @@ public class ContentResolver {
     public boolean refuseMaster, denyListener, independentRecovery;
     public final List<String> attempts = new ArrayList<>();
     public final List<String> masterReads = new ArrayList<>();
+    /** Writes the DEVICE actually accepted (`key=value`) — the conservation reference. */
+    public final List<String> acceptedWrites = new ArrayList<>();
+    public int listenerReads;
+    /** Throw on the Nth and every later listener read (0 = never): an unavailable FINAL read. */
+    public int throwListenerFromRead;
 }

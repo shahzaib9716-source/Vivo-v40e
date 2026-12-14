@@ -25,7 +25,8 @@ class AuditReplayTest {
 
         @BeforeClass @JvmStatic fun prepare() {
             val sources = listOf("Context", "ContentResolver", "Settings", "DevicePolicyManager",
-                "PackageManager", "Activity", "TextView", "Replay").map { name ->
+                "PackageManager", "Activity", "TextView", "Replay", "Network",
+                "NetworkCapabilities", "ConnectivityManager").map { name ->
                 val file = tmp.newFile("$name.java")
                 checkNotNull(AuditReplayTest::class.java.getResourceAsStream("/audit/$name.java.fixture")) { name }
                     .use { input -> file.outputStream().use { input.copyTo(it) } }
@@ -59,4 +60,17 @@ class AuditReplayTest {
     @Test fun unavailableStorageIsNotAnEmptyHistory() = replay("unreadableHistory")
     @Test fun readableLogDoesNotCertifyUnreadableMetadata() = replay("metadata")
     @Test fun rejectedCommitCannotPublishSuccess() = replay("rejectedCommit")
+
+    // ---- review 46: accepted-only partitions, rescue retention, snapshot rendering, net gate
+    @Test fun abortAfterRefusalRetainsNegativesWithoutPartitioningThem() = replay("abortAfterRefusal")
+    @Test fun emptyReadableStoreRendersZeroAndNever() = replay("emptyReadable")
+    @Test fun malformedCounterRendersUnavailable() = replay("malformedCount")
+    @Test fun wrongTypedCounterRendersUnavailable() = replay("wrongTypeCount")
+    @Test fun counterOnlyFaultDoesNotMaskTheTimestamp() = replay("countFault")
+    @Test fun timestampOnlyFaultDoesNotMaskTheCount() = replay("timestampFault")
+    @Test fun unreadableHistoryMasksBothMetadataFields() = replay("historyFaultMasksMetadata")
+    @Test fun negativeTimestampRendersUnavailable() = replay("negativeTimestamp")
+    @Test fun transientCounterReadFailureDoesNotResurrectOne() = replay("transientCountFailureThenOk")
+    @Test fun netReturnWithUnavailableFinalListenerDoesNotLaunch() =
+        replay("netReturnGateUsesCombinedUncertainty")
 }
