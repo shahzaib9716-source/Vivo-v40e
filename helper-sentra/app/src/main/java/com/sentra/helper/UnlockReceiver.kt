@@ -36,7 +36,7 @@ class UnlockReceiver : BroadcastReceiver() {
                     if (scheduled) "unlock:${action.substringAfterLast('_')}+expedited"
                     else "unlock:${action.substringAfterLast('_')}"
                 )
-                if (outcome != null) Log.d(TAG, "unlock pass done")
+                Log.d(TAG, "unlock pass: ${outcome.javaClass.simpleName}")
             } catch (t: Throwable) {
                 Log.w(TAG, "unlock pass failed", t)
             } finally {

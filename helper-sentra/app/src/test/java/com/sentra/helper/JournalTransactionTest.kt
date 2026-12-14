@@ -93,7 +93,7 @@ class JournalTransactionTest {
         c.prefs.failWritesFromWrite = c.prefs.writes + 1
         mono.addAndGet(2_000L)
         val rejected = Remediation.run(c, "rejected", force = true)!!
-        assertFalse("a rejected commit is never saved", rejected.second.saved)
+        assertFalse("a rejected commit is never saved", rejected.report!!.saved)
         assertEquals("the confirmed journal still holds ONE pass", firstId,
             (PassJournal.readCompletion(c) as PassJournal.Read.Present).value.id)
         assertEquals("the confirmed total did not advance", 1, PassJournal.state(c).fixCount)
@@ -108,7 +108,7 @@ class JournalTransactionTest {
         Settings.Secure.masterRow = 0
         mono.addAndGet(2_000L)
         val ok = Remediation.run(c, "second", force = true)!!
-        assertTrue(ok.second.saved)
+        assertTrue(ok.report!!.saved)
         assertEquals("exactly one increment for the second pass", 2, EventLog.fixCount(c))
         assertEquals("the ghost line never became durable", 2, passLines(c).size)
         assertFalse(PassJournal.state(c).interrupted)
@@ -123,7 +123,7 @@ class JournalTransactionTest {
         Settings.Secure.masterRow = 0
         c.prefs.failReadFromWrite = 2                       // the START lands, its result is lost
         mono.addAndGet(2_000L)
-        val (_, report) = Remediation.run(c, "uncertain", force = true)!!
+        val report = Remediation.run(c, "uncertain", force = true)!!.report!!
 
         assertFalse("an unconfirmed result is never reported saved", report.saved)
         assertTrue(Remediation.lastPassUnsaved)
@@ -151,15 +151,21 @@ class JournalTransactionTest {
         // Both start keys are in the failing set: the start commit cannot land.
         c.prefs.failWriteForKeys = setOf(PassJournal.KEY_START_ID, PassJournal.KEY_START_MS)
 
-        val (_, report) = Remediation.run(c, "nostart", force = true)!!
+        val report = Remediation.run(c, "nostart", force = true)!!.report!!
 
         assertFalse(report.saved)
         assertTrue("the surface says the check did not start: ${report.title}",
             report.title.lowercase().contains("not started"))
-        assertEquals("zero mutations", 0, c.prefs.writes)
         assertTrue(PassJournal.readStart(c) is PassJournal.Read.Absent)
         assertTrue(PassJournal.readCompletion(c) is PassJournal.Read.Absent)
-        assertNull(PassJournal.state(c).fixCount)
+        // r54-b: no pass record and no credit — only (at most) a delivery attempt may exist.
+        assertEquals("no credit", 0, PassJournal.state(c).fixCount ?: 0)
+        assertTrue("never 'posted' without an accepted call: ${PassJournal.delivery(c)}",
+            PassJournal.delivery(c).state in setOf(
+                PassJournal.DeliveryState.NONE,
+                PassJournal.DeliveryState.ATTEMPTED,
+                PassJournal.DeliveryState.FAILED
+            ))
         assertTrue(EventLog.list(c).isEmpty())
         assertTrue("the caveat is published",
             Notifier.lastAttemptedAlert?.second?.contains("Result not saved") == true)
@@ -312,7 +318,7 @@ class JournalTransactionTest {
         val c = ctx()
         Settings.Secure.masterRow = 0
 
-        val (_, report) = Remediation.run(c, "fresh", force = true)!!
+        val report = Remediation.run(c, "fresh", force = true)!!.report!!
 
         assertTrue(report.saved)
         assertEquals("1", c.prefs.data[EventLog.KEY_FIX_COUNT])
@@ -326,7 +332,7 @@ class JournalTransactionTest {
     fun `a quiet first pass records the schema without a bogus legacy zero`() {
         val c = ctx()
 
-        val (_, report) = Remediation.run(c, "quiet", force = true)!!
+        val report = Remediation.run(c, "quiet", force = true)!!.report!!
 
         assertTrue(report.saved)
         assertEquals("1", c.prefs.data[PassJournal.KEY_COUNT_SCHEMA])
@@ -352,7 +358,7 @@ class JournalTransactionTest {
         PassJournal.resetProcessForTests()
 
         mono.addAndGet(2_000L)
-        val (_, report) = Remediation.run(c, "incomplete", force = true)!!
+        val report = Remediation.run(c, "incomplete", force = true)!!.report!!
 
         assertTrue("the pass still saves", report.saved)
         assertNull("an absent total with history is unknown, never 1", PassJournal.state(c).fixCount)
@@ -366,7 +372,7 @@ class JournalTransactionTest {
         c.prefs.data[EventLog.KEY_FIX_COUNT] = Int.MAX_VALUE.toString()
         Settings.Secure.masterRow = 0
 
-        val (_, report) = Remediation.run(c, "saturated", force = true)!!
+        val report = Remediation.run(c, "saturated", force = true)!!.report!!
 
         assertTrue("the pass is durable", report.saved)
         assertEquals(Int.MAX_VALUE.toString(), c.prefs.data[EventLog.KEY_FIX_COUNT])
@@ -384,7 +390,7 @@ class JournalTransactionTest {
         PassJournal.resetProcessForTests()                 // the pass died before finishing
 
         mono.addAndGet(2_000L)
-        val (_, report) = Remediation.run(c, "trigger", force = true)!!
+        val report = Remediation.run(c, "trigger", force = true)!!.report!!
 
         assertTrue(report.saved)
         val history = EventLog.list(c)
@@ -405,7 +411,7 @@ class JournalTransactionTest {
         PassJournal.resetProcessForTests()
         c.prefs.failWriteForKeys = setOf(PassJournal.KEY_BLOB)
 
-        val (_, refused) = Remediation.run(c, "blocked", force = true)!!
+        val refused = Remediation.run(c, "blocked", force = true)!!.report!!
         assertFalse(refused.saved)
         assertTrue("still unresolved", PassJournal.state(c).interrupted)
         assertEquals("the dead pass is still the marker", dead, PassJournal.state(c).start?.id)
@@ -413,7 +419,7 @@ class JournalTransactionTest {
 
         c.prefs.failWriteForKeys = emptySet()
         mono.addAndGet(2_000L)
-        val (_, report) = Remediation.run(c, "retry", force = true)!!
+        val report = Remediation.run(c, "retry", force = true)!!.report!!
         assertTrue(report.saved)
         assertTrue(EventLog.list(c).any { it.contains("INTERRUPTED") })
     }

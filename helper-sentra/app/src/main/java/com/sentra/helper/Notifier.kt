@@ -34,6 +34,13 @@ object Notifier {
     var lastAttemptedAlert: Pair<String, String>? = null
         private set
 
+    /**
+     * r54-b: how a publication call actually ended. "posted" is only claimed for a call the
+     * platform accepted — a missing manager, disabled notifications or a missing runtime
+     * permission are FAILED, a thrown call is UNCONFIRMED (it may have landed).
+     */
+    enum class Delivery { ACCEPTED, UNCONFIRMED, FAILED }
+
     @Volatile
     var cancelAttempts: Int = 0
         private set
@@ -96,13 +103,22 @@ object Notifier {
     }
 
     /** One-shot notice. [openSettings] deep-links the exact page that fixes it. */
-    fun alert(context: Context, title: String, text: String, openSettings: Boolean = true) {
+    fun alert(context: Context, title: String, text: String, openSettings: Boolean = true): Delivery {
         lastAttemptedAlert = title to text
         try {
             ensureChannels(context)
+            val nm = try {
+                context.getSystemService(NotificationManager::class.java)
+            } catch (t: Throwable) {
+                null
+            }
+            if (nm == null) {
+                Log.i(TAG, "no notification manager — alert only logged")
+                return Delivery.FAILED
+            }
             if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
                 Log.i(TAG, "notifications disabled — alert only logged")
-                return
+                return Delivery.FAILED
             }
             // explicit revocable-permission check (POST_NOTIFICATIONS is runtime on 33+)
             if (android.os.Build.VERSION.SDK_INT >= 33 &&
@@ -110,7 +126,7 @@ object Notifier {
                 PackageManager.PERMISSION_GRANTED
             ) {
                 Log.i(TAG, "POST_NOTIFICATIONS not granted — alert only logged")
-                return
+                return Delivery.FAILED
             }
             val intent = if (openSettings) Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -130,17 +146,32 @@ object Notifier {
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .build()
             NotificationManagerCompat.from(context).notify(ALERT_ID, n)
+            return Delivery.ACCEPTED
         } catch (t: Throwable) {
+            // The call may or may not have reached the platform: never claim it was posted.
             Log.w(TAG, "alert failed", t)
+            return Delivery.UNCONFIRMED
         }
     }
 
-    fun cancelAlert(context: Context) {
+    fun cancelAlert(context: Context): Delivery {
         cancelAttempts += 1
-        try {
-            NotificationManagerCompat.from(context).cancel(ALERT_ID)
+        return try {
+            val nm = try {
+                context.getSystemService(NotificationManager::class.java)
+            } catch (t: Throwable) {
+                null
+            }
+            if (nm == null) {
+                Log.i(TAG, "no notification manager — cancel only logged")
+                Delivery.FAILED
+            } else {
+                NotificationManagerCompat.from(context).cancel(ALERT_ID)
+                Delivery.ACCEPTED
+            }
         } catch (t: Throwable) {
             Log.w(TAG, "cancel failed", t)
+            Delivery.UNCONFIRMED
         }
     }
 }

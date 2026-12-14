@@ -60,8 +60,9 @@ class WatcherService : Service() {
         registerReceivers()
         registerSettingsObserver()
         registerA11yListener()
-        // P0-04: settle an interrupted check / unposted alert before the first new pass.
-        Remediation.recover(this)
+        // P0-04/M10: settle an interrupted check / unposted alert before the first new pass —
+        // on the journal queue, so onCreate and the pass runnable never block on journal I/O.
+        Remediation.recoverAsync(this)
         scheduleCheck("service-start")
     }
 
@@ -209,9 +210,10 @@ class WatcherService : Service() {
         handler.postDelayed(stopRunnable, delayMs)
     }
 
+    /** Main-looper safe: enqueues the pass instead of waiting for it (M10). */
     private fun safeCheck(source: String) {
         try {
-            Remediation.run(this, source)
+            Remediation.request(this, source) { }
         } catch (t: Throwable) {
             Log.w(TAG, "check failed", t)
             EventLog.push(this, RingLog.line(System.currentTimeMillis(), source, "ERROR", t.javaClass.simpleName))

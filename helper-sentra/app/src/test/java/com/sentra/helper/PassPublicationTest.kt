@@ -177,12 +177,18 @@ class PassPublicationTest {
         // … but the completion record and the alert intent still belong to the NEWER pass
         assertEquals(newer, (PassJournal.readCompletion(c) as PassJournal.Read.Present).value.id)
         assertEquals(alertIdAfterWarning, PassJournal.alertStateId(c))
+        // r54-b: no manager in JVM ⇒ FAILED, and the older pass must not become the delivery owner
+        assertEquals(newer, PassJournal.delivery(c).id)
 
         // and publishing the late one does not overwrite the newer alert text
         Notifier.resetPublicationForTests()
         Remediation.publish(c, older, "older", late.report, unsaved = false)
         assertNull("stale publish must not re-alert", Notifier.lastAttemptedAlert)
-        assertEquals(newer, PassJournal.alertPostedId(c))
+        // r54-b: the marker only advances on an accepted call — with no manager in JVM the
+        // delivery stays an unattempted-by-platform FAILED claim, not "posted".
+        assertEquals(0L, PassJournal.alertPostedId(c))
+        assertEquals(newer, PassJournal.delivery(c).id)
+        assertEquals(PassJournal.DeliveryState.FAILED, PassJournal.delivery(c).state)
     }
 
     /* --------------------------------------------------------------- d) rejected commit */
@@ -193,7 +199,7 @@ class PassPublicationTest {
         breakSettings()
         c.prefs.failWriteForKeys = setOf(PassJournal.KEY_DONE_ID)   // the START still lands
 
-        val (_, report) = Remediation.run(c, "reject", force = true)!!
+        val report = Remediation.run(c, "reject", force = true)!!.report!!
 
         assertFalse("must not claim the result was saved", report.saved)
         assertTrue(Remediation.lastPassUnsaved)
@@ -202,7 +208,11 @@ class PassPublicationTest {
         // the START survived (it was committed before the failure): the check is interrupted
         assertTrue(PassJournal.readStart(c) is PassJournal.Read.Present)
         assertTrue(PassJournal.readCompletion(c) is PassJournal.Read.Absent)
-        assertTrue("the caveated alert was posted", PassJournal.alertPostedId(c) > 0)
+        // r54-b: no notification manager in JVM ⇒ the delivery is ATTEMPTED, not "posted".
+        val delivery = PassJournal.delivery(c)
+        assertEquals(PassJournal.DeliveryState.FAILED, delivery.state)
+        assertEquals(1, delivery.attempts)
+        assertEquals("no accepted call may advance the posted marker", 0L, PassJournal.alertPostedId(c))
         assertTrue(
             "alert body must say the result is not saved",
             Notifier.lastAttemptedAlert?.second?.contains("Result not saved (storage unavailable)") == true
@@ -216,7 +226,7 @@ class PassPublicationTest {
         c.prefs.data[EventLog.KEY_FIX_COUNT] = "seventeen"
         breakSettings()
 
-        val (_, report) = Remediation.run(c, "corrupt", force = true)!!
+        val report = Remediation.run(c, "corrupt", force = true)!!.report!!
 
         assertTrue("the pass itself is still durably saved", report.saved)
         assertEquals("seventeen", c.prefs.data[EventLog.KEY_FIX_COUNT])
@@ -285,13 +295,22 @@ class PassPublicationTest {
         Remediation.recover(c)
 
         assertNotNull("the stored alert must be reposted", Notifier.lastAttemptedAlert)
-        assertEquals(id, PassJournal.alertPostedId(c))
         assertEquals("recovery must not credit twice", 1, EventLog.fixCount(c))
+        // r54-b: no manager in JVM ⇒ the repost is recorded as a FAILED attempt, not "posted".
+        assertEquals(PassJournal.DeliveryState.FAILED, PassJournal.delivery(c).state)
+        assertEquals(1, PassJournal.delivery(c).attempts)
 
-        // an additional recovery (the post did not land) must not repost again
+        // An additional recovery retries the undelivered alert — but only a bounded number of
+        // times (a store whose delivered-marker write keeps failing used to retry forever).
         Notifier.resetPublicationForTests()
         Remediation.recover(c)
-        assertNull(Notifier.lastAttemptedAlert)
+        assertNotNull(Notifier.lastAttemptedAlert)
+        assertEquals(2, PassJournal.delivery(c).attempts)
+        Remediation.recover(c)
+        assertEquals(PassJournal.MAX_DELIVERY_ATTEMPTS, PassJournal.delivery(c).attempts)
+        Notifier.resetPublicationForTests()
+        Remediation.recover(c)
+        assertNull("attempts are exhausted — no more reposts", Notifier.lastAttemptedAlert)
     }
 
     @Test
@@ -329,10 +348,24 @@ class PassPublicationTest {
         assertNotNull(Remediation.run(c, "first"))
 
         mono.set(10_500L)                       // 500 ms later → debounced
-        assertNull(Remediation.run(c, "too-soon"))
+        assertEquals(Remediation.PassResult.Skipped, Remediation.run(c, "too-soon"))
 
         mono.set(1L)                            // reboot: monotonic reset
         assertNotNull(Remediation.run(c, "after-reboot"))
+    }
+
+    @Test
+    fun `the first non-forced call is never debounced by an elapsed-zero anchor`() {
+        val c = ctx()
+        // M9: lastRunMono started at 0, so a first non-forced call within 1500 ms of the
+        // monotonic epoch read "0 elapsed" and was swallowed as a duplicate.
+        mono.set(500L)
+        val first = Remediation.run(c, "first")
+        assertTrue("first call must run: $first", first is Remediation.PassResult.Completed)
+
+        // …and right after it the debounce is genuinely armed.
+        mono.set(900L)
+        assertEquals(Remediation.PassResult.Skipped, Remediation.run(c, "too-soon"))
     }
 
     /* --------------------------------------------------------------- h) migration */

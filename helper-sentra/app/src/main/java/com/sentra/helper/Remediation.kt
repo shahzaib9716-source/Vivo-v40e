@@ -41,6 +41,7 @@ object Remediation {
         lastPassReport = null
         lastPassUnsaved = false
         lastRunMono = 0L
+        hasRun = false
         PassJournal.resetIdentityForTests()
     }
 
@@ -54,6 +55,10 @@ object Remediation {
     @Volatile
     private var lastRunMono = 0L
 
+    /** r54-b: has any call been admitted in this process? 0 elapsed is not "just ran". */
+    @Volatile
+    private var hasRun = false
+
     /** One background thread, ordered FIFO: the whole pass and its publication are serialized. */
     private val queue: ExecutorService = Executors.newSingleThreadExecutor { r ->
         Thread(r, "sentra-pass").apply { isDaemon = true }
@@ -63,35 +68,50 @@ object Remediation {
      * One repair pass, blocking the CALLING (background) thread until it — and its publication —
      * is finished. Safe to call from several triggers at once; the queue orders them.
      * @param source who called us — becomes the log's third column.
-     * @return the finalized outcome **plus its own frozen PassReport**, or null ONLY when the
-     *   pass was DEBOUNCED away (skipped, not failed). Exceptions and unusable probes return
-     *   their own honest outcomes+reports, so a caller can never show a previous pass's result.
+     * @return the distinct result of THIS call. [PassResult.Skipped] means only that the call
+     *   was DEBOUNCED away; a blocked caller whose wait was interrupted gets
+     *   [PassResult.Interrupted] (the pass itself may still complete and credit), never a
+     *   "skipped" claim. Exceptions and unusable probes return honest outcomes+reports.
+     * @param boot the boot surface: its output line is committed WITH the pass transaction.
      */
-    fun run(context: Context, source: String, force: Boolean = false): Pair<EnforceOutcome, Reporter.PassReport>? =
+    fun run(context: Context, source: String, force: Boolean = false, boot: Boolean = false): PassResult =
         try {
-            queue.submit(Callable { execute(context, source, force) }).get()
+            queue.submit(Callable { execute(context, source, force, boot) }).get()
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
             Log.w(TAG, "pass wait interrupted ($source)")
-            null
+            PassResult.Interrupted(source)
         } catch (e: ExecutionException) {
-            throw e.cause ?: e
+            PassResult.Failed(e.cause?.javaClass?.simpleName ?: "execution failed", null)
         }
+
+    /** Distinct call results — a null can no longer mean both "debounced" and "interrupted". */
+    sealed class PassResult {
+        data class Completed(val outcome: EnforceOutcome, override val report: Reporter.PassReport) : PassResult()
+        /** Debounced away: no pass ran, nothing changed. */
+        object Skipped : PassResult()
+        /** The caller stopped waiting; the queued pass may complete and credit on its own. */
+        data class Interrupted(val source: String) : PassResult()
+        /** The pass never got a confirmed START (zero mutations) or the call died. */
+        data class Failed(val reason: String, override val report: Reporter.PassReport?) : PassResult()
+
+        open val report: Reporter.PassReport? get() = null
+    }
 
     /**
      * Non-blocking pass for the UI thread: enqueue, apply the debounce inside the queue, then
      * hand the result back on the main thread (or on the worker when no looper exists, e.g. in
      * JVM tests).
      */
-    fun request(context: Context, source: String, force: Boolean = true,
-                done: (Pair<EnforceOutcome, Reporter.PassReport>?) -> Unit) {
+    fun request(context: Context, source: String, force: Boolean = true, boot: Boolean = false,
+                done: (PassResult) -> Unit) {
         val app = context.applicationContext
         queue.execute {
             val result = try {
-                execute(app, source, force)
+                execute(app, source, force, boot)
             } catch (t: Throwable) {
                 Log.e(TAG, "pass crashed outside its own handling ($source)", t)
-                null
+                PassResult.Failed(t.javaClass.simpleName, null)
             }
             val main = try { Looper.getMainLooper() } catch (t: Throwable) { null }
             if (main != null) Handler(main).post { done(result) } else done(result)
@@ -105,38 +125,58 @@ object Remediation {
      *  - an alert that was persisted but never posted (crash between commit and post) is
      *    re-posted from the stored record — with no second counter credit.
      *
-     * r54: the interruption evidence and its acknowledgement are ONE journal transaction, so a
-     * rejected write can never advance the acknowledged id past an unnoted pass.
+     * r54-b: recovery is a QUEUED unit with an ordering claim, so it can neither interleave
+     * with a pass nor overwrite a newer publication. Blocking: for background callers.
      */
     fun recover(context: Context) {
         val app = context.applicationContext
         try {
+            queue.submit(Callable { recoverOn(app) }).get()
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            Log.w(TAG, "recovery wait interrupted")
+        } catch (e: ExecutionException) {
+            Log.w(TAG, "recovery failed", e.cause ?: e)
+        }
+    }
+
+    /** Non-blocking recovery for the main thread (activity/service startup). */
+    fun recoverAsync(context: Context) {
+        val app = context.applicationContext
+        queue.execute { recoverOn(app) }
+    }
+
+    private fun recoverOn(app: Context) {
+        try {
             PassJournal.reconcile(app, nowMs())
-            val pending = PassJournal.pendingAlert(app)
-            if (pending != null) {
-                if (pending.action == Reporter.Action.CANCEL_AND_QUIET.name) {
-                    Notifier.cancelAlert(app)
-                } else {
-                    Notifier.alert(app, pending.title, "${pending.body} · recovered", openSettings = false)
-                }
-                PassJournal.markPosted(app, pending.id)
-            }
+            val pending = PassJournal.pendingAlert(app) ?: return
+            val report = Reporter.PassReport(
+                action = runCatching { Reporter.Action.valueOf(pending.action) }
+                    .getOrDefault(Reporter.Action.ALERT_ONLY),
+                title = pending.title,
+                body = pending.body,
+                kind = runCatching { Reporter.Kind.valueOf(pending.kind) }
+                    .getOrDefault(Reporter.Kind.OTHER),
+                passId = pending.id
+            )
+            publish(app, pending.id, "recovery", report, unsaved = false)
         } catch (t: Throwable) {
             Log.w(TAG, "recovery failed", t)
         }
     }
 
-    private fun execute(context: Context, source: String, force: Boolean): Pair<EnforceOutcome, Reporter.PassReport>? {
+    private fun execute(context: Context, source: String, force: Boolean, boot: Boolean): PassResult {
         val app = context.applicationContext
         val mono = Monotonic.now()
         synchronized(lock) {
             // A reset monotonic clock (reboot) reads as "long enough" — never as debounced.
-            val gap = if (mono < lastRunMono) Long.MAX_VALUE else mono - lastRunMono
+            val gap = if (!hasRun || mono < lastRunMono) Long.MAX_VALUE else mono - lastRunMono
             if (!force && gap < MIN_GAP_MS) {
                 Log.d(TAG, "debounced ($source)")
-                return null
+                return PassResult.Skipped
             }
             lastRunMono = mono
+            hasRun = true
         }
 
         // r54: the START is a PREREQUISITE. Identity, ordering and the START are reserved in one
@@ -145,12 +185,12 @@ object Remediation {
         if (started !is PassJournal.StartResult.Started) {
             val reason = (started as PassJournal.StartResult.Refused).reason
             Log.w(TAG, "pass not started ($reason)")
-            return notStarted(app, source, reason)
+            return notStarted(app, source, reason, boot)
         }
         val passId = started.id
         PassJournal.markInFlight(passId)
         try {
-            return pass(app, source, passId)
+            return pass(app, source, passId, boot)
         } finally {
             PassJournal.clearInFlight(passId)
         }
@@ -160,8 +200,9 @@ object Remediation {
     private fun notStarted(
         app: Context,
         source: String,
-        reason: String
-    ): Pair<EnforceOutcome, Reporter.PassReport> {
+        reason: String,
+        boot: Boolean
+    ): PassResult {
         val outcome = EnforceOutcome(
             tier = Enforcer.tier(app),
             changed = emptyList(),
@@ -179,16 +220,26 @@ object Remediation {
         )
         lastPassUnsaved = true
         lastPassReport = report
+        // Nothing durable can carry this pass, so the boot line is a separate (unbound) entry —
+        // the only case where boot output does not ride a pass transaction.
+        if (boot) {
+            PassJournal.appendUnbound(app, RingLog.line(nowMs(), source, "boot check not recorded", reason))
+        }
         publish(app, 0L, source, report, unsaved = true)
-        return outcome to report
+        PassJournal.breakStableStreak()
+        return PassResult.Failed(reason, report)
     }
 
     /** The pass body. Every exit goes through [deliver], so no path can skip finalization. */
     private fun pass(
         app: Context,
         source: String,
-        passId: Long
-    ): Pair<EnforceOutcome, Reporter.PassReport> {
+        passId: Long,
+        boot: Boolean
+    ): PassResult {
+
+        // r54-b: mid-pass evidence is COLLECTED, never pushed: it is committed with the pass.
+        val extra = mutableListOf<String>()
 
         // Pre-pass probe unusable → an honest STATUS_UNKNOWN outcome, not a silent null.
         val before = try {
@@ -203,11 +254,11 @@ object Remediation {
                 verified = false,
                 postCheckUnknown = true
             )
-            EventLog.push(app, RingLog.line(nowMs(), source, unknown.verdict, unknown.blocked.first(), passId))
+            extra += RingLog.line(nowMs(), source, unknown.verdict, unknown.blocked.first(), passId)
             // r15: FREEZE + carry this failure's own report — toast/boot render THESE words,
             // never a previous pass's success.
             val report = Reporter.freeze(unknown, null, passId)
-            return deliver(app, passId, source, unknown, report, emptyList(), null, forceLog = true)
+            return deliver(app, passId, source, unknown, report, emptyList(), null, true, extra, boot)
         }
 
         if (!before.criticalHealthy) {
@@ -230,7 +281,7 @@ object Remediation {
             Enforcer.enforce(app, before)
         } catch (t: Throwable) {
             // A watchdog that dies on a surprise is worse than one that skips a beat.
-            EventLog.push(app, RingLog.line(nowMs(), source, "PASS_EXCEPTION", t.javaClass.simpleName, passId))
+            extra += RingLog.line(nowMs(), source, "PASS_EXCEPTION", t.javaClass.simpleName, passId)
             val crashed = EnforceOutcome(
                 tier = Enforcer.tier(app),
                 changed = emptyList(),
@@ -239,10 +290,10 @@ object Remediation {
                 verified = false,
                 postCheckUnknown = true
             )
-            EventLog.push(app, RingLog.line(nowMs(), source, crashed.verdict, crashed.blocked.first(), passId))
+            extra += RingLog.line(nowMs(), source, crashed.verdict, crashed.blocked.first(), passId)
             // r15: freeze + carry the crash's own report (same honesty rule as pre-pass).
             val report = Reporter.freeze(crashed, null, passId)
-            return deliver(app, passId, source, crashed, report, emptyList(), null, forceLog = true)
+            return deliver(app, passId, source, crashed, report, emptyList(), null, true, extra, boot)
         }
 
         val harden = if (outcome.tier.isDeviceOwner && !outcome.postCheckUnknown) {
@@ -351,8 +402,8 @@ object Remediation {
             val firstAttempt = kicked
                 ?: "child launch attempted; effect unknown — ${Reviver.lastLaunchBlockReason ?: "unknown reason"}"
             launchFact = firstAttempt
-            EventLog.push(app, RingLog.line(nowMs(), source, "REVIVE",
-                kicked ?: "attempted launch failed — ${Reviver.lastLaunchBlockReason ?: "unknown reason"}", passId))
+            extra += RingLog.line(nowMs(), source, "REVIVE",
+                kicked ?: "attempted launch failed — ${Reviver.lastLaunchBlockReason ?: "unknown reason"}", passId)
         }
 
         // Owner mandate: once the helper is DEMONSTRABLY enforcing (device-owner + verified
@@ -399,9 +450,9 @@ object Remediation {
             val netAttempt = second
                 ?: "child launch attempted; effect unknown — ${Reviver.lastLaunchBlockReason ?: "unknown reason"}"
             launchFact = if (launchFact.isBlank()) netAttempt else "$launchFact · $netAttempt"
-            EventLog.push(app, RingLog.line(nowMs(), source, "REVIVE",
+            extra += RingLog.line(nowMs(), source, "REVIVE",
                 if (second != null) "net back — $second"
-                else "net back — attempted launch failed — ${Reviver.lastLaunchBlockReason ?: "unknown reason"}", passId))
+                else "net back — attempted launch failed — ${Reviver.lastLaunchBlockReason ?: "unknown reason"}", passId)
         }
 
         // ONE finalized verdict first; EVERY surface below (summary/log, notification,
@@ -442,7 +493,7 @@ object Remediation {
         // r15/r30: FREEZE FIRST (single truth) against the ADJUSTED snapshot — the same-pass
         // suspension observation participates in the frozen report.
         val passReport = Reporter.freeze(finalized, finalSnapshotOrAdjusted, passId)
-        return deliver(app, passId, source, finalized, passReport, harden, finalSnapshotOrAdjusted)
+        return deliver(app, passId, source, finalized, passReport, harden, finalSnapshotOrAdjusted, boot = boot)
     }
 
     /**
@@ -460,16 +511,20 @@ object Remediation {
         report: Reporter.PassReport,
         harden: List<String>,
         after: Health?,
-        forceLog: Boolean = false
-    ): Pair<EnforceOutcome, Reporter.PassReport> {
+        forceLog: Boolean = false,
+        extra: List<String> = emptyList(),
+        boot: Boolean = false
+    ): PassResult {
         val summary = summarize(source, finalized, harden, after, report, passId)
         val healthClass = healthClassOf(report)
         val credit = report.action == Reporter.Action.BUMP_AND_ALERT
+        // r54-b: mid-pass lines and the boot surface's output are committed by THIS transaction.
+        val bootLine = if (boot) report.bootLine else null
         val result = PassJournal.finish(
             app,
             PassJournal.Finish(
                 passId, nowMs(), source, report, summary, healthClass, credit,
-                log = true, force = forceLog
+                log = true, force = forceLog, extra = extra, bootLine = bootLine
             )
         )
 
@@ -479,13 +534,15 @@ object Remediation {
                 lastPassUnsaved = false
                 lastPassReport = report
                 publish(app, passId, source, report, unsaved = false)
-                finalized to report
+                PassResult.Completed(finalized, report)
             }
             // Same pass finalized twice (retrigger, recovery): the first commit stands and no
-            // second credit or history line is written.
+            // second credit or history line is written — but boot output still has to appear.
             is PassJournal.FinishResult.Duplicate -> {
                 lastPassReport = report
-                finalized to report
+                if (bootLine != null) appendBoot(app, passId, bootLine)
+                publish(app, passId, source, report, unsaved = false)
+                PassResult.Completed(finalized, report)
             }
             // Same id, different payload: the stored record wins, nothing changes.
             is PassJournal.FinishResult.Conflict -> {
@@ -493,24 +550,28 @@ object Remediation {
                 val conflicted = report.copy(saved = false)
                 lastPassUnsaved = true
                 lastPassReport = conflicted
+                if (bootLine != null) appendBoot(app, passId, bootLine)
                 publish(app, passId, source, conflicted, unsaved = true)
-                finalized to conflicted
+                PassResult.Completed(finalized, conflicted)
             }
             is PassJournal.FinishResult.NotStarted -> {
                 Log.w(TAG, "result not recorded (${(result as PassJournal.FinishResult.NotStarted).reason})")
                 val unsavedReport = report.copy(saved = false)
                 lastPassUnsaved = true
                 lastPassReport = unsavedReport
+                if (bootLine != null) appendBoot(app, passId, bootLine)
                 publish(app, passId, source, unsavedReport, unsaved = true)
-                finalized to unsavedReport
+                PassResult.Completed(finalized, unsavedReport)
             }
             is PassJournal.FinishResult.Rejected -> {
                 Log.w(TAG, "result not saved (${(result as PassJournal.FinishResult.Rejected).reason})")
                 val unsavedReport = report.copy(saved = false)
                 lastPassUnsaved = true
                 lastPassReport = unsavedReport
+                PassJournal.breakStableStreak()
+                if (bootLine != null) appendBoot(app, passId, bootLine)
                 publish(app, passId, source, unsavedReport, unsaved = true)
-                finalized to unsavedReport
+                PassResult.Completed(finalized, unsavedReport)
             }
             // The write may have landed but was not acknowledged: keep the caveat and publish
             // nothing — a re-read reconciles it by pass id, so a recovery post is not lost.
@@ -519,8 +580,21 @@ object Remediation {
                 val unsavedReport = report.copy(saved = false)
                 lastPassUnsaved = true
                 lastPassReport = unsavedReport
-                finalized to unsavedReport
+                PassJournal.breakStableStreak()
+                if (bootLine != null) appendBoot(app, passId, bootLine)
+                // Part A rule kept: the write may have landed, so no alert is sent — a re-read
+                // reconciles by pass id and recovery carries the (durable) alert afterwards.
+                PassResult.Completed(finalized, unsavedReport)
             }
+        }
+    }
+
+    /** Boot output for a pass whose completion is already durable (or unrecordable). */
+    private fun appendBoot(app: Context, passId: Long, line: String) {
+        try {
+            PassJournal.appendBound(app, passId, listOf(line))
+        } catch (t: Throwable) {
+            Log.w(TAG, "boot line not recorded", t)
         }
     }
 
@@ -534,20 +608,48 @@ object Remediation {
 
     /**
      * Publish the alert for [passId], never out of order: an older completion arriving late
-     * (recovery, duplicate) cannot relabel the state a newer pass already posted.
+     * (recovery, duplicate, unsaved replay) cannot relabel the state a newer pass already
+     * published. The ordering check AND the attempt record happen inside the journal lock.
      */
     internal fun publish(app: Context, passId: Long, source: String, report: Reporter.PassReport, unsaved: Boolean) {
-        // Never out of order: an older completion arriving late cannot relabel a newer state.
-        // A passless (not-started) result is always its own, newest fact.
-        if (passId > 0L && !unsaved && (PassJournal.alertPostedId(app) > passId ||
-                passId < PassJournal.alertStateId(app))) {
-            PassJournal.markPosted(app, passId)
-            return
+        val claim = PassJournal.beginDelivery(app, passId)
+        when (claim) {
+            is PassJournal.DeliveryClaim.Skip -> {
+                Log.i(TAG, "publication skipped (#$passId ${claim.reason})")
+                return
+            }
+            is PassJournal.DeliveryClaim.Indeterminate -> {
+                Log.w(TAG, "publication unconfirmed (#$passId ${claim.reason})")
+            }
+            // Publish/Unreadable: the only states below that may touch the notifier.
+            else -> Unit
         }
-        val body = if (unsaved) "${report.body} · Result not saved (storage unavailable)" else report.body
-        if (report.action == Reporter.Action.CANCEL_AND_QUIET) Notifier.cancelAlert(app)
-        else Notifier.alert(app, report.title, "$body · $source", openSettings = false)
-        PassJournal.markPosted(app, passId)
+        val unreadable = claim is PassJournal.DeliveryClaim.Unreadable
+        val body = buildString {
+            append(report.body)
+            if (unsaved) append(" · Result not saved (storage unavailable)")
+            if (unreadable) append(" · Ordering unverified")
+            append(" · ").append(source)
+        }
+        // r54-b/M11: a quiet pass with no accepted submission does not CANCEL anything — the
+        // cancel call itself can fail and would hide the failure behind a quiet action.
+        val state = if (report.action != Reporter.Action.CANCEL_AND_QUIET) {
+            Notifier.alert(app, report.title, body, openSettings = false)
+        } else if (unsaved || unreadable) {
+            // M11: a quiet pass whose record did not persist (or whose ordering is unknown) must
+            // SURFACE that instead of cancelling: cancelling the shared notification would delete
+            // the caveat, and a failed cancel is invisible. The notice stands on its own.
+            Notifier.alert(app, report.title, body, openSettings = false)
+        } else {
+            Notifier.cancelAlert(app)
+        }
+        PassJournal.completeDelivery(app, passId, journalState(state))
+    }
+
+    private fun journalState(d: Notifier.Delivery): PassJournal.DeliveryState = when (d) {
+        Notifier.Delivery.ACCEPTED -> PassJournal.DeliveryState.ACCEPTED
+        Notifier.Delivery.UNCONFIRMED -> PassJournal.DeliveryState.UNCONFIRMED
+        Notifier.Delivery.FAILED -> PassJournal.DeliveryState.FAILED
     }
 
     /** r15: tests exercise Reporter.decide directly; this legacy shim delegates to it. */

@@ -43,25 +43,10 @@ class BootReceiver : BroadcastReceiver() {
             Enforcer.hardenIfDeviceOwner(app)                         // rebuild DO hardening after reboot
         }
 
-        val result = Remediation.run(app, "boot:$label", force = true)
-        EventLog.push(
-            app,
-            RingLog.line(
-                System.currentTimeMillis(),
-                "boot:$label",
-                // SINGLE verdict source: same evidence rule as every other surface.
-                // null ⇒ debounced/skipped. Crashed/unknown passes carry their own verdicts.
-                when {
-                    // r15: render OUR OWN PASS's frozen report from the returned Pair — never
-                    // the shared slot's (possibly newer) report.
-                    result == null -> "boot check skipped (debounced)"
-                    // r50: the line (title AND domain-labeled count) is frozen in the report —
-                    // boot no longer re-derives a whole-pass count for a settings-scoped title.
-                    else -> result.second.bootLine
-                },
-                Enforcer.tier(app).label
-            )
-        )
+        val result = Remediation.run(app, "boot:$label", force = true, boot = true)
+        // M5: a normal pass carries its own boot line INSIDE the journal transaction — there is
+        // no second writer here. Only a debounced call (no pass ran) leaves no line at all.
+        Log.i(TAG, "boot pass: ${result.javaClass.simpleName}")
     }
 
     private companion object {

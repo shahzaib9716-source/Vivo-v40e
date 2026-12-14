@@ -476,7 +476,10 @@ object Reporter {
             // PACKAGE op is not evidence about the settings ledger and used to flip this fact.
             finalized.settingsNegativeCount > 0 ->
                 "no accepted settings submission recorded; attempted effect unverified"
-            else -> "no settings changed"
+            // r54-b (review 52 M11): ATTRIBUTION-ONLY. A no-write pass does not claim the
+            // master did not flip elsewhere (a replay had 0→1 with this exact fact frozen);
+            // it only says THIS pass submitted nothing.
+            else -> "no settings submission by this pass"
         }),
         ScopedFact(ClaimType.PACKAGE_STATE, when (after?.packageSuspensionTri) {
             Enforcer.Tri.NO -> "child app package suspended (observed at final check)"

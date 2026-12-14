@@ -16,13 +16,21 @@ public class Replay {
         + " · last pass: unavailable (storage unreadable)";
 
     private static Pair<EnforceOutcome, Reporter.PassReport> run(Context c) {
-        var result = Remediation.INSTANCE.run(c, "audit", true);
-        assertNotNull(result);
-        assertSame(result.getSecond(), Remediation.INSTANCE.getLastPassReport());
+        var res = result(c);
+        return new Pair<>(res.getOutcome(), res.getReport());
+    }
+
+    /** r54-b: the full result (not just outcome+report) for the newer assertions. */
+    private static Remediation.PassResult.Completed result(Context c) {
+        var res = Remediation.INSTANCE.run(c, "audit", true, false);
+        assertNotNull(res);
+        assertTrue("pass did not complete: " + res, res instanceof Remediation.PassResult.Completed);
+        var done = (Remediation.PassResult.Completed) res;
+        assertSame(done.getReport(), Remediation.INSTANCE.getLastPassReport());
         // EVERY scenario conserves its accounting — the shared runner, not an ad-hoc call in
         // the scenario bodies (review 47 item 5: abort()/netReturn skipped it).
-        assertConservation(c, result.getFirst());
-        return result;
+        assertConservation(c, done.getOutcome());
+        return done;
     }
 
     /**
@@ -305,13 +313,19 @@ public class Replay {
             .findFirst().orElseThrow();
     }
 
+    /** The manual-result toast the activity would show for this frozen report. */
+    private static String toastFor(MainActivity screen, Reporter.PassReport report) throws Exception {
+        Method m = MainActivity.class.getDeclaredMethod("toastFor", Reporter.PassReport.class);
+        m.setAccessible(true);
+        return (String) m.invoke(screen, report);
+    }
+
     /** Every note the real renderer produced, in order (the screen is cleared first). */
     private static List<String> rendered(MainActivity screen) throws Exception {
-        screen.notes.clear();
         Method render = MainActivity.class.getDeclaredMethod("render");
         render.setAccessible(true);
         render.invoke(screen);
-        return new ArrayList<>(screen.notes);
+        return new ArrayList<>(screen.getLastRenderedNotes());
     }
 
     private static MainActivity priorPass() {
@@ -332,14 +346,14 @@ public class Replay {
         assertTrue(log.historyReadable(c));
         assertEquals("Manual/automatic fixes so far: 1 · last pass: " + RingLog.INSTANCE.stamp(1234567L),
             dashboard(c));
-        assertTrue(c.notes.contains("prior FIXED"));
+        assertTrue(c.getLastRenderedNotes().contains("prior FIXED"));
     }
 
     public static void unreadableHistory() throws Exception {
         var c = priorPass();
         c.unreadable = true;
         var counts = dashboard(c);
-        assertFalse(counts + " alongside an empty-history claim", c.notes.contains("No passes recorded yet."));
+        assertFalse(counts + " alongside an empty-history claim", c.getLastRenderedNotes().contains("No passes recorded yet."));
     }
 
     public static void metadata() throws Exception {
@@ -400,7 +414,7 @@ public class Replay {
     public static void emptyReadable() throws Exception {
         var c = new MainActivity();
         assertDash(c, "0", "never");
-        assertTrue(c.notes.contains("No passes recorded yet."));
+        assertTrue(c.getLastRenderedNotes().contains("No passes recorded yet."));
     }
 
     /** ONE malformed counter value (wrong type) → readable but invalid: 'record incomplete'. */
@@ -436,7 +450,7 @@ public class Replay {
         var c = priorPass();
         c.historyFault = true;
         assertDash(c, "unavailable (storage unreadable)", "unavailable (storage unreadable)");
-        assertFalse(c.notes.contains("No passes recorded yet."));
+        assertFalse(c.getLastRenderedNotes().contains("No passes recorded yet."));
     }
 
     /** A negative (-5) stored timestamp is readable but no date: 'record incomplete'. */
@@ -542,9 +556,9 @@ public class Replay {
         c.data.remove("enforcement_log");
         assertDash(c, "1", RingLog.INSTANCE.stamp(1234567L));
         assertFalse("case (iii) must not claim a fresh install",
-            c.notes.contains("No passes recorded yet."));
-        assertTrue(c.notes.toString(),
-            c.notes.contains("Enforcement log unavailable (record incomplete) — "
+            c.getLastRenderedNotes().contains("No passes recorded yet."));
+        assertTrue(c.getLastRenderedNotes().toString(),
+            c.getLastRenderedNotes().contains("Enforcement log unavailable (record incomplete) — "
                 + "previous passes cannot be displayed."));
     }
 
@@ -596,7 +610,7 @@ public class Replay {
         var c = new Context();
         c.rows.master = "1";                 // everything already on → nothing to submit
         var p = run(c);
-        assertEquals("no settings changed", configurationFact(p.getSecond()));
+        assertEquals("no settings submission by this pass", configurationFact(p.getSecond()));
         assertTrue(p.getFirst().getChanged().isEmpty());
         // no door ran → clearly UNATTEMPTED, not "attempted with unknown result".
         assertEquals("no child launch requested this pass",
@@ -869,15 +883,14 @@ public class Replay {
         c.data.put("enforcement_log", "");
         var counts = dashboard(c);
         assertTrue(counts, counts.contains("fixes so far: 1"));
-        assertFalse(counts + " claimed a fresh install", c.notes.contains("No passes recorded yet."));
-        assertTrue(c.notes.toString(), c.notes.contains(
+        assertFalse(counts + " claimed a fresh install", c.getLastRenderedNotes().contains("No passes recorded yet."));
+        assertTrue(c.getLastRenderedNotes().toString(), c.getLastRenderedNotes().contains(
             "Enforcement log unavailable (record malformed) — previous passes cannot be displayed."));
 
         // separator-only encoding decodes to nothing as well
-        c.notes.clear();
         c.data.put("enforcement_log", "\u0001\u0001");
         dashboard(c);
-        assertTrue(c.notes.toString(), c.notes.contains(
+        assertTrue(c.getLastRenderedNotes().toString(), c.getLastRenderedNotes().contains(
             "Enforcement log unavailable (record malformed) — previous passes cannot be displayed."));
     }
 
@@ -1087,7 +1100,7 @@ public class Replay {
         assertTrue(o.getVerifiedItems().isEmpty());
 
         // CONFIGURATION: settings-only — no settings attempt happened.
-        assertEquals("no settings changed", configurationFact(report));
+        assertEquals("no settings submission by this pass", configurationFact(report));
         // Neutral package-attempt headline, no whole-app health claim.
         assertEquals("Pinardin child app package attempt failed or refused — settings untouched",
             report.getTitle());
@@ -1130,7 +1143,7 @@ public class Replay {
             o.getVerifiedItems().get(0).contains("un-suspend verified"));
         assertEquals("zero settings verified", 0, o.getSettingsVerified());
         assertEquals(Reporter.Kind.FIXED_VERIFIED, report.getKind());
-        assertEquals("no settings changed", configurationFact(report));
+        assertEquals("no settings submission by this pass", configurationFact(report));
 
         assertEquals("Pinardin child app package state verified", report.getTitle());
         assertEquals("1 package op(s) verified", report.getBody());
@@ -1401,6 +1414,82 @@ public class Replay {
     }
 
     /**
+     * review 52 M11: EVERY quiet surface is attribution-only. A production no-write replay had
+     * the master row change 0→1 with CANCEL_AND_QUIET while the frozen CONFIGURATION fact still
+     * claimed "no settings changed" — and the manual toast still said "No changes recorded".
+     * No quiet surface may claim settings continuity; the toast is the neutral "Check done"
+     * plus the frozen attribution fact.
+     */
+    public static void quietMasterChangeZeroToOneKeepsAttributionWording() throws Exception {
+        var c = new MainActivity();
+        c.policy.owner = true;
+        c.rows.master = "1";                        // observed ON, nothing left to submit
+        var p = run(c);
+        var report = p.getSecond();
+
+        assertEquals(Reporter.Action.CANCEL_AND_QUIET, report.getAction());
+        assertEquals("no tracked submission, and still nothing to submit", "1", c.rows.master);
+
+        // The independent 0→1 replay: the same frozen pass replayed over a row that now reads 0
+        // (the reviewer's production case — the change happened without a submission to show).
+        c.rows.master = "0";
+        assertTrue(log.historyReadable(c));
+
+        String fact = configurationFact(report);
+        assertEquals("no settings submission by this pass", fact);
+        String toast = toastFor(c, report);
+        for (String surface : List.of(fact, report.getTitle(), report.getBody(),
+                report.getBootLine(), log.list(c).get(0), toast)) {
+            assertFalse("quiet surface claims settings continuity: " + surface,
+                surface.contains("no settings changed"));
+        }
+        assertTrue("the manual toast is neutral: " + toast, toast.startsWith("Check done"));
+        assertTrue("the toast carries the frozen attribution fact: " + toast,
+            toast.contains("no settings submission by this pass"));
+        assertFalse("the manual toast may not claim 'No changes recorded': " + toast,
+            toast.contains("No changes recorded"));
+        assertFalse("the toast carries the unsaved state only when unsaved: " + toast,
+            toast.contains("result not saved"));
+    }
+
+    /**
+     * review 52 M11: a REJECTED quiet pass used to fire a cancel on top of the alert it had just
+     * posted. Written and unreadable state both mean the record is gone, so the alert must stand
+     * alone and the rendering must keep the "result not saved" caveat plus the attempt evidence.
+     */
+    public static void rejectedQuietPassSurfacesFailure() throws Exception {
+        var c = new MainActivity();
+        c.policy.owner = true;
+        c.rows.master = "1";
+        c.rejectKeys.add("pass_done_id");           // the START lands, the completion cannot
+
+        var p = run(c);                             // run(c) asserts the pass completed
+        var report = p.getSecond();
+
+        assertEquals(Reporter.Action.CANCEL_AND_QUIET, report.getAction());
+        assertFalse("a rejected commit is not 'saved'", (boolean) report.getSaved());
+        assertEquals("the attempt evidence stays frozen", "no settings submission by this pass",
+            configurationFact(report));
+        String toast = toastFor(c, report);
+        assertTrue("the unsaved caveat survives quiet rendering: " + toast,
+            toast.contains("result not saved"));
+        assertTrue("and the attribution fact is still there: " + toast,
+            toast.contains("no settings submission by this pass"));
+    }
+
+    /** review 52 m12: rendering twice must not accumulate notes (8→16 on identical renders). */
+    public static void renderTwiceDoesNotAccumulate() throws Exception {
+        var c = priorPass();
+        var first = rendered(c);
+        var second = rendered(c);
+        assertEquals(first, second);
+        assertEquals("the notes are one immutable per-render snapshot, not a growing buffer",
+            first.size(), second.size());
+        assertTrue(second.stream().anyMatch(s -> s.startsWith("Manual/automatic fixes")));
+        assertTrue(second.contains("prior FIXED"));
+    }
+
+    /**
      * Item 2 (major): an ACCEPTED master verified, but an accepted listener write is undone
      * before the final read. The listener item is CONTRADICTED, so the settings domain is not
      * complete — the title may not say "settings verified".
@@ -1532,7 +1621,11 @@ public class Replay {
         assertNull("no counter credit without a commit", c.data.get("enforcement_fix_count"));
         assertTrue("the START marker survives the failure", c.data.containsKey("pass_start_id"));
         assertNull("no completion record", c.data.get("pass_done_id"));
-        assertTrue("the caveated alert was posted", PassJournal.INSTANCE.alertPostedId(c) > 0L);
+        // r54-b: "posted" only for an accepted call — JVM has no manager, so: attempted, FAILED.
+        assertEquals(0L, PassJournal.INSTANCE.alertPostedId(c));
+        var delivery = PassJournal.INSTANCE.delivery(c);
+        assertEquals(PassJournal.DeliveryState.FAILED, delivery.getState());
+        assertEquals(1, delivery.getAttempts());
 
         var notes = rendered(c);
         assertTrue(notes.toString(), notes.stream()

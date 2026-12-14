@@ -62,6 +62,9 @@ object PassJournal {
     internal const val KEY_DONE_CREDIT = "pass_done_credit"
     internal const val KEY_ALERT_STATE_ID = "pass_alert_state_id"
     internal const val KEY_ALERT_POSTED_ID = "pass_alert_posted_id"
+    internal const val KEY_DELIVERY_ID = "pass_delivery_id"
+    internal const val KEY_DELIVERY_STATE = "pass_delivery_state"
+    internal const val KEY_DELIVERY_ATTEMPTS = "pass_delivery_attempts"
     internal const val KEY_LAST_HEALTH = "pass_last_health"
     internal const val KEY_LAST_LOG_MONO = "pass_last_log_mono"
     internal const val KEY_LEGACY_COUNT = "legacy_fix_count"
@@ -84,6 +87,25 @@ object PassJournal {
     enum class HealthClass { HEALTHY, WARNING, UNKNOWN }
 
     data class StartMarker(val id: Long, val startedMs: Long)
+
+    /**
+     * r54-b: the DELIVERY state of the newest publication attempt. `posted` alone could not
+     * tell "the user saw it" from "no notification manager existed" or "the call threw", and a
+     * rejected posted-marker then retried the same alert forever.
+     */
+    enum class DeliveryState { NONE, ATTEMPTED, ACCEPTED, FAILED, UNCONFIRMED }
+
+    data class Delivery(
+        val id: Long = 0L,
+        val state: DeliveryState = DeliveryState.NONE,
+        val attempts: Int = 0
+    ) {
+        val pending: Boolean get() = state == DeliveryState.ATTEMPTED ||
+            state == DeliveryState.FAILED || state == DeliveryState.UNCONFIRMED
+    }
+
+    /** Recovery gives up after this many delivery attempts for one pass. */
+    const val MAX_DELIVERY_ATTEMPTS = 3
 
     data class Completion(
         val id: Long,
@@ -129,6 +151,7 @@ object PassJournal {
         val interruptNoted: Long = 0L,
         val alertState: Long = 0L,
         val alertPosted: Long = 0L,
+        val delivery: Delivery = Delivery(),
         val lastHealth: HealthClass? = null,
         val lastLogMono: Long = 0L,
         /** Completion stamp as the legacy readers see it; survives a store with no record. */
@@ -169,6 +192,7 @@ object PassJournal {
     fun resetProcessForTests() {
         synchronized(registry) { registry.clear() }
         inFlightId = 0L
+        streakBroken = false
     }
 
     /** Test seam kept from v1: identity lives durably now, so this is a process restart. */
@@ -264,7 +288,16 @@ object PassJournal {
         /** Persist the line into the visible ring log (transition/throttle decision). */
         val log: Boolean,
         /** Bypass the healthy-pass throttle (unknown/crashed outcomes are always logged). */
-        val force: Boolean = false
+        val force: Boolean = false,
+        /**
+         * r54-b: pass-associated lines committed in the SAME transaction, oldest first
+         * (pre-pass probe failure, PASS_EXCEPTION, REVIVE, ...). They used to be pushed
+         * independently before/after the pass, so a later writer could bury them and a
+         * rejected finalization left them behind as ghosts.
+         */
+        val extra: List<String> = emptyList(),
+        /** r54-b: the boot surface's output line, owned by this same transaction. */
+        val bootLine: String? = null
     )
 
     sealed class FinishResult {
@@ -324,6 +357,10 @@ object PassJournal {
             }
             // Unreadable uniqueness evidence: the id may or may not have been finalized already.
             if (!st.dedupKnown) return FinishResult.Indeterminate("dedup evidence unreadable")
+            // r54-b: unreadable HISTORY cannot hold a record. Crediting anyway produced a
+            // "saved" pass with no line anywhere (and the ring was silently destroyed by the
+            // next write). Fail closed: nothing is credited or published without a record.
+            if (!st.historyKnown) return FinishResult.Indeterminate("history unreadable")
             val ownsStart = pending != null && pending.id == req.id
 
             val credit = planCredit(st, req.creditEligible)
@@ -342,6 +379,9 @@ object PassJournal {
             )
             val fin = LinkedHashMap(st.fin)
             fin[req.id] = digest
+            // Both the log decision and the stamp live in the same transaction, under the lock:
+            // two concurrent healthy passes cannot both pass the throttle.
+            val doLog = req.log && (req.force || shouldLogState(st, req.healthClass))
             var next = st.copy(
                 fin = trimFinalized(fin),
                 count = when (val n = credit.next) {
@@ -352,7 +392,9 @@ object PassJournal {
                 schema = 1,
                 pending = if (ownsStart) null else st.pending,
                 lastHealth = req.healthClass,
-                lastLogMono = Monotonic.now()
+                // r54-b: the throttle anchor only advances when a line actually persisted —
+                // a suppressed pass must not postpone the next line by another minute.
+                lastLogMono = if (doLog) Monotonic.now() else st.lastLogMono
             )
             if (isNewest) {
                 next = next.copy(
@@ -364,13 +406,21 @@ object PassJournal {
                 )
                 if (credit.next != null) next = next.copy(creditId = req.id)
             }
-            // Both the log decision and the stamp live in the same transaction, under the lock:
-            // two concurrent healthy passes cannot both pass the throttle.
-            val doLog = req.log && (req.force || shouldLogState(st, req.healthClass))
-            if (doLog && st.historyKnown) next = next.copy(history = RingLog.append(st.history, req.line))
+            // Every pass-associated line rides the same commit: the caller's mid-pass evidence
+            // (oldest first), then the summary, then the boot surface's own output on top.
+            if (doLog || req.extra.isNotEmpty() || req.bootLine != null) {
+                var h = st.history
+                for (line in req.extra) h = RingLog.append(h, line)
+                if (doLog) h = RingLog.append(h, req.line)
+                req.bootLine?.let { h = RingLog.append(h, it) }
+                next = next.copy(history = h)
+            }
 
             return when (val c = commit(context, store, next)) {
-                Commit.Saved -> FinishResult.Saved(completion.credited, credit.next, credit.saturated)
+                Commit.Saved -> {
+                    if (doLog) streakBroken = false
+                    FinishResult.Saved(completion.credited, credit.next, credit.saturated)
+                }
                 Commit.Rejected -> FinishResult.Rejected("commit rejected")
                 is Commit.Indeterminate -> FinishResult.Indeterminate(c.reason)
             }
@@ -471,7 +521,10 @@ object PassJournal {
         )
         return st.copy(
             history = if (st.historyKnown) RingLog.append(st.history, line) else st.history,
-            interruptNoted = marker.id
+            interruptNoted = marker.id,
+            // r54-b: an interruption ends the stable streak — the next healthy pass is
+            // recorded even if it lands inside the throttle window.
+            lastHealth = null
         )
     }
 
@@ -491,8 +544,26 @@ object PassJournal {
         object Unreadable : Read<Nothing>()
     }
 
+    /** Append lines bound to an existing record in one transaction (boot output on replay). */
+    fun appendBound(context: Context, id: Long, lines: List<String>) {
+        if (lines.isEmpty()) return
+        val store = store(context) ?: return
+        synchronized(store.lock) {
+            val st = (load(context, store) as? Load.Ok)?.state ?: return
+            if (!st.historyKnown) return
+            var h = st.history
+            for (l in lines) h = RingLog.append(h, l)
+            commit(context, store, st.copy(history = h))
+        }
+    }
+
+    /** Unbound append for the one case with no durable pass at all (check not started). */
+    fun appendUnbound(context: Context, line: String) {
+        appendHistory(context, line)
+    }
+
     fun readCompletion(context: Context): Read<Completion> {
-        val st = snapshotOf(context)?.state ?: return Read.Unreadable
+        val st = snapshotOf(context) ?: return Read.Unreadable
         return when {
             st.doneMalformed -> Read.Invalid
             st.completed == null -> Read.Absent
@@ -501,7 +572,7 @@ object PassJournal {
     }
 
     fun readStart(context: Context): Read<StartMarker> {
-        val st = snapshotOf(context)?.state ?: return Read.Unreadable
+        val st = snapshotOf(context) ?: return Read.Unreadable
         return when {
             st.startMalformed -> Read.Invalid
             st.pending == null -> Read.Absent
@@ -509,16 +580,11 @@ object PassJournal {
         }
     }
 
-    private class ReadState(val state: Snap?)
-
     /** Load (never mutate) the confirmed state; null = unreadable/invalid. */
-    private fun snapshotOf(context: Context): ReadState? {
+    private fun snapshotOf(context: Context): Snap? {
         val store = store(context) ?: return null
         synchronized(store.lock) {
-            return when (val load = load(context, store)) {
-                is Load.Ok -> ReadState(load.state)
-                else -> ReadState(null)
-            }
+            return (load(context, store) as? Load.Ok)?.state
         }
     }
 
@@ -535,10 +601,43 @@ object PassJournal {
         val fixCount: Int?
     )
 
-    /** ONE dashboard read of the journal; never re-probes. */
-    fun state(context: Context): State {
+    /**
+     * r54-b: ONE immutable dashboard snapshot. The journal state AND the mirrored ring/count/
+     * stamp are read inside the same lock, once, so a repaint can no longer pair pass 1's
+     * completion with pass 2's stamp (the torn dashboard), and no field is re-probed later.
+     */
+    data class Dashboard(
+        val completed: Completion?,
+        val completionState: EventLog.FieldState,
+        val start: StartMarker?,
+        val startState: EventLog.FieldState,
+        val interrupted: Boolean,
+        val inFlight: Boolean,
+        val delivery: Delivery,
+        val legacyCount: Int?,
+        val legacyInvalid: Boolean,
+        val history: List<String>,
+        val historyState: EventLog.FieldState,
+        val fixCount: Int?,
+        val countState: EventLog.FieldState,
+        val lastRunMs: Long?,
+        val lastState: EventLog.FieldState
+    ) {
+        val freshInstall: Boolean
+            get() = historyState == EventLog.FieldState.ABSENT &&
+                countState == EventLog.FieldState.ABSENT && lastState == EventLog.FieldState.ABSENT
+    }
+
+    fun dashboard(context: Context): Dashboard {
         val store = store(context)
-        val load = if (store == null) Load.Unreadable else synchronized(store.lock) { load(context, store) }
+        // Pair of (journal load, mirrored ring/count/stamp) captured under ONE lock.
+        val pair: Pair<Load, EventLog.Dashboard?> = if (store == null) {
+            Load.Unreadable to null
+        } else synchronized(store.lock) {
+            // The ring/count/stamp reads happen INSIDE the journal lock: one point in time.
+            load(context, store) to EventLog.snapshot(context)
+        }
+        val load = pair.first
         val st = (load as? Load.Ok)?.state
         val doneState = when {
             st == null -> EventLog.FieldState.UNREADABLE
@@ -556,57 +655,161 @@ object PassJournal {
         val inFlight = inFlightId
         val interrupted = st != null && marker != null && marker.id != inFlight &&
             marker.id >= (st.completed?.id ?: 0L)
-        return State(
+        val log = pair.second ?: EventLog.snapshot(context)
+        return Dashboard(
             completed = st?.completed,
             completionState = doneState,
             start = marker,
             startState = startState,
             interrupted = interrupted,
             inFlight = inFlight > 0L,
+            delivery = st?.delivery ?: Delivery(),
             legacyCount = st?.legacy?.takeIf { it > 0 },
             legacyInvalid = st?.legacyKnown == false,
-            fixCount = (st?.count as? Count.Value)?.n
+            history = log.history,
+            historyState = log.historyState,
+            fixCount = log.fixCount,
+            countState = log.countState,
+            lastRunMs = log.lastRunMs,
+            lastState = log.lastState
+        )
+    }
+
+    /** ONE dashboard read of the journal; never re-probes. */
+    fun state(context: Context): State {
+        val d = dashboard(context)
+        return State(
+            completed = d.completed,
+            completionState = d.completionState,
+            start = d.start,
+            startState = d.startState,
+            interrupted = d.interrupted,
+            inFlight = d.inFlight,
+            legacyCount = d.legacyCount,
+            legacyInvalid = d.legacyInvalid,
+            fixCount = d.fixCount
         )
     }
 
     /* ------------------------------------------------------------------ throttling */
 
+    /**
+     * r54-b: an unsaved/rejected/interrupted pass breaks the "stable" streak, so the NEXT
+     * healthy pass is recorded even if it falls inside the throttle window. In-memory by
+     * design: the confirmed state did not advance for those passes.
+     */
+    @Volatile
+    private var streakBroken = false
+
+    fun breakStableStreak() {
+        streakBroken = true
+    }
+
     fun shouldLog(context: Context, cls: HealthClass): Boolean =
-        shouldLogState(snapshotOf(context)?.state, cls)
+        shouldLogState(snapshotOf(context), cls)
 
     /** Throttle decision over a KNOWN state so two concurrent callers cannot both log. */
     private fun shouldLogState(st: Snap?, cls: HealthClass): Boolean {
         if (cls != HealthClass.HEALTHY) return true
+        if (streakBroken) return true
         if (st == null) return true
         if (st.lastHealth != HealthClass.HEALTHY) return true
         val lastMono = st.lastLogMono
+        // 0 = no previous recorded invocation at all: log rather than treat it as "just now".
         if (lastMono <= 0L) return true
         val now = Monotonic.now()
         return now < lastMono || now - lastMono >= OK_LOG_THROTTLE_MS
     }
 
-    /* ------------------------------------------------------------------ alert state */
+    /* ------------------------------------------------------------------ alert delivery */
 
-    fun alertStateId(context: Context): Long = snapshotOf(context)?.state?.alertState ?: 0L
+    fun alertStateId(context: Context): Long = snapshotOf(context)?.alertState ?: 0L
 
-    fun alertPostedId(context: Context): Long = snapshotOf(context)?.state?.alertPosted ?: 0L
+    fun alertPostedId(context: Context): Long = snapshotOf(context)?.alertPosted ?: 0L
 
-    fun markPosted(context: Context, id: Long) {
-        if (id <= 0L) return
-        val store = store(context) ?: return
+    fun delivery(context: Context): Delivery = snapshotOf(context)?.delivery ?: Delivery()
+
+    sealed class DeliveryClaim {
+        /** The publication may go ahead; the attempt is durably recorded. */
+        object Publish : DeliveryClaim()
+
+        /** An older (or already delivered) pass: publish nothing, keep the newer state. */
+        data class Skip(val reason: String) : DeliveryClaim()
+
+        /** Ordering evidence unreadable: publish, but as an unconfirmed delivery. */
+        data class Unreadable(val reason: String) : DeliveryClaim()
+
+        /** The attempt claim itself could not be persisted. */
+        data class Indeterminate(val reason: String) : DeliveryClaim()
+    }
+
+    /**
+     * r54-b: claim the publication slot INSIDE the journal lock, so an older pass (recovery,
+     * duplicate, unsaved replay) can never relabel the state a newer pass already published.
+     * The claim is committed (attempted) before the notification call, which is why a crashed
+     * or failed delivery stays recoverable instead of looking "posted".
+     */
+    fun beginDelivery(context: Context, id: Long): DeliveryClaim {
+        val store = store(context) ?: return DeliveryClaim.Indeterminate("storage unavailable")
         synchronized(store.lock) {
-            val st = (load(context, store) as? Load.Ok)?.state ?: return
-            if (st.alertPosted > id) return
-            if (st.alertPosted == id) return
-            commit(context, store, st.copy(alertPosted = id))
+            // One retry for a single lost read: a transient fault must not lose the guard.
+            var load = load(context, store)
+            if (load == Load.Unreadable) load = load(context, store)
+            val st = when (load) {
+                is Load.Ok -> load.state
+                else -> return DeliveryClaim.Unreadable("ordering state unreadable")
+            }
+            // id 0 = a pass that could not even be started: the attempt is still worth recording.
+            if (id > 0L) {
+                if (id <= st.alertPosted) return DeliveryClaim.Skip("already delivered")
+                val newest = maxOf(st.delivery.id, st.alertState)
+                if (newest > id) return DeliveryClaim.Skip("superseded by #$newest")
+            }
+            val attempts = if (st.delivery.id == id) st.delivery.attempts + 1 else 1
+            val next = st.copy(
+                alertState = maxOf(st.alertState, id),
+                delivery = Delivery(id, DeliveryState.ATTEMPTED, attempts)
+            )
+            return when (commit(context, store, next)) {
+                Commit.Saved -> DeliveryClaim.Publish
+                Commit.Rejected -> DeliveryClaim.Indeterminate("attempt not durable")
+                is Commit.Indeterminate -> DeliveryClaim.Indeterminate("attempt unconfirmed")
+            }
         }
     }
 
-    /** Recovery: an intended alert that was never posted. */
+    /** Record the outcome of the platform call that [beginDelivery] authorized. */
+    fun completeDelivery(context: Context, id: Long, state: DeliveryState) {
+        val store = store(context) ?: return
+        synchronized(store.lock) {
+            val st = (load(context, store) as? Load.Ok)?.state ?: return
+            val attempts = if (st.delivery.id == id) st.delivery.attempts else 1
+            val next = st.copy(
+                delivery = Delivery(id, state, attempts),
+                alertPosted = if (state == DeliveryState.ACCEPTED) maxOf(st.alertPosted, id) else st.alertPosted
+            )
+            commit(context, store, next)
+        }
+    }
+
+    /** Kept for callers/tests that only have a positive result. */
+    fun markPosted(context: Context, id: Long) = completeDelivery(context, id, DeliveryState.ACCEPTED)
+
+    /**
+     * Recovery: an intended alert that was never (confirmably) posted. Bounded — a store whose
+     * delivered-marker write keeps failing no longer retries the same alert forever.
+     */
     fun pendingAlert(context: Context): Completion? {
-        val st = snapshotOf(context)?.state ?: return null
+        val st = snapshotOf(context) ?: return null
         val c = st.completed ?: return null
-        return if (c.id > st.alertPosted) c else null
+        if (c.id <= st.alertPosted) return null
+        val d = st.delivery
+        if (d.id != c.id) {
+            // Pre-r54-b store: an alert intent with no delivery record still has to be posted.
+            return if (st.alertState > st.alertPosted) c else null
+        }
+        if (!d.pending) return null
+        return if (d.attempts >= MAX_DELIVERY_ATTEMPTS) null else c
     }
 
     /* ------------------------------------------------------------------ storage */
@@ -695,6 +898,9 @@ object PassJournal {
         } else e.remove(KEY_CREDIT_IDS)
         e.putLong(KEY_ALERT_STATE_ID, s.alertState)
         e.putLong(KEY_ALERT_POSTED_ID, s.alertPosted)
+        e.putLong(KEY_DELIVERY_ID, s.delivery.id)
+        e.putString(KEY_DELIVERY_STATE, s.delivery.state.name)
+        e.putInt(KEY_DELIVERY_ATTEMPTS, s.delivery.attempts)
         e.putLong(KEY_INTERRUPT_NOTED, s.interruptNoted)
         if (s.lastHealth != null) e.putString(KEY_LAST_HEALTH, s.lastHealth.name) else e.remove(KEY_LAST_HEALTH)
         e.putLong(KEY_LAST_LOG_MONO, s.lastLogMono)
@@ -779,6 +985,8 @@ object PassJournal {
             historyKnown = historyKnown,
             lastRunMs = lastRun,
             creditId = creditId,
+            alertState = (SafeStore.readLongValue(context, KEY_ALERT_STATE_ID) as? SafeStore.ReadResult.Present)?.value ?: 0L,
+            alertPosted = (SafeStore.readLongValue(context, KEY_ALERT_POSTED_ID) as? SafeStore.ReadResult.Present)?.value ?: 0L,
             startMalformed = SafeStore.contains(context, KEY_START_ID) &&
                 (SafeStore.readLongValue(context, KEY_START_ID) !is SafeStore.ReadResult.Present)
         )
@@ -848,6 +1056,8 @@ object PassJournal {
         if (!s.historyKnown) append("historyKnown=0\n")
         append("noted=").append(s.interruptNoted).append('\n')
         append("alertPosted=").append(s.alertPosted).append('\n')
+        append("delivery=").append(s.delivery.id).append(':')
+            .append(s.delivery.state.name).append(':').append(s.delivery.attempts).append('\n')
         s.lastHealth?.let { append("health=").append(it.name).append('\n') }
         append("lastRunMs=").append(s.lastRunMs).append('\n')
         append("creditId=").append(s.creditId).append('\n')
@@ -917,6 +1127,19 @@ object PassJournal {
             }
         }
         val history = (f["history"] ?: "").split('\u0003').filter { it.isNotEmpty() }.map(::unesc)
+        val delivery = f["delivery"]?.let { d ->
+            val i = d.indexOf(':')
+            if (i <= 0) Delivery() else {
+                val id = d.substring(0, i).toLongOrNull() ?: 0L
+                val rest = d.substring(i + 1)
+                val j = rest.indexOf(':')
+                val state = runCatching {
+                    DeliveryState.valueOf(if (j >= 0) rest.substring(0, j) else rest)
+                }.getOrDefault(DeliveryState.NONE)
+                val attempts = (if (j >= 0) rest.substring(j + 1) else "").toIntOrNull() ?: 0
+                Delivery(id, state, attempts)
+            }
+        } ?: Delivery()
         return Load.Ok(
             Snap(
                 boot = boot ?: 0L,
@@ -939,6 +1162,7 @@ object PassJournal {
                 interruptNoted = f["noted"]?.toLongOrNull() ?: 0L,
                 alertState = f["alertState"]?.toLongOrNull() ?: 0L,
                 alertPosted = f["alertPosted"]?.toLongOrNull() ?: 0L,
+                delivery = delivery,
                 lastHealth = runCatching { HealthClass.valueOf(f["health"] ?: "") }.getOrNull(),
                 lastLogMono = f["logMono"]?.toLongOrNull() ?: 0L,
                 lastRunMs = f["lastRunMs"]?.toLongOrNull() ?: completed?.completedMs ?: 0L,

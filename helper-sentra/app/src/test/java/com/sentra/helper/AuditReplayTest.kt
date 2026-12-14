@@ -142,6 +142,12 @@ class AuditReplayTest {
         replay("quietPassWithPolicyMutationIsNotContinuity")
     @Test fun quietPassWithSuccessfulLaunchCarriesUnknownEffect() =
         replay("quietPassWithSuccessfulLaunchCarriesUnknownEffect")
+
+    // ---- review 52: quiet attribution wording, failures surfaced, immutable renders
+    @Test fun quietMasterChangeZeroToOneKeepsAttributionWording() =
+        replay("quietMasterChangeZeroToOneKeepsAttributionWording")
+    @Test fun rejectedQuietPassSurfacesFailure() = replay("rejectedQuietPassSurfacesFailure")
+    @Test fun renderTwiceDoesNotAccumulate() = replay("renderTwiceDoesNotAccumulate")
     @Test fun listenerContradictedAtFinalIsPartialSettings() =
         replay("listenerContradictedAtFinalIsPartialSettings")
     @Test fun listenerContradictedAndSuspendedKeepsSettingsPartial() =
