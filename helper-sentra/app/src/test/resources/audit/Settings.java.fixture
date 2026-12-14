@@ -23,6 +23,9 @@ public class Settings {
                             && rows.listenerReads >= rows.throwListenerFromRead) {
                         throw new IllegalStateException("listener row unavailable");
                     }
+                    if (rows.listenerLostAfterWrite && rows.attempts.contains(key)) {
+                        return "";
+                    }
                     if (rows.independentRecovery && rows.attempts.contains(key)) {
                         return Pinardin.NOTIF_LISTENER_FLAT;
                     }

@@ -109,7 +109,8 @@ public class Replay {
             case "A11Y_SERVICE_LEDGER": return "a11y service";
             case "enabled_notification_listeners": case "notification listener":
             case "NOTIF_LISTENER_LEDGER": return "notification listener";
-            case "PACKAGE_UNHIDE": return "un-hide";
+            case "PACKAGE_UNHIDE": case "un-hide": case "child app un-hidden (verified)":
+                return "un-hide";
             case "PACKAGE_UNSUSPEND": return "un-suspend";
             default: return token;
         }
@@ -1212,12 +1213,15 @@ public class Replay {
         var p = run(c);
         var report = p.getSecond();
         assertEquals(Reporter.Kind.FIXED_VERIFIED, report.getKind());
-        assertEquals("Pinardin restored (verified)", report.getTitle());
+        // r51: runtime is NEVER verified here — the mixed title names only the verified domains.
+        assertEquals("Pinardin settings + child app package state verified", report.getTitle());
+        assertFalse("no unqualified whole-app claim: " + report.getTitle(),
+            report.getTitle().contains("restored"));
         assertEquals("1 setting(s) + 1 package op(s) verified", report.getBody());
         var summary = log.list(c).get(0);
         assertTrue(summary, summary.contains("FIXED+VERIFIED 1 setting(s) + 1 package op(s)"
             + " verified · child app activity unconfirmed"));
-        assertEquals("boot: Pinardin restored (verified)"
+        assertEquals("boot: Pinardin settings + child app package state verified"
             + " (1 setting(s) + 1 package op(s) verified)", report.getBootLine());
     }
 
@@ -1261,5 +1265,186 @@ public class Replay {
         expectFailure("master entry relabeled as an immediate readback", () -> assertConserved(c,
             changed, o.getVerifiedItems(), o.getContradictedItems(), o.getUnclassifiedItems(),
             opIds(o), opLabels(o), o.getNegativeAttempts()));
+    }
+
+    // ================================================ review-50 regressions
+
+    /**
+     * Item 1 (major): verified master + verified PACKAGE_UNSUSPEND, then the launch's
+     * startActivity THROWS. Whole-app "Pinardin restored (verified)" over-claimed: runtime is
+     * unverified and the launch failed. The title, the persisted boot line and the frozen
+     * surfaces must be scoped to the two domains that WERE verified.
+     */
+    public static void mixedVerificationWithThrownLaunchIsScoped() {
+        var c = new Context();
+        c.policy.owner = true;
+        c.policy.suspended = true;                 // un-suspend will be verified
+        c.policy.acceptSuspend = true;
+        c.rows.master = "0";                       // the master write will be verified too
+        c.packages.launchIntent = true;            // the primary door launches...
+        c.packages.startFailFrom = 1;              // ...and startActivity throws
+
+        var p = run(c);
+        var o = p.getFirst();
+        var report = p.getSecond();
+
+        assertEquals(1, o.getSettingsVerified());
+        assertEquals(1, o.getPackageVerified());
+        assertEquals(Reporter.Kind.FIXED_VERIFIED, report.getKind());
+        assertEquals("Pinardin settings + child app package state verified", report.getTitle());
+        assertFalse("whole-app overclaim: " + report.getTitle(),
+            report.getTitle().contains("restored"));
+        assertEquals("boot: Pinardin settings + child app package state verified"
+            + " (1 setting(s) + 1 package op(s) verified)", report.getBootLine());
+        var launch = launchFact(report);
+        assertTrue(launch, launch.contains("startActivity failed"));
+        assertTrue(launch, launch.contains("effect unknown"));
+        // Runtime protection stays unverified on every surface.
+        assertTrue(runtimeFact(report).contains("unverified"));
+        var summary = log.list(c).get(0);
+        assertTrue(summary, summary.contains("child app activity unconfirmed"));
+        assertTrue(summary, summary.contains("startActivity failed"));
+        assertFalse("no unqualified whole-app success in the summary: " + summary,
+            summary.contains("RESTORED_VERIFIED"));
+    }
+
+    /**
+     * Item 1 (major): a QUIET pass whose net-return launch lookup MISSES used to boot-log
+     * "boot check done (healthy)" — a whole-app claim over a failed child launch. The quiet
+     * boot line is neutral and carries the attempted launch.
+     */
+    public static void quietBootWithFailedLaunchLookupIsNeutral() {
+        var c = new Context();
+        c.policy.owner = true;
+        c.rows.master = "1";                        // nothing to repair
+        c.data.put("net_baseline_set", true);
+        c.data.put("net_was_online", false);
+        c.net.online = true;                        // the net door runs...
+        c.packages.launchIntent = false;            // ...and the lookup misses
+
+        var p = run(c);
+        var report = p.getSecond();
+
+        assertEquals(Reporter.Action.CANCEL_AND_QUIET, report.getAction());
+        assertFalse("quiet boot may not claim 'healthy': " + report.getBootLine(),
+            report.getBootLine().contains("healthy"));
+        assertTrue("quiet boot must stay neutral: " + report.getBootLine(),
+            report.getBootLine().startsWith("boot check done (nothing changed"));
+        assertTrue("the failed lookup must be visible: " + report.getBootLine(),
+            report.getBootLine().contains("no launchable entry"));
+        assertTrue("runtime stays unverified: " + runtimeFact(report),
+            runtimeFact(report).contains("unverified"));
+    }
+
+    /**
+     * Item 2 (major): an ACCEPTED master verified, but an accepted listener write is undone
+     * before the final read. The listener item is CONTRADICTED, so the settings domain is not
+     * complete — the title may not say "settings verified".
+     */
+    public static void listenerContradictedAtFinalIsPartialSettings() {
+        var c = new Context();
+        c.rows.master = "0";
+        c.rows.listener = "";
+        c.rows.acceptStringWrites = true;
+        c.rows.listenerLostAfterWrite = true;       // final listener read is OFF again
+
+        var p = run(c);
+        var report = p.getSecond();
+
+        assertEquals(1, p.getFirst().getVerifiedCount());
+        assertEquals(1, p.getFirst().getContradictedItems().size());
+        assertEquals(Reporter.Kind.PARTIAL, report.getKind());
+        assertEquals("Pinardin settings partly verified (listener off at final check)",
+            report.getTitle());
+        assertEquals("boot: Pinardin settings partly verified (listener off at final check)"
+            + " (1 setting(s) verified)", report.getBootLine());
+        assertTrue(log.list(c).get(0), log.list(c).get(0).contains("PARTIAL: 1 setting(s) verified"));
+    }
+
+    /**
+     * Item 2 (major): same listener shortfall PLUS the child app is suspended at the final read.
+     * The suspension qualification may not HIDE the settings-domain shortfall.
+     */
+    public static void listenerContradictedAndSuspendedKeepsSettingsPartial() {
+        var c = new Context();
+        c.rows.master = "0";
+        c.rows.listener = "";
+        c.rows.acceptStringWrites = true;
+        c.rows.listenerLostAfterWrite = true;
+        c.policy.suspended = true;                  // still suspended at the final read
+        c.policy.acceptSuspend = false;             // un-suspend refused
+
+        var p = run(c);
+        var report = p.getSecond();
+
+        assertEquals(Reporter.Kind.PARTIAL, report.getKind());
+        assertEquals("Pinardin settings partly verified (child app suspended)", report.getTitle());
+        assertFalse("the shortfall is hidden: " + report.getTitle(),
+            report.getTitle().contains("settings verified"));
+    }
+
+    /**
+     * Item 2 (major): a VERIFIED un-suspend next to an ACCEPTED-but-unresolved un-hide. The
+     * package domain has outstanding evidence, so "package state verified" over-claims.
+     */
+    public static void verifiedUnsuspendWithUnresolvedUnhideIsPartialPackage() {
+        var c = new Context();
+        c.policy.owner = true;
+        c.policy.hidden = true;
+        c.policy.acceptHide = true;                 // accepted, post-read still hidden
+        c.policy.suspended = true;
+        c.policy.acceptSuspend = true;              // un-suspend accepted + verified
+        c.rows.throwMasterFromRead = 1;             // no settings write at all
+        c.rows.independentRecovery = true;
+
+        var p = run(c);
+        var report = p.getSecond();
+
+        assertEquals(1, p.getFirst().getVerifiedCount());
+        assertEquals(0, p.getFirst().getSettingsVerified());
+        assertEquals(Reporter.Kind.PARTIAL, report.getKind());
+        assertEquals("Pinardin child app package state partly verified (some items unresolved)",
+            report.getTitle());
+    }
+
+    /** Item 2 (major): the same, with the un-hide REFUSED instead of unresolved. */
+    public static void verifiedUnsuspendWithRefusedUnhideIsPartialPackage() {
+        var c = new Context();
+        c.policy.owner = true;
+        c.policy.hidden = true;
+        c.policy.acceptHide = false;                // un-hide refused by the OS
+        c.policy.suspended = true;
+        c.policy.acceptSuspend = true;
+        c.rows.throwMasterFromRead = 1;
+        c.rows.independentRecovery = true;
+
+        var p = run(c);
+        var report = p.getSecond();
+
+        assertEquals(Reporter.Kind.PARTIAL, report.getKind());
+        assertEquals("Pinardin child app package state partly verified (attempt failed or refused)",
+            report.getTitle());
+    }
+
+    /**
+     * Item 3 (minor): the legitimate production label "child app un-hidden (verified)" must map
+     * to PACKAGE_UNHIDE's canonical target so the conservation checker accepts a real
+     * hideCleared=true pass. (Production still reconciles PACKAGE_UNHIDE as unresolved.)
+     */
+    public static void hideClearedPositivePassConserves() {
+        var c = new Context();
+        c.policy.owner = true;
+        c.policy.hidden = true;
+        c.policy.acceptHide = true;
+        c.policy.hideCleared = true;                // the post-read sees the un-hide land
+
+        var o = run(c).getFirst();
+
+        assertTrue(o.getChanged().toString(), o.getChanged().contains("child app un-hidden (verified)"));
+        var unHide = o.getOps().stream()
+            .filter(a -> a.getOpId() == ItemVerifier.OpId.PACKAGE_UNHIDE).findFirst().orElseThrow();
+        assertEquals("child app un-hidden (verified)", unHide.getLabel());
+        // Production rule unchanged: no fresh hidden-state reader in Health → unresolved.
+        assertEquals(List.of("child app un-hidden (verified)"), o.getUnclassifiedItems());
     }
 }

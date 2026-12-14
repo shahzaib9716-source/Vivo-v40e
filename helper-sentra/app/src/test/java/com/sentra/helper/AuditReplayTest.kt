@@ -124,4 +124,19 @@ class AuditReplayTest {
     @Test fun conservationRejectsIdTranspositionWithLabelsRetained() =
         replay("conservationRejectsTranspositionWithAsymmetricEvidence")
     @Test fun conservationRejectsMasterReadbackRelabel() = replay("conservationRejectsMasterRelabel")
+
+    // ---- review 50: evidence-scoped mixed title/boot, domain completeness, un-hide mapping
+    @Test fun mixedVerificationWithThrownLaunchIsScoped() =
+        replay("mixedVerificationWithThrownLaunchIsScoped")
+    @Test fun quietBootWithFailedLaunchLookupIsNeutral() =
+        replay("quietBootWithFailedLaunchLookupIsNeutral")
+    @Test fun listenerContradictedAtFinalIsPartialSettings() =
+        replay("listenerContradictedAtFinalIsPartialSettings")
+    @Test fun listenerContradictedAndSuspendedKeepsSettingsPartial() =
+        replay("listenerContradictedAndSuspendedKeepsSettingsPartial")
+    @Test fun verifiedUnsuspendWithUnresolvedUnhideIsPartialPackage() =
+        replay("verifiedUnsuspendWithUnresolvedUnhideIsPartialPackage")
+    @Test fun verifiedUnsuspendWithRefusedUnhideIsPartialPackage() =
+        replay("verifiedUnsuspendWithRefusedUnhideIsPartialPackage")
+    @Test fun hideClearedPositivePassConserves() = replay("hideClearedPositivePassConserves")
 }

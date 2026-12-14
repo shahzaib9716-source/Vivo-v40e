@@ -37,7 +37,7 @@ class AggregateHonestyTest {
         )
         // OLD BUG: this produced "Pinardin settings restored (verified)".
         // r50: a restoration claim is scoped to the domain that has verified evidence.
-        assertEquals("Pinardin settings partly restored (critical item down at final check)",
+        assertEquals("Pinardin settings partly verified (critical item down at final check)",
             Remediation.notificationTitleFor(o, healthyListenerButBrokenCritical))
         // And the log wording carries the qualification too (asserted via the verdict keys):
         assertTrue(o.verdict == "RESTORED_VERIFIED") // item-level verdict stands...

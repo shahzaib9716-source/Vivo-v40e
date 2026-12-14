@@ -27,16 +27,20 @@ object Reporter {
      * The production reporting decision. Rules, in priority order:
      *  1. postCheckUnknown / null snapshot → STATUS_UNKNOWN alert (never a success claim).
      *  2. Verified items exist:
-     *     - a critical field affirmatively DOWN in the final snapshot → "partly restored
-     *       (critical item down at final check)" + bump (item-level progress is real, aggregate isn't).
-     *     - clean sweep AND affirmativelyHealthy → "restored (verified)" + bump + cancel.
+     *     - a critical field affirmatively DOWN in the final snapshot → "partly verified
+     *       (critical item down at final check)" + bump (item-level progress is real, the
+     *       aggregate is not).
+     *     - clean sweep AND affirmativelyHealthy → domain-scoped success ("settings + child
+     *       app package state verified", or settings-only/package-only). NEVER a whole-app
+     *       claim: the runtime is a separate, unverified axis (r51).
      *     - verified items but unaffirmed aggregate (unknowns already excluded upstream; here
-     *       it means listener/admin not affirmatively up) → "partly restored".
+     *       it means listener/admin not affirmatively up) → "partly verified", and only for
+     *       the domains whose typed evidence is COMPLETE (r51).
      *  3. SUBMITTED_UNVERIFIED → "repair uncertain" alert; if a critical field is affirmatively
      *     down the title qualifies — with zero verified items "partly restored" is impossible,
      *     so the title stays honest ("repair uncertain").
      *  4. No submissions, known-unhealthy snapshot → still-disabled alert (refreshes warnings).
-     *  5. No submissions, affirmatively healthy → cancel + quiet.
+     *  5. No submissions, affirmatively healthy → cancel + quiet (neutral boot wording, r51).
      *  6. No submissions, unknown snapshot → status-unknown alert (never silent).
      */
     fun decide(finalized: EnforceOutcome, after: Health?): Decision {
@@ -150,10 +154,21 @@ object Reporter {
             // settings-only arithmetic reported "0 setting(s) verified" beside a verified
             // package op. Both sides are LABELED and never collapsed into one bare total.
             val packageVerified = finalized.packageVerified
-            val settingsScope = settingsVerified > 0
             val verifiedWords = countsPhrase(settingsVerified, packageVerified)
             val negativeCountSettings = finalized.settingsNegativeCount
             val negativeCountPackage = finalized.packageNegativeCount
+            // r51 (review 50 item 2): a title may only claim a domain it has COMPLETELY
+            // verified. Completeness is typed evidence: something verified in the domain, no
+            // contradiction/unresolved item there, no domain negative, and the domain's final
+            // probe knew the state (settings affirmatively healthy / package tri affirmative).
+            // A verified single item next to a contradicted listener is PARTIAL settings, not
+            // "settings verified".
+            val settingsDomainComplete = settingsVerified > 0 &&
+                finalized.settingsContradicted == 0 && finalized.settingsUnclassified == 0 &&
+                negativeCountSettings == 0 && after.settingsAffirmativelyHealthy
+            val packageDomainComplete = packageVerified > 0 &&
+                finalized.packageContradicted == 0 && finalized.packageUnclassified == 0 &&
+                negativeCountPackage == 0 && after.packageSuspensionTri == Enforcer.Tri.YES
             val negativeShort = negativeShortPhrase(negativeCountSettings, negativeCountPackage)
             // r37: unresolved count is INDEPENDENT evidence — always appended when >0,
             // whichever primary diagnosis wins.
@@ -164,17 +179,32 @@ object Reporter {
             val negativeSuffix = if (negativeShort.isNotBlank()) " · $negativeShort" else ""
             // r50: a restoration claim requires SETTINGS evidence; a package-only verification
             // gets package-scoped wording instead of borrowing the settings headline.
-            fun partialTitle(why: String): String = when {
-                settingsVerified > 0 && negativeCountSettings > 0 ->
-                    "Pinardin settings partly restored ($why)"
-                settingsVerified > 0 -> "Pinardin settings verified ($why)"
-                packageVerified > 0 -> "Pinardin child app package state verified ($why)"
+            // r51 (review 50 item 1/2): every partial title is scoped to the domains that were
+            // verified AND completely so. A mixed pass names both domains instead of the
+            // whole app; a domain with outstanding evidence is "partly verified".
+            fun scopedTitle(why: String): String = when {
+                settingsVerified > 0 && packageVerified > 0 -> when {
+                    settingsDomainComplete && packageDomainComplete ->
+                        "Pinardin settings + child app package state verified ($why)"
+                    settingsDomainComplete ->
+                        "Pinardin settings verified, but the child app package state is only " +
+                            "partly verified ($why)"
+                    packageDomainComplete ->
+                        "Pinardin child app package state verified, but settings are only " +
+                            "partly verified ($why)"
+                    else -> "Pinardin settings + child app package state partly verified ($why)"
+                }
+                settingsVerified > 0 ->
+                    if (settingsDomainComplete) "Pinardin settings verified ($why)"
+                    else "Pinardin settings partly verified ($why)"
+                packageVerified > 0 ->
+                    if (packageDomainComplete) "Pinardin child app package state verified ($why)"
+                    else "Pinardin child app package state partly verified ($why)"
                 else -> "Pinardin partly restored ($why)"
             }
             return when {
                 criticalDown -> Decision(Action.BUMP_AND_ALERT,
-                    if (settingsVerified > 0) "Pinardin settings partly restored (critical item down at final check)"
-                    else partialTitle("critical item down at final check"),
+                    scopedTitle("critical item down at final check"),
                     "$verifiedWords · a critical item is down at the final check" + unresolvedSuffix,
                     Kind.PARTIAL,
                     listOfNotNull("a critical item is down at the final check", unresolvedFact, negativeFact)
@@ -182,25 +212,25 @@ object Reporter {
                 // r32: present-tense suspension ONLY on an affirmative final NO; everything
                 // else open is neutral/unconfirmed.
                 currentNo -> Decision(Action.BUMP_AND_ALERT,
-                    partialTitle("child app suspended"),
+                    scopedTitle("child app suspended"),
                     "$verifiedWords · child app is suspended" + unresolvedSuffix,
                     Kind.PARTIAL,
                     listOfNotNull("child app suspended (observed)", unresolvedFact, negativeFact)
                         .filter { it.isNotBlank() }.distinct().joinToString(" · "))
                 packageSuspended -> Decision(Action.BUMP_AND_ALERT,
-                    partialTitle("suspension state unconfirmed"),
+                    scopedTitle("suspension state unconfirmed"),
                     "$verifiedWords · suspension state could not be re-verified" + unresolvedSuffix,
                     Kind.PARTIAL,
                     listOfNotNull("suspension state unconfirmed", unresolvedFact, negativeFact)
                         .filter { it.isNotBlank() }.distinct().joinToString(" · "))
                 secondaryDown -> Decision(Action.BUMP_AND_ALERT,
-                    partialTitle("listener off at final check"),
+                    scopedTitle("listener off at final check"),
                     "$verifiedWords · notification listener off at final check" + unresolvedSuffix,
                     Kind.PARTIAL,
                     listOfNotNull("notification listener off at the final check", unresolvedFact, negativeFact)
                         .filter { it.isNotBlank() }.distinct().joinToString(" · "))
                 adminObservedOff -> Decision(Action.BUMP_AND_ALERT,
-                    partialTitle("device admin off"),
+                    scopedTitle("device admin off"),
                     "$verifiedWords · device-admin is inactive" + unresolvedSuffix,
                     Kind.PARTIAL,
                     listOfNotNull("device-admin inactive (observed)", unresolvedFact, negativeFact)
@@ -208,12 +238,10 @@ object Reporter {
                 // r33/r39: historic-CLEAR + unavailable final suspension probe → aggregate
                 // claim scoped to WHAT WAS VERIFIED; unresolved accounting in the BODY too.
                 suspensionCertaintyUnknown -> Decision(Action.BUMP_AND_ALERT,
-                    if (settingsScope) "Pinardin settings verified (overall status unconfirmed)"
-                    else if (packageVerified > 0)
-                        "Pinardin child app package state verified (overall status unconfirmed)"
-                    else "Pinardin partly restored (overall status unconfirmed)",
+                    scopedTitle("overall status unconfirmed"),
                     "$verifiedWords · suspension state could not be re-verified" + unresolvedSuffix,
-                    if (settingsScope) Kind.SETTINGS_ONLY_VERIFIED else Kind.PARTIAL,
+                    if (settingsDomainComplete && packageVerified == 0) Kind.SETTINGS_ONLY_VERIFIED
+                    else Kind.PARTIAL,
                     listOfNotNull("suspension state could not be re-verified", unresolvedFact, negativeFact)
                         .filter { it.isNotBlank() }.distinct().joinToString(" · "))
                 // r38 CLEAN-SWEEP GUARD: affirmative health + ZERO contradicted/unclassified
@@ -222,9 +250,10 @@ object Reporter {
                 after.affirmativelyHealthy && unresolved == 0 && negativeCount == 0 ->
                     Decision(Action.BUMP_AND_ALERT,
                         when {
-                            // r50: both domains verified → the whole-app claim is earned; a
-                            // settings-only or package-only verification is scoped.
-                            settingsVerified > 0 && packageVerified > 0 -> "Pinardin restored (verified)"
+                            // r50: both domains verified → scoped both-domain claim.
+                            // r51: never the whole app — the runtime was not verified.
+                            settingsVerified > 0 && packageVerified > 0 ->
+                                "Pinardin settings + child app package state verified"
                             settingsVerified > 0 -> "Pinardin settings restored (verified)"
                             else -> "Pinardin child app package state verified"
                         },
@@ -233,7 +262,7 @@ object Reporter {
                 // Otherwise-healthy MIXED (e.g. accepted request with contradictory readback):
                 // explicit PARTIAL with both counts, never a full-success banner.
                 after.affirmativelyHealthy && unresolved > 0 -> Decision(Action.BUMP_AND_ALERT,
-                    partialTitle("some items unresolved"),
+                    scopedTitle("some items unresolved"),
                     "$verifiedWords · $unresolved unresolved" + negativeSuffix,
                     Kind.PARTIAL,
                     listOfNotNull(unresolvedFact, negativeFact)
@@ -248,11 +277,23 @@ object Reporter {
                     when {
                         // Settings verified AND a settings write failed → settings-scoped.
                         settingsVerified > 0 && negativeCountSettings > 0 ->
-                            "Pinardin settings partly restored (attempt failed or refused)"
-                        // Fully verified settings, package-only shortfall → name that domain.
+                            "Pinardin settings partly verified (attempt failed or refused)"
+                        // Fully verified settings, package-only shortfall → name that domain;
+                        // r51: torn package evidence makes it only PARTLY verified.
+                        settingsVerified > 0 && packageVerified > 0 ->
+                            "Pinardin settings verified, but the child app package state is " +
+                                "only partly verified (attempt failed or refused)"
                         settingsVerified > 0 ->
                             "Pinardin settings verified, but the child app package attempt " +
                                 "failed or refused"
+                        // r51: the package domain decides its own completeness — a verified
+                        // un-suspend next to REFUSED SETTINGS is still a complete package
+                        // pass ("attempt failed or refused" names the settings refusals).
+                        packageVerified > 0 -> if (packageDomainComplete)
+                            "Pinardin child app package state verified (attempt failed or refused)"
+                        else
+                            "Pinardin child app package state partly verified " +
+                                "(attempt failed or refused)"
                         else -> "Pinardin child app package state verified (attempt failed or refused)"
                     },
                     "$verifiedWords" + negativeSuffix + " · its effect is not verified",
@@ -474,7 +515,12 @@ object Reporter {
         val counts = countsPhrase(settingsVerified, packageVerified)
         val bootLine = when (d.action) {
             Action.BUMP_AND_ALERT -> "boot: ${d.title} ($counts)"
-            Action.CANCEL_AND_QUIET -> "boot check done (healthy)"
+            // r51 (review 50 item 1): a quiet pass changed nothing, but "healthy" was a
+            // whole-app claim — the runtime launch is a separate, unverified axis. Stay neutral
+            // and carry the launch evidence when one was attempted.
+            Action.CANCEL_AND_QUIET ->
+                if (finalized.launchOutcome.isBlank()) "boot check done (nothing changed)"
+                else "boot check done (nothing changed; ${finalized.launchOutcome})"
             else -> "boot: ${d.title}"
         }
         return PassReport(d.action, d.title, d.body, kind, qualification,

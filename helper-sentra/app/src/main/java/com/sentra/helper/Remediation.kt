@@ -285,6 +285,8 @@ object Remediation {
             // weight. r47: same for any unavailable final read.
             verifiedItems = if (finalUnknown) emptyList() else reconciled.verified,
             contradictedItems = reconciled.contradicted,
+            // r51: typed mirrors so domain completeness can be judged without title parsing.
+            contradictedOps = reconciled.contradictedOps,
             // r47 (review 46, CONSERVATION): partitions hold ACCEPTED ops ONLY. A refused or
             // failed attempt was never accepted, so it no longer doubles the partition — it
             // stays in negativeAttempts, where the verdict, clean-sweep and Reporter consult
@@ -293,6 +295,9 @@ object Remediation {
             unclassifiedItems =
                 if (finalUnknown) reconciled.verified + reconciled.unverified
                 else reconciled.unverified,
+            unclassifiedOps =
+                if (finalUnknown) reconciled.verifiedOps + reconciled.unverifiedOps
+                else reconciled.unverifiedOps,
             // P0-01: the launch axis travels inside the frozen result.
             launchOutcome = launchFact,
             // r49: domain-scoped accounting travels with the reconciliation; CONFIGURATION
@@ -362,10 +367,9 @@ object Remediation {
                 // P0-01: scoped — a quiet OK verifies configuration (+ observed package
                 // state), never live child operation or runtime protection.
                 "OK (settings verified · runtime unverified)"
-            // r49: the summary's item count is the SETTINGS count — same axis as the
-            // CONFIGURATION fact and the titles.
-            // r50: the frozen, domain-labeled count wording is reused verbatim (it renders
-            // "1 setting(s) + 1 package op(s) verified" / package-only counts too).
+            // r51: the frozen, domain-labeled count wording carries BOTH axes where they
+            // exist ("1 setting(s) + 1 package op(s) verified"); the summary never collapses
+            // them to a single settings-only total (r50 superseded the r49 wording).
             Reporter.Kind.FIXED_VERIFIED -> "FIXED+VERIFIED ${report.counts} · child app activity unconfirmed"
             Reporter.Kind.SETTINGS_ONLY_VERIFIED ->
                 "SETTINGS VERIFIED ${report.counts} — overall status unconfirmed"

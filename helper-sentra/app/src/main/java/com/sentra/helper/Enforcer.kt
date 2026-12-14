@@ -53,6 +53,13 @@ data class EnforceOutcome(
      */
     val negativeOps: List<ItemVerifier.Attempt> = emptyList(),
     /**
+     * r51: typed mirrors of the contradicted/unclassified partitions — needed to tell whether a
+     * DOMAIN has outstanding evidence (a package contradiction must not block a settings claim
+     * and vice versa). Empty with the legacy direct constructors → falls back to the aggregate.
+     */
+    val contradictedOps: List<ItemVerifier.Attempt> = emptyList(),
+    val unclassifiedOps: List<ItemVerifier.Attempt> = emptyList(),
+    /**
      * r49: settings-domain accounting, carried (never re-derived from English wording).
      * Defaults fall back to the whole pass (all ops / all verified items) so direct
      * construction in legacy tests keeps the pre-r49 reading; production (Remediation) always
@@ -81,6 +88,24 @@ data class EnforceOutcome(
 
     /** r50: refusals/failures on the PACKAGE axis (whole-pass negatives minus settings ones). */
     val packageNegativeCount: Int get() = (negativeAttempts.size - settingsNegativeCount).coerceAtLeast(0)
+
+    /** r51: SETTINGS-domain contradicted items (typed; aggregate fallback for legacy). */
+    val settingsContradicted: Int
+        get() = if (contradictedOps.isEmpty()) contradictedItems.size
+        else contradictedOps.count { it.opId.domain == ItemVerifier.Domain.SETTINGS }
+
+    /** r51: PACKAGE-domain contradicted items. */
+    val packageContradicted: Int
+        get() = (contradictedItems.size - settingsContradicted).coerceAtLeast(0)
+
+    /** r51: SETTINGS-domain unresolved items (typed; aggregate fallback for legacy). */
+    val settingsUnclassified: Int
+        get() = if (unclassifiedOps.isEmpty()) unclassifiedItems.size
+        else unclassifiedOps.count { it.opId.domain == ItemVerifier.Domain.SETTINGS }
+
+    /** r51: PACKAGE-domain unresolved items. */
+    val packageUnclassified: Int
+        get() = (unclassifiedItems.size - settingsUnclassified).coerceAtLeast(0)
 
     /**
      * The ONE verdict every surface (toast, boot log, notification, counter) must consume.

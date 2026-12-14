@@ -13,6 +13,11 @@ public class ContentResolver {
     public boolean throwAfterMasterApply;
     /** Accept String ledger writes too (default: the ledger writes are refused, as on a real ROM). */
     public boolean acceptStringWrites;
+    /**
+     * An accepted listener write is undone by another actor before the FINAL read: the row reads
+     * OFF again (the write verified nothing — a contradicted setting item).
+     */
+    public boolean listenerLostAfterWrite;
     public final List<String> attempts = new ArrayList<>();
     public final List<String> masterReads = new ArrayList<>();
     /** Writes the DEVICE actually accepted (`key=value`) — the conservation reference. */

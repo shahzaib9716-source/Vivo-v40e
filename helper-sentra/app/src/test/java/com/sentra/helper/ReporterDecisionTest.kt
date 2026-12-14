@@ -63,7 +63,7 @@ class ReporterDecisionTest {
         )
         val d = Reporter.decide(o, criticalDown)
         assertEquals(Reporter.Action.BUMP_AND_ALERT, d.action)
-        assertEquals("Pinardin settings partly restored (critical item down at final check)", d.title)
+        assertEquals("Pinardin settings partly verified (critical item down at final check)", d.title)
         assertTrue("qualification present", d.body.contains("a critical item is down at the final check"))
     }
 
