@@ -115,6 +115,11 @@ object Reporter {
             // they are accounted SEPARATELY here — a verified item next to a refusal can never
             // reach the clean-sweep guard below.
             val negativeCount = finalized.negativeAttempts.size
+            // r49 (review 48 item 1): counts and "settings" titles ride SETTINGS evidence only.
+            // A verified PACKAGE op proves nothing about the settings ledger.
+            val settingsVerified = finalized.settingsVerified
+            val settingsScope = finalized.settingsAccepted > 0 || settingsVerified > 0
+            val verifiedWords = "$settingsVerified setting(s) verified"
             // r37: unresolved count is INDEPENDENT evidence — always appended when >0,
             // whichever primary diagnosis wins.
             val unresolvedFact = if (unresolved > 0) "$unresolved unresolved item(s)" else ""
@@ -126,7 +131,7 @@ object Reporter {
             return when {
                 criticalDown -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin partly restored (critical item down at final check)",
-                    "${finalized.verifiedCount} verified item(s) · a critical item is down at the final check" + unresolvedSuffix,
+                    "$verifiedWords · a critical item is down at the final check" + unresolvedSuffix,
                     Kind.PARTIAL,
                     listOfNotNull("a critical item is down at the final check", unresolvedFact, negativeFact)
                         .filter { it.isNotBlank() }.distinct().joinToString(" · "))
@@ -134,34 +139,35 @@ object Reporter {
                 // else open is neutral/unconfirmed.
                 currentNo -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin partly restored (child app suspended)",
-                    "${finalized.verifiedCount} verified · child app is suspended" + unresolvedSuffix,
+                    "$verifiedWords · child app is suspended" + unresolvedSuffix,
                     Kind.PARTIAL,
                     listOfNotNull("child app suspended (observed)", unresolvedFact, negativeFact)
                         .filter { it.isNotBlank() }.distinct().joinToString(" · "))
                 packageSuspended -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin partly restored (suspension state unconfirmed)",
-                    "${finalized.verifiedCount} verified · suspension state could not be re-verified" + unresolvedSuffix,
+                    "$verifiedWords · suspension state could not be re-verified" + unresolvedSuffix,
                     Kind.PARTIAL,
                     listOfNotNull("suspension state unconfirmed", unresolvedFact, negativeFact)
                         .filter { it.isNotBlank() }.distinct().joinToString(" · "))
                 secondaryDown -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin partly restored (listener off at final check)",
-                    "${finalized.verifiedCount} verified · notification listener off at final check" + unresolvedSuffix,
+                    "$verifiedWords · notification listener off at final check" + unresolvedSuffix,
                     Kind.PARTIAL,
                     listOfNotNull("notification listener off at the final check", unresolvedFact, negativeFact)
                         .filter { it.isNotBlank() }.distinct().joinToString(" · "))
                 adminObservedOff -> Decision(Action.BUMP_AND_ALERT,
                     "Pinardin partly restored (device admin off)",
-                    "${finalized.verifiedCount} verified · device-admin is inactive" + unresolvedSuffix,
+                    "$verifiedWords · device-admin is inactive" + unresolvedSuffix,
                     Kind.PARTIAL,
                     listOfNotNull("device-admin inactive (observed)", unresolvedFact, negativeFact)
                         .filter { it.isNotBlank() }.distinct().joinToString(" · "))
                 // r33/r39: historic-CLEAR + unavailable final suspension probe → aggregate
                 // claim scoped to WHAT WAS VERIFIED; unresolved accounting in the BODY too.
                 suspensionCertaintyUnknown -> Decision(Action.BUMP_AND_ALERT,
-                    "Pinardin settings verified (overall status unconfirmed)",
-                    "${finalized.verifiedCount} verified · suspension state could not be re-verified" + unresolvedSuffix,
-                    Kind.SETTINGS_ONLY_VERIFIED,
+                    if (settingsScope) "Pinardin settings verified (overall status unconfirmed)"
+                    else "Pinardin partly restored (overall status unconfirmed)",
+                    "$verifiedWords · suspension state could not be re-verified" + unresolvedSuffix,
+                    if (settingsScope) Kind.SETTINGS_ONLY_VERIFIED else Kind.PARTIAL,
                     listOfNotNull("suspension state could not be re-verified", unresolvedFact, negativeFact)
                         .filter { it.isNotBlank() }.distinct().joinToString(" · "))
                 // r38 CLEAN-SWEEP GUARD: affirmative health + ZERO contradicted/unclassified
@@ -169,28 +175,32 @@ object Reporter {
                 // unqualified full-restoration wording.
                 after.affirmativelyHealthy && unresolved == 0 && negativeCount == 0 ->
                     Decision(Action.BUMP_AND_ALERT,
-                        "Pinardin settings restored (verified)",
-                        "${finalized.verifiedCount} verified repair(s)",
+                        if (settingsScope) "Pinardin settings restored (verified)"
+                        else "Pinardin restored (verified)",
+                        "$settingsVerified setting(s) verified",
                         Kind.FIXED_VERIFIED, "")
                 // Otherwise-healthy MIXED (e.g. accepted request with contradictory readback):
                 // explicit PARTIAL with both counts, never a full-success banner.
                 after.affirmativelyHealthy && unresolved > 0 -> Decision(Action.BUMP_AND_ALERT,
-                    "Pinardin partly restored (some items unresolved)",
-                    "${finalized.verifiedCount} verified · $unresolved unresolved" + negativeSuffix,
+                    if (settingsScope) "Pinardin settings partly restored (some items unresolved)"
+                    else "Pinardin partly restored (some items unresolved)",
+                    "$verifiedWords · $unresolved unresolved" + negativeSuffix,
                     Kind.PARTIAL,
                     listOfNotNull(unresolvedFact, negativeFact)
                         .filter { it.isNotBlank() }.distinct().joinToString(" · "))
                 // r47: nothing unresolved but a refused/failed attempt — still never a
-                // full-restoration banner.
+                // full-restoration banner. r49: keep this arm (and the negative wording) even
+                // when PACKAGE ops were accepted/verified, and dedupe the negative fact: the
+                // qualification carries it ONCE, without a second "effect ... not verified".
                 after.affirmativelyHealthy && negativeCount > 0 -> Decision(Action.BUMP_AND_ALERT,
-                    "Pinardin settings partly restored (attempt failed or refused)",
-                    "${finalized.verifiedCount} verified" + negativeSuffix +
-                        " · its effect is not verified",
+                    if (settingsScope) "Pinardin settings partly restored (attempt failed or refused)"
+                    else "Pinardin partly restored (attempt failed or refused)",
+                    "$verifiedWords" + negativeSuffix + " · its effect is not verified",
                     Kind.PARTIAL,
-                    listOfNotNull(negativeFact, "effect of the failed/refused attempt is not verified")
+                    listOfNotNull(negativeFact)
                         .filter { it.isNotBlank() }.distinct().joinToString(" · "))
                 else -> Decision(Action.BUMP_AND_ALERT, "Pinardin partly restored",
-                    "${finalized.verifiedCount} verified · secondary checks pending",
+                    "$verifiedWords · secondary checks pending",
                     Kind.PARTIAL,
                     listOfNotNull("secondary checks pending", unresolvedFact, negativeFact)
                         .filter { it.isNotBlank() }.distinct().joinToString(" · "))
@@ -278,8 +288,12 @@ object Reporter {
                 // settings writes; the runtime fact stays unverified on this arm, so an
                 // unqualified "Pinardin healthy" claimed more than was observed. "not applied"
                 // also over-claimed for a thrown exception (the shadow write may have landed).
+                // r49: only claim the settings scope when a SETTINGS attempt actually failed —
+                // a package-only refusal says nothing about the settings ledger.
+                val settingsNegative = finalized.settingsNegativeCount > 0
                 return Decision(Action.ALERT_ONLY,
-                    "Pinardin settings healthy, but an attempt failed or was refused",
+                    if (settingsNegative) "Pinardin settings healthy, but an attempt failed or was refused"
+                    else "Pinardin healthy, but an attempt failed or was refused",
                     "an attempt this pass failed or was refused — its effect is NOT verified; " +
                         "check the dashboard",
                     Kind.NEGATIVE_ATTEMPTS_REVIEW, "Attempt failed or was refused; effect not verified")
@@ -335,9 +349,11 @@ object Reporter {
      */
     fun scopeFacts(finalized: EnforceOutcome, after: Health?): List<ScopedFact> = listOf(
         ScopedFact(ClaimType.CONFIGURATION, when {
-            finalized.verifiedCount > 0 ->
-                "${finalized.verifiedCount} setting item(s) verified against the final check"
-            finalized.changed.isNotEmpty() ->
+            // r49 (review 48 item 1): SETTINGS-domain counts only. Package ops no longer
+            // masquerade as settings submissions/verifications.
+            finalized.settingsVerified > 0 ->
+                "${finalized.settingsVerified} setting item(s) verified against the final check"
+            finalized.settingsAccepted > 0 ->
                 "settings submitted, not verified against a final check"
             // r48 (review 47 item 3): "no settings changed" asserted continuity for a pass whose
             // write was REFUSED — and for one that was applied-then-threw (the shadow write may

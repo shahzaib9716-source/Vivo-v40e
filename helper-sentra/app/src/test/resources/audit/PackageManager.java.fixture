@@ -5,11 +5,18 @@ import android.content.*;
 public class PackageManager {
     public boolean masterAccepted, checkedAfterAcceptance;
     public int launchLookups, visibilityChanges;
+    /** Expose a launchable entry (false = the lookup misses). */
+    public boolean launchIntent;
+    /** Throw on the Nth startActivity attempt and every later one (0 = never). */
+    public int startFailFrom;
     public PackageInfo getPackageInfo(String pkg, int flags) {
         checkedAfterAcceptance = masterAccepted;
         return new PackageInfo();
     }
     public int getComponentEnabledSetting(ComponentName name) { return 1; }
-    public Intent getLaunchIntentForPackage(String pkg) { launchLookups++; return null; }
+    public Intent getLaunchIntentForPackage(String pkg) {
+        launchLookups++;
+        return launchIntent ? new Intent() : null;
+    }
     public void setComponentEnabledSetting(ComponentName name, int value, int flags) { visibilityChanges++; }
 }

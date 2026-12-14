@@ -45,11 +45,33 @@ data class EnforceOutcome(
      * THESE to final observations by op type — never by English prefix matching. The rescue
      * path keeps this list, so an aborted pass still carries its accepted attempts.
      */
-    val ops: List<ItemVerifier.Attempt> = emptyList()
+    val ops: List<ItemVerifier.Attempt> = emptyList(),
+    /**
+     * r49: typed mirror of [negativeAttempts] — needed to tell SETTINGS refusals from PACKAGE
+     * ones. A package refusal must not make the settings axis wear negative wording forever,
+     * and a settings refusal must keep it even when a package op was accepted/verified.
+     */
+    val negativeOps: List<ItemVerifier.Attempt> = emptyList(),
+    /**
+     * r49: settings-domain accounting, carried (never re-derived from English wording).
+     * Defaults fall back to the whole pass (all ops / all verified items) so direct
+     * construction in legacy tests keeps the pre-r49 reading; production (Remediation) always
+     * passes the typed SETTINGS counts explicitly.
+     */
+    val settingsAccepted: Int = ops.size,
+    val settingsVerified: Int = verifiedItems.size
 ) {
     /** Submitted writes that the post-pass evidence could NOT back. */
     val unverifiedChanges: List<String>
         get() = if (verified) contradictedItems + unclassifiedItems else changed
+
+    /**
+     * r49: refusals/failures on the SETTINGS axis only. When no typed negatives were recorded
+     * (legacy direct construction), fall back to the whole pass — same rationale as the counts.
+     */
+    val settingsNegativeCount: Int
+        get() = if (negativeOps.isEmpty()) negativeAttempts.size
+        else negativeOps.count { it.opId.domain == ItemVerifier.Domain.SETTINGS }
 
     /**
      * The ONE verdict every surface (toast, boot log, notification, counter) must consume.
@@ -501,6 +523,8 @@ object Enforcer {
         val negativeAttempts = mutableListOf<String>()
         // P0-03: typed attempts minted where each side effect is issued.
         val ops = mutableListOf<ItemVerifier.Attempt>()
+        // r49: typed negatives, so SETTINGS refusals are distinguishable from PACKAGE ones.
+        val negativeOps = mutableListOf<ItemVerifier.Attempt>()
         // r43/A1: everything below runs inside this try so a surprise exception returns the
         // PARTIAL outcome (accepted submissions preserved as unresolved) instead of discarding
         // accounting. postCheckUnknown=true forbids any verification credit on this path.
@@ -515,7 +539,7 @@ object Enforcer {
             when (before.masterTriState) {
                 false -> putInt("accessibility master", Settings.Secure.ACCESSIBILITY_ENABLED, 1,
                     context, changed, blocked, tier, negativeAttempts,
-                    ItemVerifier.OpId.MASTER_A11Y_SWITCH, ops)
+                    ItemVerifier.OpId.MASTER_A11Y_SWITCH, ops, negativeOps)
                 null -> blocked += "master switch unreadable — no write attempted (would be blind)"
                 else -> {} // affirmed ON: nothing to do
             }
@@ -543,7 +567,7 @@ object Enforcer {
                         )
                         if (putString("a11y service", Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, merged,
                                 context, changed, blocked, tier, negativeAttempts,
-                                ItemVerifier.OpId.A11Y_SERVICE_LEDGER, ops)
+                                ItemVerifier.OpId.A11Y_SERVICE_LEDGER, ops, negativeOps)
                         ) {
                             val submitIdx = changed.indexOfFirst { it.startsWith("a11y service ") }
                             when (try {
@@ -593,7 +617,7 @@ object Enforcer {
                         )
                         if (putString("notification listener", SECURE_KEY_NOTIFICATION_LISTENERS, merged,
                                 context, changed, blocked, tier, negativeAttempts,
-                                ItemVerifier.OpId.NOTIF_LISTENER_LEDGER, ops)
+                                ItemVerifier.OpId.NOTIF_LISTENER_LEDGER, ops, negativeOps)
                         ) {
                             val submitIdx = changed.indexOfFirst { it.startsWith("notification listener ") }
                             when (try {
@@ -670,10 +694,12 @@ object Enforcer {
             for (ref in revival.refused) {
                 blocked += "${ref.text} (attempted; not changed per DPM result)"
                 negativeAttempts += ref.text
+                negativeOps += ItemVerifier.Attempt(ref.op, ref.text)
             }
             for (fail in revival.failed) {
                 blocked += "${fail.text} (attempted; operation failed)"
                 negativeAttempts += fail.text
+                negativeOps += ItemVerifier.Attempt(fail.op, fail.text)
             }
             // Installation labelling distinguishes confirmed absence from unavailable evidence.
             when (isChildInstalledConfirmed(context)) {
@@ -689,7 +715,8 @@ object Enforcer {
         return EnforceOutcome(tier, changed, blocked, before.criticalHealthy,
             suspensionSeenThisPass = suspensionSeenThisPass,
             negativeAttempts = negativeAttempts.toList(),
-            ops = ops.toList())
+            ops = ops.toList(),
+            negativeOps = negativeOps.toList())
         } catch (t: Throwable) {
             // r43/A1: partial-accounting rescue — accepted submissions ride out as unresolved.
             Log.w(TAG, "enforce pass aborted mid-way", t)
@@ -702,7 +729,8 @@ object Enforcer {
                 before.criticalHealthy, postCheckUnknown = true,
                 suspensionSeenThisPass = suspensionSeenThisPass,
                 negativeAttempts = negativeAttempts.toList(),
-                ops = ops.toList())
+                ops = ops.toList(),
+                negativeOps = negativeOps.toList())
         }
     }
 
@@ -761,7 +789,8 @@ object Enforcer {
         changed: MutableList<String>, blocked: MutableList<String>, tier: Tier,
         negativeAttempts: MutableList<String>? = null,
         op: ItemVerifier.OpId? = null,
-        ops: MutableList<ItemVerifier.Attempt>? = null
+        ops: MutableList<ItemVerifier.Attempt>? = null,
+        negativeOps: MutableList<ItemVerifier.Attempt>? = null
     ): Boolean = try {
         val ok = Settings.Secure.putInt(context.contentResolver, key, value)
         if (ok) {
@@ -771,15 +800,18 @@ object Enforcer {
         } else {
             blocked += "$what write returned false"
             negativeAttempts?.add("$what write returned false")
+            if (op != null) negativeOps?.add(ItemVerifier.Attempt(op, "$what write returned false"))
         }
         ok
     } catch (se: SecurityException) {
         blocked += "$what denied (${se.javaClass.simpleName})"
         negativeAttempts?.add("$what denied (${se.javaClass.simpleName})")
+        if (op != null) negativeOps?.add(ItemVerifier.Attempt(op, "$what denied (${se.javaClass.simpleName})"))
         false
     } catch (t: Throwable) {
         blocked += "$what failed (${t.javaClass.simpleName})"
         negativeAttempts?.add("$what failed (${t.javaClass.simpleName})")
+        if (op != null) negativeOps?.add(ItemVerifier.Attempt(op, "$what failed (${t.javaClass.simpleName})"))
         false
     }
 
@@ -788,7 +820,8 @@ object Enforcer {
         changed: MutableList<String>, blocked: MutableList<String>, tier: Tier,
         negativeAttempts: MutableList<String>? = null,
         op: ItemVerifier.OpId? = null,
-        ops: MutableList<ItemVerifier.Attempt>? = null
+        ops: MutableList<ItemVerifier.Attempt>? = null,
+        negativeOps: MutableList<ItemVerifier.Attempt>? = null
     ): Boolean = try {
         val ok = Settings.Secure.putString(context.contentResolver, key, value)
         if (ok) {
@@ -798,15 +831,18 @@ object Enforcer {
         } else {
             blocked += "$what write returned false"
             negativeAttempts?.add("$what write returned false")
+            if (op != null) negativeOps?.add(ItemVerifier.Attempt(op, "$what write returned false"))
         }
         ok
     } catch (se: SecurityException) {
         blocked += "$what denied (${se.javaClass.simpleName})"
         negativeAttempts?.add("$what denied (${se.javaClass.simpleName})")
+        if (op != null) negativeOps?.add(ItemVerifier.Attempt(op, "$what denied (${se.javaClass.simpleName})"))
         false
     } catch (t: Throwable) {
         blocked += "$what failed (${t.javaClass.simpleName})"
         negativeAttempts?.add("$what failed (${t.javaClass.simpleName})")
+        if (op != null) negativeOps?.add(ItemVerifier.Attempt(op, "$what failed (${t.javaClass.simpleName})"))
         false
     }
 }

@@ -39,6 +39,12 @@ object SafeStore {
     // then re-reading with a fallback getter.
     sealed class ReadResult<out T> {
         data class Present<T>(val value: T) : ReadResult<T>()
+        /**
+         * r49: the value was READABLE but cannot be interpreted (e.g. a legacy text timestamp
+         * that is not numeric). Distinct from [Unreadable] — the storage is fine, the content
+         * is not. Dashboard renders it as INVALID, never as 'storage unreadable'.
+         */
+        data class Malformed<T>(val raw: String) : ReadResult<T>()
         object Absent : ReadResult<Nothing>()
         object Unreadable : ReadResult<Nothing>()
     }
@@ -68,7 +74,8 @@ object SafeStore {
         // confident value.
         when (val asText = readStringValue(context, key)) {
             is ReadResult.Present -> asText.value.toLongOrNull()?.let { ReadResult.Present(it) }
-                ?: ReadResult.Unreadable
+                ?: ReadResult.Malformed(asText.value)
+            is ReadResult.Malformed -> ReadResult.Malformed(asText.raw)
             ReadResult.Unreadable -> ReadResult.Unreadable
             ReadResult.Absent -> ReadResult.Absent
         }
@@ -195,10 +202,16 @@ object EventLog {
         val countRead = SafeStore.readStringValue(context, KEY_FIX_COUNT)
         val lastRead = SafeStore.readLongValue(context, KEY_LAST)
 
+        // r49 (review 48 item 2): DECODE FIRST — a readable encoding that decodes to no usable
+        // entry is malformed (INVALID), not a present history. The old code latched PRESENT on
+        // any readable String, so the INVALID branch was unreachable for history.
+        val decodedHistory = (historyRead as? SafeStore.ReadResult.Present)?.let { RingLog.decode(it.value) }
+            ?: emptyList()
         val historyState = when (historyRead) {
-            is SafeStore.ReadResult.Present -> FieldState.PRESENT
+            is SafeStore.ReadResult.Present ->
+                if (decodedHistory.isEmpty()) FieldState.INVALID else FieldState.PRESENT
             SafeStore.ReadResult.Absent -> FieldState.ABSENT
-            SafeStore.ReadResult.Unreadable -> FieldState.UNREADABLE
+            else -> FieldState.UNREADABLE
         }
         val countValue = (countRead as? SafeStore.ReadResult.Present)?.value?.toIntOrNull()
             ?.takeIf { it >= 0 }
@@ -212,6 +225,9 @@ object EventLog {
         val lastState = when {
             lastRead is SafeStore.ReadResult.Present ->
                 if (lastValue != null) FieldState.PRESENT else FieldState.INVALID
+            // r49: readable-but-unparseable legacy text is INVALID; only a real getter failure
+            // stays UNREADABLE (readLongValue maps those two cases separately now).
+            lastRead is SafeStore.ReadResult.Malformed -> FieldState.INVALID
             lastRead == SafeStore.ReadResult.Absent -> FieldState.ABSENT
             else -> FieldState.UNREADABLE
         }
@@ -276,6 +292,7 @@ object EventLog {
                 read.value.toIntOrNull()?.takeIf { it >= 0 } ?: return 0
             SafeStore.ReadResult.Absent -> 0
             SafeStore.ReadResult.Unreadable -> return 0
+            is SafeStore.ReadResult.Malformed -> return 0
         }
         if (prior == Int.MAX_VALUE) return prior
         val next = prior + 1

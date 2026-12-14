@@ -212,11 +212,14 @@ object Remediation {
                 Log.w(TAG, "auto-launch failed", t)
                 null
             }
-            // P0-01: the launch REQUEST (or its specific block reason) is its own evidence axis.
-            launchFact = kicked
-                ?: ("child launch not performed: ${Reviver.lastLaunchBlockReason ?: "unknown reason"}")
+            // P0-01 + r49: EVERY ATTEMPTED action is evidence — including a launch-intent
+            // lookup miss or a thrown startActivity. A thrown intent used to leave the fact
+            // blank, so the frozen axis claimed "no child launch requested" for a real attempt.
+            val firstAttempt = kicked
+                ?: "child launch attempted; effect unknown — ${Reviver.lastLaunchBlockReason ?: "unknown reason"}"
+            launchFact = firstAttempt
             EventLog.push(app, RingLog.line(nowMs(), source, "REVIVE",
-                kicked ?: ("no launch — ${Reviver.lastLaunchBlockReason ?: "unknown reason"}")))
+                kicked ?: "attempted launch failed — ${Reviver.lastLaunchBlockReason ?: "unknown reason"}"))
         }
 
         // Owner mandate: once the helper is DEMONSTRABLY enforcing (device-owner + verified
@@ -257,10 +260,15 @@ object Remediation {
             // episode left in storage by an earlier probe.
             packageObservedNow &&
             finalSnapshotOrAdjusted?.suspensionEpisode == "CLEAR") {
-            Reviver.launchChildRequest(app)?.let {
-                launchFact = it
-                EventLog.push(app, RingLog.line(nowMs(), source, "REVIVE", "net back — $it"))
-            }
+            val second = Reviver.launchChildRequest(app)
+            // r49: record the attempt even when it returned null (lookup miss / thrown start)
+            // and APPEND to any evidence the primary door already produced.
+            val netAttempt = second
+                ?: "child launch attempted; effect unknown — ${Reviver.lastLaunchBlockReason ?: "unknown reason"}"
+            launchFact = if (launchFact.isBlank()) netAttempt else "$launchFact · $netAttempt"
+            EventLog.push(app, RingLog.line(nowMs(), source, "REVIVE",
+                if (second != null) "net back — $second"
+                else "net back — attempted launch failed — ${Reviver.lastLaunchBlockReason ?: "unknown reason"}"))
         }
 
         // ONE finalized verdict first; EVERY surface below (summary/log, notification,
@@ -286,7 +294,11 @@ object Remediation {
                 if (finalUnknown) reconciled.verified + reconciled.unverified
                 else reconciled.unverified,
             // P0-01: the launch axis travels inside the frozen result.
-            launchOutcome = launchFact
+            launchOutcome = launchFact,
+            // r49: domain-scoped accounting travels with the reconciliation; CONFIGURATION
+            // claims read THESE, never the mixed partitions.
+            settingsAccepted = reconciled.settingsAccepted,
+            settingsVerified = if (finalUnknown) 0 else reconciled.settingsVerified
         )
 
         // r15/r30: FREEZE FIRST (single truth) against the ADJUSTED snapshot — the same-pass
@@ -350,11 +362,13 @@ object Remediation {
                 // P0-01: scoped — a quiet OK verifies configuration (+ observed package
                 // state), never live child operation or runtime protection.
                 "OK (settings verified · runtime unverified)"
-            Reporter.Kind.FIXED_VERIFIED -> "FIXED+VERIFIED ${outcome.verifiedCount} item(s) · child app activity unconfirmed"
+            // r49: the summary's item count is the SETTINGS count — same axis as the
+            // CONFIGURATION fact and the titles.
+            Reporter.Kind.FIXED_VERIFIED -> "FIXED+VERIFIED ${outcome.settingsVerified} item(s) · child app activity unconfirmed"
             Reporter.Kind.SETTINGS_ONLY_VERIFIED ->
-                "SETTINGS VERIFIED ${outcome.verifiedCount} item(s) — overall status unconfirmed"
+                "SETTINGS VERIFIED ${outcome.settingsVerified} item(s) — overall status unconfirmed"
             Reporter.Kind.PARTIAL ->
-                "PARTIAL: ${outcome.verifiedCount} verified"
+                "PARTIAL: ${outcome.settingsVerified} verified"
             Reporter.Kind.SUSPENDED_CURRENT -> "CHILD APP SUSPENDED — see dashboard"
             Reporter.Kind.SUSPENSION_UNCONFIRMED -> "SUSPENSION STATE UNCONFIRMED"
             Reporter.Kind.SUBMITTED_INCONCLUSIVE ->
@@ -385,6 +399,9 @@ object Remediation {
             // r21: uniform historical scoping — harden entries are attempt facts too.
             addAll(harden.map { "[mid-pass] $it" })
             addAll(outcome.blocked.map { "[mid-pass] $it" })
+            // r49 (review 48 item 5): a launch ATTEMPT can leave the pass otherwise quiet — its
+            // evidence must still reach the persisted history, not just the dashboard fact.
+            if (outcome.launchOutcome.isNotBlank()) add("[mid-pass] ${outcome.launchOutcome}")
         }
         val detail = extra.distinct().joinToString("; ")
         return RingLog.line(nowMs(), source, whatQualified, detail.ifEmpty { null })

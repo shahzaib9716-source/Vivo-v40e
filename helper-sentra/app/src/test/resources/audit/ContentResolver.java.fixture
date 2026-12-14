@@ -9,12 +9,22 @@ public class ContentResolver {
     /** The enabled-a11y-services ledger row (default: Pinardin's service is on). */
     public String service = Pinardin.SERVICE_FLAT;
     public boolean refuseMaster, denyListener, independentRecovery;
+    /** The master write is APPLIED on the device and then throws (response lost). */
+    public boolean throwAfterMasterApply;
     /** Accept String ledger writes too (default: the ledger writes are refused, as on a real ROM). */
     public boolean acceptStringWrites;
     public final List<String> attempts = new ArrayList<>();
     public final List<String> masterReads = new ArrayList<>();
     /** Writes the DEVICE actually accepted (`key=value`) — the conservation reference. */
     public final List<String> acceptedWrites = new ArrayList<>();
+    /**
+     * Accepted writes whose API call then THREW (applied-then-threw): the device applied them,
+     * but the helper never saw a return value, so no typed op can exist for them — they are
+     * conserved by the negativeAttempts record instead.
+     */
+    public final java.util.Set<String> unprovenWriteKeys = new java.util.HashSet<>();
+    /** Package operations the DEVICE accepted (PACKAGE_UNHIDE / PACKAGE_UNSUSPEND ids). */
+    public final List<String> acceptedPackageOps = new ArrayList<>();
     public int listenerReads;
     /** Throw on the Nth and every later listener read (0 = never): an unavailable FINAL read. */
     public int throwListenerFromRead;

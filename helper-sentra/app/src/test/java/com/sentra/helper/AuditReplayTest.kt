@@ -89,4 +89,25 @@ class AuditReplayTest {
     @Test fun multipleAcceptedWritesAreConserved() = replay("multiAcceptedWrites")
     @Test fun rescueAfterRefusalRetainsTheRefusal() = replay("rescueAfterRefusal")
     @Test fun mixedRescueConservesAcceptedOpAndRetainsRefusal() = replay("rescueMixedAcceptedAndRefused")
+
+    // ---- review 48: settings/package domain separation, dashboard malformed, identity
+    //      conservation, dedup, net-return launch evidence
+    @Test fun refusedMasterWithAcceptedUnhideKeepsNegativeSettingsFact() =
+        replay("refusedMasterAcceptedUnhide")
+    @Test fun refusedMasterWithVerifiedUnsuspendKeepsSettingsOutOfTheTitle() =
+        replay("refusedMasterRecoveredListenerVerifiedUnsuspend")
+    @Test fun appliedThenThrewWriteKeepsNegativeSettingsFact() =
+        replay("appliedThenThrewConfigurationFact")
+    @Test fun encodingWithoutUsableEntriesIsMalformedNotFresh() = replay("malformedHistoryEncoding")
+    @Test fun readableBrokenLegacyTimestampIsIncompleteNotUnreadable() =
+        replay("brokenLegacyTimestamp")
+    @Test fun conservationRejectsSameLabelIdSwap() = replay("conservationRejectsSameLabelIdSwap")
+    @Test fun conservationRejectsRemovedChangedEntry() =
+        replay("conservationRejectsRemovedChangedEntry")
+    @Test fun conservationRejectsSameSizeSubstitution() =
+        replay("conservationRejectsSameSizeSubstitution")
+    @Test fun conservationRejectsWrongId() = replay("conservationRejectsWrongId")
+    @Test fun netReturnLaunchLookupMissIsRecorded() = replay("netReturnLaunchLookupMissIsEvidence")
+    @Test fun netReturnLaunchStartThrowIsRecorded() = replay("netReturnLaunchStartThrowsIsEvidence")
+    @Test fun bothLaunchPathsKeepEarlierEvidence() = replay("bothLaunchPathsKeepEarlierEvidence")
 }

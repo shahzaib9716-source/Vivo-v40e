@@ -3,7 +3,7 @@ package audit;
 import android.content.Context;
 import com.sentra.helper.*;
 import java.lang.reflect.Method;
-import java.util.List;
+import java.util.*;
 import kotlin.Pair;
 import static org.junit.Assert.*;
 
@@ -23,6 +23,21 @@ public class Replay {
         // the scenario bodies (review 47 item 5: abort()/netReturn skipped it).
         assertConservation(c, result.getFirst());
         return result;
+    }
+
+    /**
+     * Item 5: accepted-setting + independently recovered listener refusal — the persisted
+     * summary must carry the negative fact ONCE (review 48 item 4: the qualification used to
+     * append both "effect not verified" and "effect of the failed/refused attempt is not
+     * verified"). The full frozen summary is asserted, not a substring.
+     */
+    private static void assertRecoveredListenerSummary(String summary, EnforceOutcome o) {
+        assertTrue(summary, summary.endsWith("PARTIAL: 1 verified"
+            + " · 1 failed/refused attempt(s), effect not verified"
+            + " — [mid-pass] notification listener write returned false"));
+        assertEquals("the negative fact must be persisted exactly once: " + summary,
+            1, occurrences(summary.toLowerCase(), "effect not verified"));
+        assertEquals("PARTIALLY_VERIFIED", o.getVerdict());
     }
 
     private static void noLaunchOrVisibilityChange(Context c) {
@@ -52,32 +67,87 @@ public class Replay {
     }
 
     /**
-     * CONSERVATION INVARIANT: every op the DEVICE accepted appears EXACTLY once across
-     * verified+contradicted+unclassified, and a refused/failed attempt (never accepted) is
-     * NOT also counted as a partition entry.
+     * CONSERVATION INVARIANT (review 48 item 3) — IDENTITY-BASED, not label-based.
      *
-     * Identity AND multiplicity are compared as multisets against the fake's own accepted-write
-     * record (and against the outcome's op record), so a duplicated or dropped op fails here.
+     * Every op the DEVICE accepted appears EXACTLY once across verified+contradicted+
+     * unclassified as a TYPED op id; the fake's own key→OpId mapping is the reference, so
+     * swapping a listener ledger op for a second master op (same English label family, same
+     * count) fails. Label multisets are compared SEPARATELY and exactly (op labels vs
+     * partitions). The `changed` stream must carry the same entries in the same order as the
+     * op record — only the DOCUMENTED immediate-readback relabelings may differ. A refused/
+     * failed attempt (never accepted) must stay out of the partitions.
      */
     private static void assertConservation(Context c, EnforceOutcome o) {
+        assertConservationLists(c.rows.acceptedWrites, c.rows.acceptedPackageOps,
+            c.rows.unprovenWriteKeys, o.getChanged(), o.getVerifiedItems(),
+            o.getContradictedItems(), o.getUnclassifiedItems(),
+            o.getOps().stream().map(a -> a.getOpId().name()).collect(java.util.stream.Collectors.toList()),
+            o.getOps().stream().map(ItemVerifier.Attempt::getLabel).collect(java.util.stream.Collectors.toList()),
+            o.getNegativeAttempts());
+    }
+
+    private static String opIdForWrite(String write) {
+        String key = write.substring(0, write.indexOf('='));
+        switch (key) {
+            case "accessibility_enabled": return "MASTER_A11Y_SWITCH";
+            case "enabled_accessibility_services": return "A11Y_SERVICE_LEDGER";
+            case "enabled_notification_listeners": return "NOTIF_LISTENER_LEDGER";
+            default: throw new IllegalArgumentException("unmapped preference key: " + key);
+        }
+    }
+
+    private static final List<String> READBACK_RELABELS = List.of(
+        " (verified on re-read)", " (submitted; immediate readback was OFF)",
+        " (submitted; readback unavailable)");
+
+    private static void assertConservationLists(
+            List<String> acceptedWrites, List<String> acceptedPackageOps, java.util.Set<String> unproven,
+            List<String> changed, List<String> verified, List<String> contradicted,
+            List<String> unclassified, List<String> opIds, List<String> opLabels,
+            List<String> negatives) {
+
         var partitions = new java.util.ArrayList<String>();
-        partitions.addAll(o.getVerifiedItems());
-        partitions.addAll(o.getContradictedItems());
-        partitions.addAll(o.getUnclassifiedItems());
+        partitions.addAll(verified);
+        partitions.addAll(contradicted);
+        partitions.addAll(unclassified);
 
-        var expected = sorted(c.rows.acceptedWrites.stream().map(Replay::prefixOf)
-            .collect(java.util.stream.Collectors.toList()));
-        var actual = sorted(partitions.stream().map(Replay::prefixOf)
-            .collect(java.util.stream.Collectors.toList()));
-        assertEquals("partition identities+multiplicities vs ACCEPTED writes "
-            + c.rows.acceptedWrites + " (partitions " + partitions + ")", expected, actual);
+        // (1) typed identity+multiplicity: fake accepted key→OpId map vs the outcome's op record.
+        var expectedIds = new java.util.ArrayList<String>();
+        for (String write : acceptedWrites) {
+            String key = write.substring(0, write.indexOf('='));
+            if (!unproven.contains(key)) expectedIds.add(opIdForWrite(write));
+        }
+        expectedIds.addAll(acceptedPackageOps);
+        java.util.Collections.sort(expectedIds);
+        var actualIds = new java.util.ArrayList<>(opIds);
+        java.util.Collections.sort(actualIds);
+        assertEquals("accepted op identities+multiplicities (writes " + acceptedWrites
+            + " pkg " + acceptedPackageOps + ") vs op record " + opIds, expectedIds, actualIds);
 
-        // the code's own attempt record must line up 1:1 with the partitions as well.
-        var opLabels = sorted(o.getOps().stream().map(a -> prefixOf(a.getLabel()))
-            .collect(java.util.stream.Collectors.toList()));
-        assertEquals("op record vs partitions (partitions " + partitions + ")", actual, opLabels);
+        // (2) exact labels: op labels vs the combined partitions.
+        var expectedLabels = new java.util.ArrayList<>(opLabels);
+        java.util.Collections.sort(expectedLabels);
+        var actualLabels = new java.util.ArrayList<>(partitions);
+        java.util.Collections.sort(actualLabels);
+        assertEquals("op labels vs partitions " + partitions, expectedLabels, actualLabels);
 
-        for (String negative : o.getNegativeAttempts()) {
+        // (3) changed stream: same identity, order and cardinality; only documented readback
+        // relabelings of the SAME target may differ.
+        assertEquals("changed entries vs op record", opLabels.size(), changed.size());
+        for (int i = 0; i < opLabels.size(); i++) {
+            String op = opLabels.get(i);
+            String entry = changed.get(i);
+            assertEquals("changed[$i] must keep the op's target", prefixOf(op), prefixOf(entry));
+            if (!entry.equals(op)) {
+                boolean documented = false;
+                for (String suffix : READBACK_RELABELS) {
+                    if (entry.equals(prefixOf(op) + suffix)) documented = true;
+                }
+                assertTrue("undocumented changed relabel at $i: " + entry, documented);
+            }
+        }
+
+        for (String negative : negatives) {
             assertFalse("refused/failed attempt leaked into a partition: " + negative,
                 partitions.contains(negative));
         }
@@ -165,6 +235,7 @@ public class Replay {
         if (!recovered) assertTrue(summary, summary.contains("listener off at the final check"));
         assertEquals(summary, Reporter.Kind.PARTIAL, p.getSecond().getKind());
         assertEquals(summary, "PARTIALLY_VERIFIED", o.getVerdict());
+        if (recovered) assertRecoveredListenerSummary(summary, o);
     }
 
     public static void refusedPackage() {
@@ -474,6 +545,11 @@ public class Replay {
         var p = run(c);
         assertEquals("no settings changed", configurationFact(p.getSecond()));
         assertTrue(p.getFirst().getChanged().isEmpty());
+        // no door ran → clearly UNATTEMPTED, not "attempted with unknown result".
+        assertEquals("no child launch requested this pass",
+            p.getSecond().getFacts().stream()
+                .filter(f -> f.getType() == Reporter.ClaimType.LAUNCH_OUTCOME)
+                .findFirst().orElseThrow().getText());
     }
 
     /**
@@ -611,4 +687,313 @@ public class Replay {
         assertEquals("SUBMITTED_UNVERIFIED", o.getVerdict());
         noLaunchOrVisibilityChange(c);
     }
+
+    // ================================================ review-48 regressions
+
+    private interface Check { void run() throws Exception; }
+
+    private static void expectFailure(String what, Check check) throws Exception {
+        try {
+            check.run();
+        } catch (AssertionError expected) {
+            return;
+        }
+        fail("conservation checker accepted the mutation: " + what);
+    }
+
+    /**
+     * Item 1 (major): refused master + an ACCEPTED (but post-read unresolved) PACKAGE_UNHIDE.
+     * A package op is not a settings submission: the CONFIGURATION fact must keep the negative
+     * wording (the settings ledger is empty), and no settings-submitted/verified claim may
+     * appear on the title, body or persisted summary.
+     */
+    public static void refusedMasterAcceptedUnhide() {
+        var c = new Context();
+        c.policy.owner = c.policy.hidden = true;
+        c.policy.acceptHide = true;           // device accepts the un-hide...
+        // ...and the immediate post-read still reads hidden → requested (unresolved)
+        c.rows.refuseMaster = true;
+        c.rows.listener = Pinardin.NOTIF_LISTENER_FLAT;
+
+        var p = run(c);
+        var o = p.getFirst();
+        var report = p.getSecond();
+
+        assertEquals(1, o.getChanged().size());
+        assertTrue("the package op must be carried", o.getChanged().get(0).startsWith("un-hide"));
+        assertTrue("no settings op may be recorded", o.getOps().stream()
+            .noneMatch(a -> a.getOpId() != ItemVerifier.OpId.PACKAGE_UNHIDE));
+        assertEquals(List.of("accessibility master write returned false"),
+            o.getNegativeAttempts());
+
+        assertEquals("no accepted settings submission recorded; attempted effect unverified",
+            configurationFact(report));
+        assertFalse(report.getTitle(), report.getTitle().contains("settings"));
+        assertFalse(report.getBody(), report.getBody().contains("settings submitted"));
+        var summary = log.list(c).get(0);
+        assertFalse(summary, summary.contains("settings submitted"));
+        assertEquals("SUBMITTED_UNVERIFIED", o.getVerdict());
+        noLaunchOrVisibilityChange(c);
+    }
+
+    /**
+     * Item 1 (major): refused master + independently recovered listener + a VERIFIED
+     * PACKAGE_UNSUSPEND. The final snapshot is healthy, but NO setting was accepted or
+     * verified — the old code still said "1 setting item(s) verified" and "settings partly
+     * restored". Restoration titles may only ride settings evidence.
+     */
+    public static void refusedMasterRecoveredListenerVerifiedUnsuspend() {
+        var c = new Context();
+        c.policy.owner = true;
+        c.policy.suspended = true;            // the child IS suspended mid-pass
+        c.policy.acceptSuspend = true;        // ...and the un-suspend is accepted + verified
+        c.rows.refuseMaster = true;
+        c.rows.listener = "";
+        c.rows.independentRecovery = true;    // master + listener read back ON at final
+
+        var p = run(c);
+        var o = p.getFirst();
+        var report = p.getSecond();
+
+        assertEquals(1, o.getVerifiedCount());
+        assertTrue(o.getVerifiedItems().toString(),
+            o.getVerifiedItems().get(0).contains("un-suspend verified"));
+        assertTrue("no settings op may be recorded", o.getOps().stream()
+            .noneMatch(a -> a.getOpId() != ItemVerifier.OpId.PACKAGE_UNSUSPEND));
+
+        assertEquals("no accepted settings submission recorded; attempted effect unverified",
+            configurationFact(report));
+        assertFalse("a settings-restoration title rides zero settings evidence: "
+            + report.getTitle(), report.getTitle().contains("settings"));
+        assertEquals("Pinardin partly restored (attempt failed or refused)", report.getTitle());
+        // Two real attempts were refused here (master + the recovery listener re-attempt);
+        // the settings axis still has ZERO accepted submissions.
+        assertEquals("0 setting(s) verified · 2 failed/refused attempt(s) · its effect is not verified",
+            report.getBody());
+        var summary = log.list(c).get(0);
+        assertTrue(summary, summary.contains("PARTIAL:"));
+        assertEquals("the 'effect not verified' phrase must appear once", 1,
+            occurrences(summary.toLowerCase(), "effect not verified"));
+        noLaunchOrVisibilityChange(c);
+    }
+
+    /**
+     * Item 1: a write APPLIED and then the call threw. No accepted op exists (the response was
+     * lost), so the settings ledger stays empty and all surfaces must use the accounting-based
+     * negative wording — never "no settings changed" and never a submitted/verified claim.
+     * (The independent-recovery refusal fixture above stays as its own case.)
+     */
+    public static void appliedThenThrewConfigurationFact() {
+        var c = new Context();
+        c.rows.throwAfterMasterApply = true;
+        c.rows.listener = Pinardin.NOTIF_LISTENER_FLAT;
+
+        var p = run(c);
+        var o = p.getFirst();
+        var report = p.getSecond();
+
+        assertTrue(o.getChanged().isEmpty());
+        assertEquals(1, o.getNegativeAttempts().size());
+        assertTrue(o.getNegativeAttempts().get(0).contains("accessibility master failed"));
+        assertEquals("no accepted settings submission recorded; attempted effect unverified",
+            configurationFact(report));
+        for (String surface : List.of(configurationFact(report), report.getTitle(),
+                report.getBody(), log.list(c).get(0))) {
+            assertFalse("'no settings changed' beside an attempted effect: " + surface,
+                surface.contains("no settings changed"));
+        }
+        assertTrue("the master landed on the device — the final read shows it on",
+            "1".equals(c.rows.master));
+        noLaunchOrVisibilityChange(c);
+    }
+
+    /** Item 2: a PRESENT encoding that decodes to no usable entries is INVALID, not absent. */
+    public static void malformedHistoryEncoding() throws Exception {
+        var c = priorPass();
+        c.data.put("enforcement_log", "");
+        var counts = dashboard(c);
+        assertTrue(counts, counts.contains("fixes so far: 1"));
+        assertFalse(counts + " claimed a fresh install", c.notes.contains("No passes recorded yet."));
+        assertTrue(c.notes.toString(), c.notes.contains(
+            "Enforcement log unavailable (record malformed) — previous passes cannot be displayed."));
+
+        // separator-only encoding decodes to nothing as well
+        c.notes.clear();
+        c.data.put("enforcement_log", "\u0001\u0001");
+        dashboard(c);
+        assertTrue(c.notes.toString(), c.notes.contains(
+            "Enforcement log unavailable (record malformed) — previous passes cannot be displayed."));
+    }
+
+    /** Item 2: a readable, non-numeric legacy timestamp string is INVALID — not unreadable. */
+    public static void brokenLegacyTimestamp() throws Exception {
+        var c = priorPass();
+        c.data.put("enforcement_last_run_ms", "broken");
+        assertDash(c, "1", "unavailable (record incomplete)");
+    }
+
+    /**
+     * Items 3/5: the conservation checker must actually reject the three label-blind mutations
+     * (identity is checked against the fake key→OpId map, the changed stream against the op
+     * record) — proven on a real three-write pass.
+     */
+    private static EnforceOutcome multiWritePass(Context c) {
+        c.policy.owner = true;
+        c.rows.master = "0";
+        c.rows.service = "";
+        c.rows.listener = "";
+        c.rows.acceptStringWrites = true;
+        return run(c).getFirst();
+    }
+
+    private static List<String> opIds(EnforceOutcome o) {
+        return o.getOps().stream().map(a -> a.getOpId().name())
+            .collect(java.util.stream.Collectors.toList());
+    }
+
+    private static List<String> opLabels(EnforceOutcome o) {
+        return o.getOps().stream().map(ItemVerifier.Attempt::getLabel)
+            .collect(java.util.stream.Collectors.toList());
+    }
+
+    /** Duplicate + loss with the SAME labels: listener ledger op becomes a second master. */
+    public static void conservationRejectsSameLabelIdSwap() throws Exception {
+        var c = new Context();
+        var o = multiWritePass(c);
+        var ids = opIds(o);
+        int listenerIdx = ids.indexOf("NOTIF_LISTENER_LEDGER");
+        assertTrue(listenerIdx >= 0);
+        ids.set(listenerIdx, "MASTER_A11Y_SWITCH");
+        var changed = new ArrayList<>(o.getChanged());
+        var verified = new ArrayList<>(o.getVerifiedItems());
+        var contradicted = new ArrayList<>(o.getContradictedItems());
+        var unclassified = new ArrayList<>(o.getUnclassifiedItems());
+        var finalIds = ids;
+        expectFailure("listener op id swapped for a duplicate master id",
+            () -> { assertConserved(c, changed, verified, contradicted, unclassified, finalIds,
+                opLabels(o), o.getNegativeAttempts()); });
+    }
+
+    /** A changed entry removed (cardinality breaks) is rejected. */
+    public static void conservationRejectsRemovedChangedEntry() throws Exception {
+        var c = new Context();
+        var o = multiWritePass(c);
+        var changed = new ArrayList<>(o.getChanged());
+        changed.remove(0);
+        expectFailure("changed entry removed", () -> assertConserved(c, changed,
+            o.getVerifiedItems(), o.getContradictedItems(), o.getUnclassifiedItems(),
+            opIds(o), opLabels(o), o.getNegativeAttempts()));
+    }
+
+    /** A same-size substitution of a changed label is rejected. */
+    public static void conservationRejectsSameSizeSubstitution() throws Exception {
+        var c = new Context();
+        var o = multiWritePass(c);
+        var changed = new ArrayList<>(o.getChanged());
+        changed.set(0, "some other repair (Tier 1)");
+        expectFailure("changed label substituted at equal size", () -> assertConserved(c, changed,
+            o.getVerifiedItems(), o.getContradictedItems(), o.getUnclassifiedItems(),
+            opIds(o), opLabels(o), o.getNegativeAttempts()));
+    }
+
+    /** A wrong typed id (labels untouched) is rejected. */
+    public static void conservationRejectsWrongId() throws Exception {
+        var c = new Context();
+        var o = multiWritePass(c);
+        var ids = opIds(o);
+        ids.set(0, "NOTIF_LISTENER_LEDGER");
+        expectFailure("wrong op id", () -> assertConserved(c, o.getChanged(),
+            o.getVerifiedItems(), o.getContradictedItems(), o.getUnclassifiedItems(),
+            ids, opLabels(o), o.getNegativeAttempts()));
+    }
+
+    private static void assertConserved(
+            Context c, List<String> changed, List<String> verified, List<String> contradicted,
+            List<String> unclassified, List<String> ids, List<String> labels, List<String> negatives) {
+        assertConservationLists(c.rows.acceptedWrites, c.rows.acceptedPackageOps,
+            c.rows.unprovenWriteKeys, changed, verified, contradicted, unclassified,
+            ids, labels, negatives);
+    }
+
+    /**
+     * Item 5: the net-return door is the ONLY door that runs; the start intent lookup misses.
+     * That is an ATTEMPTED action with unknown result — the frozen LAUNCH_OUTCOME and the
+     * history must say so instead of "no child launch requested".
+     */
+    public static void netReturnLaunchLookupMissIsEvidence() {
+        var c = new Context();
+        c.policy.owner = true;
+        c.rows.master = "1";                    // nothing to repair
+        c.data.put("net_baseline_set", true);
+        c.data.put("net_was_online", false);
+        c.net.online = true;                    // network is back → the net door runs
+        c.packages.launchIntent = false;        // ...but no launchable entry is exposed
+
+        var p = run(c);
+        var o = p.getFirst();
+        assertEquals(1, c.packages.launchLookups);
+        var fact = launchFact(p.getSecond());
+        assertFalse("unattempted wording on an attempted lookup: " + fact,
+            fact.equals("no child launch requested this pass"));
+        assertTrue(fact, fact.contains("attempted"));
+        assertTrue(fact, fact.contains("no launchable entry"));
+        var summary = log.list(c).get(0);
+        assertTrue("the attempt must reach the history: " + summary,
+            summary.contains("attempted") && summary.contains("no launchable entry"));
+    }
+
+    /** Item 5: startActivity itself throws on the net-return path — same requirement. */
+    public static void netReturnLaunchStartThrowsIsEvidence() {
+        var c = new Context();
+        c.policy.owner = true;
+        c.rows.master = "1";
+        c.data.put("net_baseline_set", true);
+        c.data.put("net_was_online", false);
+        c.net.online = true;
+        c.packages.launchIntent = true;
+        c.packages.startFailFrom = 1;
+
+        var p = run(c);
+        var fact = launchFact(p.getSecond());
+        assertFalse("unattempted wording after a thrown start: " + fact,
+            fact.equals("no child launch requested this pass"));
+        assertTrue(fact, fact.contains("attempted"));
+        assertTrue(fact, fact.contains("startActivity failed"));
+        assertTrue(fact, fact.contains("effect unknown"));
+        var summary = log.list(c).get(0);
+        assertTrue("the thrown start must reach the history: " + summary,
+            summary.contains("attempted") && summary.contains("startActivity failed"));
+    }
+
+    /**
+     * Item 5: BOTH doors run (accepted+verified settings, then a net return). The second
+     * attempt throws; the earlier REQUESTED evidence must be preserved alongside it.
+     */
+    public static void bothLaunchPathsKeepEarlierEvidence() {
+        var c = new Context();
+        c.policy.owner = true;
+        c.rows.master = "0";                    // a submission WILL be accepted and verified
+        c.data.put("net_baseline_set", true);
+        c.data.put("net_was_online", false);
+        c.net.online = true;                    // the net door will run as well
+        c.packages.launchIntent = true;
+        c.packages.startFailFrom = 2;           // first start succeeds, second throws
+
+        var p = run(c);
+        assertEquals(2, c.packages.launchLookups);
+        assertEquals(2, c.startAttempts);
+        var fact = launchFact(p.getSecond());
+        assertTrue(fact, fact.contains("REQUESTED"));
+        assertTrue(fact, fact.contains("startActivity failed"));
+        var summary = log.list(c).get(0);
+        assertEquals("both attempts must reach the history: " + summary,
+            2, occurrences(summary, "child app start REQUESTED") + occurrences(summary, "startActivity failed"));
+    }
+
+    private static String launchFact(Reporter.PassReport report) {
+        return report.getFacts().stream()
+            .filter(f -> f.getType() == Reporter.ClaimType.LAUNCH_OUTCOME)
+            .findFirst().orElseThrow().getText();
+    }
 }
+

@@ -32,6 +32,11 @@ public class Settings {
             rows.master = Integer.toString(value);
             rows.acceptedWrites.add(key + "=" + value);
             rows.device.packages.masterAccepted = true;
+            // Applied-then-threw: the device applied the write, the caller got an exception.
+            if (rows.throwAfterMasterApply) {
+                rows.unprovenWriteKeys.add(key);
+                throw new IllegalStateException("write applied, response lost");
+            }
             return true;
         }
         public static boolean putString(ContentResolver rows, String key, String value) {

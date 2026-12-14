@@ -45,6 +45,9 @@ object ItemVerifier {
         MAINTENANCE_UNTYPED
     }
 
+    /** Evidence DOMAIN of an operation — what a claim about it is actually about. */
+    enum class Domain { SETTINGS, PACKAGE }
+
     /** One issued submission: stable ID + human-readable attempt label for every surface. */
     data class Attempt(val opId: OpId, val label: String) {
         /** Compatibility alias used where pass consumers speak of "changed" entries. */
@@ -55,10 +58,25 @@ object ItemVerifier {
     data class Reconciled(
         val verified: List<String>,
         val contradicted: List<String>,
-        val unverified: List<String>
+        val unverified: List<String>,
+        /** Typed mirror of the partitions — the ONLY source for domain-scoped counts. */
+        val verifiedOps: List<Attempt> = emptyList(),
+        val contradictedOps: List<Attempt> = emptyList(),
+        val unverifiedOps: List<Attempt> = emptyList()
     ) {
         /** Only verified items may increment the fix counter or announce restoration. */
         val hasVerified: Boolean get() = verified.isNotEmpty()
+
+        /**
+         * r49: SETTINGS-domain accounting carried with the reconciliation. A PACKAGE op is not
+         * a settings submission — "settings verified/submitted" must ride these counts only.
+         */
+        val settingsAccepted: Int
+            get() = (verifiedOps + contradictedOps + unverifiedOps)
+                .count { it.opId.domain == Domain.SETTINGS }
+
+        val settingsVerified: Int
+            get() = verifiedOps.count { it.opId.domain == Domain.SETTINGS }
     }
 
     /**
@@ -96,14 +114,18 @@ object ItemVerifier {
         val verified = mutableListOf<String>()
         val contradicted = mutableListOf<String>()
         val unverified = mutableListOf<String>()
+        val verifiedOps = mutableListOf<Attempt>()
+        val contradictedOps = mutableListOf<Attempt>()
+        val unverifiedOps = mutableListOf<Attempt>()
         for (attempt in attempts) {
             when (val final = finalEvidenceFor(attempt.opId, after)) {
-                true -> verified += attempt.label
-                false -> contradicted += attempt.label
-                null -> unverified += attempt.label
+                true -> { verified += attempt.label; verifiedOps += attempt }
+                false -> { contradicted += attempt.label; contradictedOps += attempt }
+                null -> { unverified += attempt.label; unverifiedOps += attempt }
             }
         }
-        return Reconciled(verified, contradicted, unverified)
+        return Reconciled(verified, contradicted, unverified,
+            verifiedOps, contradictedOps, unverifiedOps)
     }
 
     /*
@@ -124,3 +146,16 @@ object ItemVerifier {
         else -> Attempt(OpId.MAINTENANCE_UNTYPED, entry)
     }
 }
+
+/**
+ * r49: SETTINGS ops feed CONFIGURATION claims, PACKAGE ops only PACKAGE_STATE ones. Top-level so
+ * both the verifier and every pass consumer read the SAME mapping.
+ */
+val ItemVerifier.OpId.domain: ItemVerifier.Domain
+    get() = when (this) {
+        ItemVerifier.OpId.MASTER_A11Y_SWITCH, ItemVerifier.OpId.A11Y_SERVICE_LEDGER,
+        ItemVerifier.OpId.NOTIF_LISTENER_LEDGER, ItemVerifier.OpId.MAINTENANCE_UNTYPED ->
+            ItemVerifier.Domain.SETTINGS
+        ItemVerifier.OpId.PACKAGE_UNHIDE, ItemVerifier.OpId.PACKAGE_UNSUSPEND ->
+            ItemVerifier.Domain.PACKAGE
+    }

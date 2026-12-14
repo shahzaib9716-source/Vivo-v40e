@@ -1,10 +1,20 @@
 package android.app.admin;
 
 import android.content.ComponentName;
+import android.content.Context;
 
 public class DevicePolicyManager {
+    public Context device;
     public boolean owner, hidden;
     public int refused;
+    /** Affirmative suspension state the probe returns (false = not suspended). */
+    public boolean suspended;
+    /** setApplicationHidden accepts the request (false = OS returns false, a refusal). */
+    public boolean acceptHide;
+    /** The accepted un-hide is immediately visible in a post-read (verified). */
+    public boolean hideCleared;
+    /** setPackagesSuspended accepts the request (false = the package is listed back). */
+    public boolean acceptSuspend;
     /** How many times isPackageSuspended was asked (the suspension probe). */
     public int suspendedReads;
     /** Throw from the Nth suspension read on (0 = never): an unavailable FINAL package probe. */
@@ -17,9 +27,21 @@ public class DevicePolicyManager {
         if (throwSuspendedFromRead > 0 && suspendedReads >= throwSuspendedFromRead) {
             throw new IllegalStateException("suspension probe unavailable");
         }
-        return false;
+        return suspended;
     }
     public boolean isApplicationHidden(ComponentName name, String pkg) { return hidden; }
-    public boolean setApplicationHidden(ComponentName name, String pkg, boolean value) { refused++; return false; }
+    public boolean setApplicationHidden(ComponentName name, String pkg, boolean value) {
+        refused++;
+        if (!acceptHide) return false;
+        if (hideCleared) hidden = false;
+        device.rows.acceptedPackageOps.add("PACKAGE_UNHIDE");
+        return true;
+    }
+    public String[] setPackagesSuspended(ComponentName name, String[] pkgs, boolean value) {
+        if (!acceptSuspend) return pkgs;          // listed back = refused
+        suspended = false;
+        device.rows.acceptedPackageOps.add("PACKAGE_UNSUSPEND");
+        return new String[0];
+    }
     public void setUninstallBlocked(ComponentName name, String pkg, boolean value) {}
 }

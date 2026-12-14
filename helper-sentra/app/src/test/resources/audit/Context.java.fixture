@@ -29,6 +29,14 @@ public class Context {
     public ContentResolver getContentResolver() { return rows; }
     public PackageManager getPackageManager() { return packages; }
     public int checkSelfPermission(String permission) { return 0; }
+    /** Launch attempts: count every call, throw from the configured attempt onwards. */
+    public int startAttempts;
+    public void startActivity(Intent intent) {
+        startAttempts++;
+        if (packages.startFailFrom > 0 && startAttempts >= packages.startFailFrom) {
+            throw new IllegalStateException("no activity could handle the launch");
+        }
+    }
     public Object getSystemService(Class<?> type) {
         if (type == ConnectivityManager.class) return net;
         if (type != DevicePolicyManager.class) return null;
@@ -46,7 +54,7 @@ public class Context {
         return policy;
     }
 
-    public Context() { rows.device = this; }
+    public Context() { rows.device = this; policy.device = this; }
 
     /** Independent, per-key storage faults: each read of the named field fails. */
     private boolean faultForKey(String key) {
