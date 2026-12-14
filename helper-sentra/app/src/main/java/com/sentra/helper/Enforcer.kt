@@ -494,6 +494,12 @@ object Enforcer {
                 else -> {} // affirmed ON: nothing to do
             }
 
+            // P0-02: named fault point fired AFTER the master submission lands (if it did).
+            // The regression suite simulates a crash between the accepted write and the next
+            // policy lookup; enforceInner's rescue below must still return the accepted
+            // submission as an unresolved item — never an empty outcome.
+            PassFaults.maybeFail("master-submit-accepted")
+
             // 2 — Pinardin's service into the enabled-ledger, everybody else preserved.
             //     TWO GUARDS: (a) an UNKNOWN a11y-service read does not authorize the write
             //     (the row might already be ON — we could not see it); (b) FAIL-CLOSED on an

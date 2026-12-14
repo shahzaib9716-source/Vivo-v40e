@@ -127,6 +127,8 @@ object Remediation {
         // (frozen report) are the ONLY admin wording that reaches the summary now.
 
         val after = try {
+            // P0-02: named fault point simulating the post-pass policy lookup throwing.
+            PassFaults.maybeFail("post-pass-policy-lookup")
             Enforcer.health(app)
         } catch (t: Throwable) {
             // A failed post-check must NOT silently borrow the pre-pass snapshot: the honest

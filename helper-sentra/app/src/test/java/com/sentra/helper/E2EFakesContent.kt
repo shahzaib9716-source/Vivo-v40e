@@ -1,0 +1,86 @@
+package android.content
+
+import android.content.pm.PackageManager
+
+/** Bare resolver token; the Settings shadow ignores it. */
+class ContentResolver
+
+/** In-memory SharedPreferences (real interface) standing in for 'sentra_guard' storage. */
+class FakePrefs : android.content.SharedPreferences {
+    val data = LinkedHashMap<String, Any>()
+    var failWrites = false
+
+    private fun writable(): android.content.SharedPreferences.Editor =
+        if (failWrites) throw IllegalStateException("storage unavailable") else Editor()
+
+    override fun getAll(): MutableMap<String, *> = LinkedHashMap(data as Map<String, Any>)
+    override fun getString(key: String, def: String?): String? = (data[key] as? String) ?: def
+    override fun getStringSet(key: String, def: MutableSet<String>?): MutableSet<String>? = def
+    override fun getInt(key: String, def: Int): Int = (data[key] as? Int) ?: def
+    override fun getLong(key: String, def: Long): Long = (data[key] as? Long) ?: def
+    override fun getFloat(key: String, def: Float): Float = (data[key] as? Float) ?: def
+    override fun getBoolean(key: String, def: Boolean): Boolean = (data[key] as? Boolean) ?: def
+    override fun contains(key: String): Boolean = data.containsKey(key)
+    override fun edit(): android.content.SharedPreferences.Editor = writable()
+    override fun registerOnSharedPreferenceChangeListener(l: android.content.SharedPreferences.OnSharedPreferenceChangeListener?) {}
+    override fun unregisterOnSharedPreferenceChangeListener(l: android.content.SharedPreferences.OnSharedPreferenceChangeListener?) {}
+
+    inner class Editor : android.content.SharedPreferences.Editor {
+        val ops = LinkedHashMap<String, Any>()
+        override fun putString(k: String, v: String?) = apply { if (v != null) ops[k] = v }
+        override fun putStringSet(k: String, v: MutableSet<String>?) = apply { if (v != null) ops[k] = v }
+        override fun putInt(k: String, v: Int) = apply { ops[k] = v }
+        override fun putLong(k: String, v: Long) = apply { ops[k] = v }
+        override fun putFloat(k: String, v: Float) = apply { ops[k] = v }
+        override fun putBoolean(k: String, v: Boolean) = apply { ops[k] = v }
+        override fun remove(k: String) = apply { ops.remove(k) }
+        override fun clear() = apply { ops.clear() }
+        override fun commit(): Boolean { if (failWrites) return false; data.putAll(ops); return true }
+        override fun apply() { if (!failWrites) data.putAll(ops) }
+    }
+}
+
+class Intent {
+    constructor()
+    constructor(pkgContext: Context?, cls: Class<*>)
+    constructor(action: String)
+    fun addFlags(flags: Int): Intent = this
+    companion object { const val FLAG_ACTIVITY_NEW_TASK = 0x10000000 }
+}
+
+/** Shadow of android.content.Context exposing only what the pass pipeline touches. */
+class Context {
+    val applicationContext: Context get() = this
+    val packageName = "com.sentra.helper.e2e"
+    val contentResolver = ContentResolver()
+    val prefs = FakePrefs()
+    val packageManager = PackageManager()
+    val dpm = android.app.admin.DevicePolicyManagerShadow()
+
+    /** Permission names reported GRANTED by [checkSelfPermission]. */
+    var grantedPermissions: Set<String> = emptySet()
+
+    /** Set to simulate the DPM service being unavailable (getSystemService throws). */
+    var dpmLookupThrows = false
+
+    fun checkSelfPermission(permission: String): Int =
+        if (permission in grantedPermissions) 0 else -1
+
+    fun getSystemService(name: String): Any? {
+        if (name == "device_policy") {
+            if (dpmLookupThrows) throw IllegalStateException("simulated DPM lookup failure")
+            return dpm
+        }
+        return null // notification / connectivity / power / accessibility: absent in tests
+    }
+
+    fun getSystemService(serviceClass: Class<*>): Any? = when (serviceClass) {
+        android.app.admin.DevicePolicyManager::class.java -> getSystemService("device_policy")
+        else -> null
+    }
+
+    fun startActivity(intent: Intent) {}
+    fun getSharedPreferences(file: String, mode: Int): android.content.SharedPreferences = prefs
+
+    companion object { const val MODE_PRIVATE = 0 }
+}
