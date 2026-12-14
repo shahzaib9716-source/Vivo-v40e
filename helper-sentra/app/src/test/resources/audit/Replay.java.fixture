@@ -433,9 +433,19 @@ public class Replay {
      * cold, the way a corrupted/partial record would arrive.
      */
     private static void reseedJournal(MainActivity c, String... kv) throws Exception {
-        java.io.File image = new java.io.File(
-            new java.io.File(c.getFilesDir(), "sentra_journal"),
-            "image.v3");
+        java.io.File journal = new java.io.File(c.getFilesDir(), "sentra_journal");
+        // r59-A: the image lives inside the newest published GENERATION (gen_<n>); a store
+        // that has never committed is the flat generation 0.
+        java.io.File live = journal;
+        java.io.File[] gens = journal.listFiles(f -> f.isDirectory() && f.getName().matches("gen_\\d+"));
+        long genNumber = 0L;
+        if (gens != null && gens.length > 0) {
+            for (java.io.File g : gens) {
+                long n = Long.parseLong(g.getName().substring(4));
+                if (n > genNumber) { genNumber = n; live = g; }
+            }
+        }
+        java.io.File image = new java.io.File(live, "image.v3");
         var raw = new String(java.nio.file.Files.readAllBytes(image.toPath()),
             java.nio.charset.StandardCharsets.UTF_8);
         var out = new ArrayList<String>();
@@ -453,8 +463,39 @@ public class Replay {
                 l.contains("=") && l.substring(0, l.indexOf('=')).equals(pk));
             if (!present) out.add(pair);
         }
+        String text = String.join("\n", out);
         java.nio.file.Files.write(image.toPath(),
-            String.join("\n", out).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        if (genNumber > 0L) {
+            // Re-vouch the edited generation: the witness must describe the bytes it names,
+            // so the fixture tests the RECORD grammar, not a witness mismatch.
+            var sha = java.security.MessageDigest.getInstance("SHA-256");
+            var pages = new ArrayList<java.io.File>();
+            java.io.File[] names = live.listFiles(f -> f.getName().matches("fin_\\d+"));
+            if (names != null) pages.addAll(java.util.Arrays.asList(names));
+            pages.sort(java.util.Comparator.comparingLong(f -> Long.parseLong(f.getName().substring(4))));
+            var head = new StringBuilder();
+            head.append("witness v2\n");
+            head.append("gen=").append(genNumber).append('\n');
+            head.append("rev=").append(genNumber).append('\n');
+            head.append("image=").append(hex(sha.digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)))).append('\n');
+            for (java.io.File p : pages) {
+                byte[] bytes = java.nio.file.Files.readAllBytes(p.toPath());
+                head.append("page=").append(p.getName().substring(4)).append(':')
+                    .append(hex(sha.digest(bytes))).append('\n');
+            }
+            String headText = head.toString();
+            String witness = headText + "end="
+                + hex(sha.digest(headText.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+            java.nio.file.Files.write(new java.io.File(live, "witness.txt").toPath(),
+                witness.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+    }
+
+    private static String hex(byte[] bytes) {
+        var sb = new StringBuilder();
+        for (byte b : bytes) sb.append(String.format("%02x", b));
+        return sb.toString();
     }
 
     /** Genuinely empty + readable store: a real zero/never, not 'unreadable'. */

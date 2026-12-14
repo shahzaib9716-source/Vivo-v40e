@@ -168,6 +168,34 @@ object SafeStore {
         false
     }
 
+    /**
+     * r59-A (F4): a TYPED boolean read. The old completion reader called [getBoolean], which
+     * collapses absent, malformed and unreadable into one defaulting Boolean — so a storage
+     * fault turned into "not credited" and an unparseable value was silently believed.
+     */
+    fun readBooleanValue(context: Context, key: String): ReadResult<Boolean> = try {
+        val p = prefs(context) ?: return ReadResult.Unreadable
+        if (!p.contains(key)) ReadResult.Absent
+        else ReadResult.Present(p.getBoolean(key, false))
+    } catch (cce: ClassCastException) {
+        when (val asInt = readIntValue(context, key)) {
+            is ReadResult.Present -> when (asInt.value) {
+                1 -> ReadResult.Present(true)
+                0 -> ReadResult.Present(false)
+                else -> ReadResult.Malformed(asInt.value.toString())
+            }
+            is ReadResult.Malformed -> when (asInt.raw) {
+                "1", "true" -> ReadResult.Present(true)
+                "0", "false" -> ReadResult.Present(false)
+                else -> ReadResult.Malformed(asInt.raw)
+            }
+            ReadResult.Absent -> ReadResult.Absent
+            ReadResult.Unreadable -> ReadResult.Unreadable
+        }
+    } catch (t: Throwable) {
+        ReadResult.Unreadable
+    }
+
     fun getBoolean(context: Context, key: String, fallback: Boolean = false): Boolean = try {
         prefs(context)?.getBoolean(key, fallback) ?: fallback
     } catch (t: Throwable) {

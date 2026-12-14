@@ -135,7 +135,8 @@ class JournalTransactionTest {
     fun `a commit that succeeds but cannot be read back is indeterminate and reconciles by id`() {
         val c = ctx()
         Settings.Secure.masterRow = 0
-        FileJournal.faults.failWitnessFromCommit = 2         // the START lands, its witness is lost
+        // r59-A (F1): the publish switch lands, but its read-back cannot be confirmed.
+        FileJournal.faults.failVerifyFromCommit = 2
         mono.addAndGet(2_000L)
         val report = Remediation.run(c, "uncertain", force = true)!!.report!!
         val passId = report.passId

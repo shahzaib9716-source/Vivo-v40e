@@ -548,7 +548,8 @@ class R58AStorageBoundaryTest {
         case("history escape garbage", { it.replace(Regex("history=[^\\n]*"), "history=%ZZ") }) {
             assertEquals("no credit", "1", it.prefs.data[EventLog.KEY_FIX_COUNT])
         }
-        case("delivery tuple NONE with attempts", { it.replaceFirst("delivery=", "delivery=x") }) {
+        case("delivery tuple NONE with attempts",
+            { it.replaceFirst(Regex("delivery=[^\\n]*"), "delivery=0:NONE:2") }) {
             assertEquals("no credit", "1", it.prefs.data[EventLog.KEY_FIX_COUNT])
         }
         case(
@@ -557,7 +558,7 @@ class R58AStorageBoundaryTest {
         ) {
             assertEquals("no credit", "1", it.prefs.data[EventLog.KEY_FIX_COUNT])
         }
-        case("pending not a member of res", { it.replaceFirst("res=", "res=x") }) {
+        case("pending not a member of res", { it.replaceFirst(Regex("res=[^\\n]*"), "res=") }) {
             assertEquals("no credit", "1", it.prefs.data[EventLog.KEY_FIX_COUNT])
         }
     }
@@ -571,20 +572,15 @@ class R58AStorageBoundaryTest {
         val manifestBefore = imageLine(c, "finPages=")!!
         assertTrue(manifestBefore.contains(":1:"))
 
-        fun dump(tag: String) = println("PHASE$tag: " +
-            JournalFiles.image(c)?.lines()?.filter { it.startsWith("res=") || it.startsWith("pending=") || it.startsWith("finPages=") }
-                ?.joinToString(" ; ") + " witnessRev=" + (JournalFiles.witness(c)?.lineSequence()?.firstOrNull { it.startsWith("rev=") } ?: "?"))
         assertTrue(PassJournal.begin(c, done + 1, 5_000L))
-        dump("afterBegin")
 
         // A deleted page file mismatches the manifest.
-        val page = File(dir(c), "fin_${done % PassJournal.FIN_SHARDS}")
+        val page = File(JournalFiles.live(c), "fin_${done % PassJournal.FIN_SHARDS}")
         val pageBytes = page.readText()
         page.delete()
         PassJournal.resetProcessForTests()
         assertTrue("a missing vouched page refuses the load",
             PassJournal.finish(c, request(c, done + 1, "torn")) is PassJournal.FinishResult.Indeterminate)
-        dump("afterPhase1")
         page.writeText(pageBytes)
 
         // Damaged page content mismatches the manifest hash (r58-B: digests are v3 now).
@@ -594,18 +590,15 @@ class R58AStorageBoundaryTest {
         PassJournal.resetProcessForTests()
         assertTrue("a hash-mismatched page refuses the load",
             PassJournal.finish(c, request(c, done + 1, "torn")) is PassJournal.FinishResult.Indeterminate)
-        dump("afterPhase2")
         page.writeText(pageBytes)
 
         // A FOREIGN page file the image does not vouch for is fatal too.
-        File(dir(c), "fin_${(done + 1) % PassJournal.FIN_SHARDS}").writeText("999999:v2:xx")
+        File(JournalFiles.live(c), "fin_${(done + 1) % PassJournal.FIN_SHARDS}").writeText("999999:v2:xx")
         PassJournal.resetProcessForTests()
         assertTrue("a foreign page refuses the load",
             PassJournal.finish(c, request(c, done + 1, "torn")) is PassJournal.FinishResult.Indeterminate)
-        dump("afterPhase3")
-        File(dir(c), "fin_${(done + 1) % PassJournal.FIN_SHARDS}").delete()
+        File(JournalFiles.live(c), "fin_${(done + 1) % PassJournal.FIN_SHARDS}").delete()
         PassJournal.resetProcessForTests()
-        dump("afterCleanup")
         val coherent = PassJournal.finish(c, request(c, done + 1, "ok"))
         assertTrue("a coherent evidence set loads again: $coherent",
             coherent is PassJournal.FinishResult.Saved)
@@ -619,7 +612,7 @@ class R58AStorageBoundaryTest {
         assertNotNull("the witness proves initialization", JournalFiles.witness(c))
 
         // The whole IMAGE file is deleted while the witness (and any mirrors) survive.
-        File(dir(c), FileJournal.IMAGE_NAME).delete()
+        File(JournalFiles.live(c), FileJournal.IMAGE_NAME).delete()
         PassJournal.resetProcessForTests()
 
         assertTrue("damaged-initialized refuses the START",
