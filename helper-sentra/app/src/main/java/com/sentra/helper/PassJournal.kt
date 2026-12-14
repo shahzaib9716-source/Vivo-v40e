@@ -111,7 +111,7 @@ object PassJournal {
     /** Fin page file stem inside the journal directory (r58-A; formerly a prefs key family). */
     internal fun finPageName(page: Int): String = "fin_$page"
 
-    private fun finShardOf(id: Long): Int = (id % FIN_SHARDS).toInt()
+    internal fun finShardOf(id: Long): Int = (id % FIN_SHARDS).toInt()
 
     /** Sequence room per boot. Far above any plausible number of passes in one process. */
     private const val BOOT_SPAN = 1_000_000L
@@ -119,8 +119,17 @@ object PassJournal {
     /** Consecutive-equivalent healthy passes are only re-recorded after this much elapsed time. */
     const val OK_LOG_THROTTLE_MS = 60_000L
 
-    /** r57-A (D6): the current payload-digest format version (see [digestOf]). */
-    private const val DIGEST_VERSION = "v2"
+    /**
+     * r57-A (D6): the payload-digest format version (see [digestOf]).
+     * r58-B (E7): bumped to `v3` — the v2 encoding was AMBIGUOUS (unseparated list joins, no
+     * null marker, the log/force flags missing), so equal digests did not mean equal payloads.
+     * v2 stays recognized and is recomputed for comparison, so upgraded records keep detecting
+     * conflicts. Only an unversioned (pre-r57 FNV) digest is unknown-payload evidence.
+     */
+    private const val DIGEST_VERSION = "v3"
+
+    /** r58-B (E7): the previous, still-comparable digest generation. */
+    private const val DIGEST_VERSION_V2 = "v2"
 
     /** Health classes of a pass, for transition-aware throttling. */
     enum class HealthClass { HEALTHY, WARNING, UNKNOWN }
@@ -195,8 +204,8 @@ object PassJournal {
         val retired: Set<Long> = emptySet(),
         val completed: Completion? = null,
         val doneMalformed: Boolean = false,
-        /** r56-A (RC3): permanent evidence — every id ever finalized keeps its payload digest. */
-        val fin: Map<Long, String> = emptyMap(),
+        /** r56-A (RC3) → r58-B (E12): permanent evidence, indexed by page (see [FinIndex]). */
+        val fin: FinIndex = FinIndex.EMPTY,
         /**
          * r56-A (RM6): ids adopted from legacy `pass_credit_ids` — known finalized, payload
          * unknown, so any replay is a duplicate without a byte comparison.
@@ -230,8 +239,8 @@ object PassJournal {
     private sealed class Load {
         data class Ok(
             val state: Snap,
-            /** The fin PAGE payloads this state was decoded from (diff baseline for commits). */
-            val pages: Map<Int, String> = emptyMap(),
+            /** r58-B (E12): the fin PAGE sha256s this state was decoded from (diff baseline). */
+            val pageShas: Map<Int, String> = emptyMap(),
             /**
              * True when the state was MIGRATED from a predecessor record (the page FILES do
              * not exist yet) — the first commit writes every populated page, once.
@@ -334,7 +343,7 @@ object PassJournal {
             st.completed?.id ?: 0L,
             st.reserved.maxOrNull() ?: 0L,
             st.retired.maxOrNull() ?: 0L,
-            st.fin.maxOfOrNull { it.key } ?: 0L,
+            st.fin.lastId,
             st.finLegacy.maxOrNull() ?: 0L,
             st.alertState,
             st.alertPosted,
@@ -372,7 +381,7 @@ object PassJournal {
                 is Load.Ok -> {
                     val st = load.state
                     if (id <= 0L || id < st.lastId) return@withSession false
-                    if (st.fin.containsKey(id) || id in st.finLegacy || id in st.retired) {
+                    if (id in st.fin || id in st.finLegacy || id in st.retired) {
                         return@withSession false
                     }
                     // E2: derive from the RECONCILED snapshot, never the pre-notice state.
@@ -453,15 +462,17 @@ object PassJournal {
             }
             val st = load.state
             val pending = st.pending
-            val digest = digestOf(req)
             // Durable duplicate/conflict evidence first, then adopted legacy evidence.
-            // r57-A (D6): the digest is VERSIONED. A mismatch between two digests of the SAME
-            // version is a conflict; an OLD-format digest (a pre-r57 blob, upgraded in place)
-            // is unknown-payload evidence — the replay is answered as a duplicate, never as a
+            // r57-A (D6): the digest is VERSIONED. A mismatch between two digests of a COMPARABLE
+            // version is a conflict; an OLD-format digest (a pre-r57 blob, upgraded in place) is
+            // unknown-payload evidence — the replay is answered as a duplicate, never as a
             // conflict, because the stored bytes cannot be compared with the new payload hash.
-            val known = st.fin[req.id]
+            // r58-B (E7): a `v2` digest is still comparable (recomputed), so an upgraded record
+            // keeps detecting conflicting payloads instead of degrading to unknown.
+            val known = st.fin.get(req.id)
             if (known != null) {
-                if (known.startsWith("$DIGEST_VERSION:") && known != digest) {
+                val comparable = comparableDigest(known, req)
+                if (comparable != null && known != comparable) {
                     val stored = st.completed?.takeIf { it.id == req.id }
                     return@withSession FinishResult.Conflict(stored)
                 }
@@ -508,8 +519,8 @@ object PassJournal {
                 healthClass = req.healthClass,
                 credited = credit.next != null
             )
-            val fin = LinkedHashMap(st.fin)
-            fin[req.id] = digest
+            // r58-B (E12): ONE page copied, one page re-hashed — not a copy of the whole map.
+            val fin = st.fin.with(req.id, digestOf(req))
             // Both the log decision and the stamp live in the same session, under the lock:
             // two concurrent healthy passes cannot both pass the throttle. A durable streak
             // break (RM9) forces the record even inside the throttle window.
@@ -596,25 +607,77 @@ object PassJournal {
     }
 
     /**
-     * r57-A (D6): the digest is VERSIONED and binds EVERY transaction-bound input: the record
-     * fields, the credit decision input, the pass's ordered extra evidence and the boot
-     * surface's output line. The winner's transaction commits all of them, so a replay whose
+     * r57-A (D6): the digest is VERSIONED and binds EVERY transaction-bound input. A replay whose
      * bound evidence differs is a different payload — a conflict, not a duplicate. A faithful
-     * replay hashes identically and stays a byte-preserving duplicate. Old-format digests (the
-     * pre-r57 FNV text, as left by c660f0c-era blobs) are recognized by the missing version
-     * prefix and answered as unknown-payload legacy evidence instead of a conflict.
+     * replay hashes identically and stays a byte-preserving duplicate.
+     *
+     * r58-B (E7): the v2 payload was ambiguous — `extra` was joined with the same separator that
+     * may occur INSIDE an entry, `bootLine` coerced null to `""`, and the log/force flags were
+     * missing entirely, so `["one, two"]`/`["one","two"]`, `null`/`""` and `log=true`/`false`
+     * all collided. The v3 payload is CANONICAL and typed: every field is type-tagged, every
+     * string is length-prefixed, the list carries an explicit count and boundaries, null has its
+     * own marker, and every flag that changes what the transaction writes is bound.
+     *
+     * Old digests: a `v2` prefix is recomputed with [digestOfV2] and compared (an upgraded
+     * record keeps conflict detection); an unversioned pre-r57 FNV text stays unknown-payload
+     * legacy evidence. Returns null for the latter so callers need no prefix parsing.
      */
+    private fun comparableDigest(known: String, req: Finish): String? = when {
+        known.startsWith("$DIGEST_VERSION:") -> digestOf(req)
+        known.startsWith("$DIGEST_VERSION_V2:") -> digestOfV2(req)
+        else -> null
+    }
+
+    /** r58-B (E7): the canonical v3 encoding. ASCII tags, length-prefixed strings, counted list. */
     private fun digestOf(req: Finish): String {
+        val canonical = buildString {
+            fun str(v: String?) {
+                if (v == null) append("N;")
+                else append('S').append(v.length).append(':').append(v).append(';')
+            }
+            fun list(v: List<String>) {
+                append('L').append(v.size).append('{')
+                v.forEach { str(it) }
+                append('}')
+            }
+            fun flag(v: Boolean) { append(if (v) "T;" else "F;") }
+            append('I').append(req.completedMs).append(';')
+            str(req.source)
+            str(req.report.kind.name)
+            str(req.report.action.name)
+            str(req.report.title)
+            str(req.report.body)
+            str(req.line)
+            str(req.healthClass.name)
+            // Every transaction-affecting flag: credit, the log decision and its bypass.
+            flag(req.creditEligible)
+            flag(req.log)
+            flag(req.force)
+            list(req.extra)                                    // ordered evidence, bounded
+            str(req.bootLine)                                  // null ≠ ""
+        }
+        return DIGEST_VERSION + ":" + sha256HexOf(canonical)
+    }
+
+    /** r57-A (D6): the v2 payload, kept verbatim so upgraded records stay comparable. */
+    private fun digestOfV2(req: Finish): String {
         val payload = listOf(
             req.completedMs, req.source, req.report.kind.name, req.report.action.name,
             req.report.title, req.report.body, req.line, req.healthClass.name,
             req.creditEligible,
-            req.extra,                                        // ordered: the evidence sequence
+            req.extra,
             req.bootLine ?: ""
         ).joinToString("\u0002")
+        return DIGEST_VERSION_V2 + ":" + sha256HexOf(payload)
+    }
+
+    /** Test seam: the v2 digest of a payload (compatibility fixtures). */
+    internal fun digestV2ForTests(req: Finish): String = digestOfV2(req)
+
+    private fun sha256HexOf(text: String): String {
         val md = java.security.MessageDigest.getInstance("SHA-256")
-        val h = md.digest(payload.toByteArray(Charsets.UTF_8))
-        return DIGEST_VERSION + ":" + h.joinToString("") { "%02x".format(it) }
+        val h = md.digest(text.toByteArray(Charsets.UTF_8))
+        return h.joinToString("") { "%02x".format(it) }
     }
 
     /* ------------------------------------------------------------------ history */
@@ -804,7 +867,17 @@ object PassJournal {
         val lastRunMs: Long?,
         val lastState: EventLog.FieldState,
         /** A known live zero on a runtime-proven fresh store (RM7) — a real zero, not absence. */
-        val freshZero: Boolean = false
+        val freshZero: Boolean = false,
+        /**
+         * r58-B (E9): the pass-scoped durability fact, sampled INSIDE the same observation and
+         * under the SAME monitor its writers take ([Remediation.lock]). [unsavedPassId] is the
+         * pass the mark belongs to (−1 = it had no durable identity), [unsaved] whether the
+         * uncertainty still stands for the shown completion. A render can therefore never pair
+         * one pass's completion with another pass's mark, or lose a fresh mark to a newer
+         * completion that landed mid-build.
+         */
+        val unsavedPassId: Long = 0L,
+        val unsaved: Boolean = false
     ) {
         val freshInstall: Boolean
             get() = historyState == EventLog.FieldState.ABSENT &&
@@ -812,7 +885,10 @@ object PassJournal {
                 (countState == EventLog.FieldState.ABSENT || freshZero)
     }
 
-    fun dashboard(context: Context): Dashboard {
+    fun dashboard(context: Context): Dashboard = synchronized(Remediation.lock) {
+        // r58-B (E9): the observation and the pass-scoped uncertainty reconcile are ONE
+        // protocol, shared with every writer of the mark — the mark is sampled here, not by a
+        // second read the caller performs afterwards under a different monitor.
         val observed = observe(context)
         val st = observed.snap
         val inFlight = observed.inFlightId
@@ -867,6 +943,7 @@ object PassJournal {
         }
         val lastRun = st?.lastRunMs?.takeIf { it > 0L }
             ?: if (freshEverywhere) 0L else null
+        val (unsaved, unsavedId) = Remediation.unsavedFor(st?.completed?.id)
         return Dashboard(
             completed = st?.completed,
             completionState = doneState,
@@ -883,7 +960,9 @@ object PassJournal {
             countState = countState,
             lastRunMs = lastRun,
             lastState = lastState,
-            freshZero = freshZero
+            freshZero = freshZero,
+            unsavedPassId = unsavedId,
+            unsaved = unsaved
         )
     }
 
@@ -1116,11 +1195,11 @@ object PassJournal {
      * confirmed journal.
      */
     private fun commit(context: Context, session: FileJournal.Session, load: Load.Ok, next: Snap): Tx {
-        // r58-A: which fin PAGES this transaction must (re)write — computed as a diff against
-        // the page payloads the state was read from; a migrated predecessor record dumps every
-        // populated page once (its pages do not exist as files yet).
-        val (pageWrites, pageDeletes) = pageChanges(load.pages, next.fin, load.migratedFromBlob)
-        val encoded = encode(next, finManifest(next.fin))
+        // r58-B (E12): which fin PAGES this transaction must (re)write — a sha256 comparison
+        // against the shas the state was read from, O(FIN_SHARDS). A migrated predecessor
+        // record writes every populated page once (its pages do not exist as files yet).
+        val (pageWrites, pageDeletes) = pageChanges(load.pageShas, next.fin, load.migratedFromBlob)
+        val encoded = encode(next, next.fin.manifest())
         return when (val w = session.commit(encoded, pageWrites, pageDeletes)) {
             is FileJournal.Write.Saved -> {
                 mirrorLegacyCopies(context, next)
@@ -1141,7 +1220,30 @@ object PassJournal {
     internal fun finPagePayload(entries: List<Pair<Long, String>>): String =
         entries.joinToString("\n") { "${it.first}:${it.second}" }
 
-    private fun parseFinPage(payload: String): Map<Long, String> {
+    /**
+     * r58-B (E12): diff the SHAs, not the payloads. Rewrite a page only when its sha256 moved;
+     * delete it when it emptied; after a migration write every populated page once.
+     */
+    private fun pageChanges(
+        currentShas: Map<Int, String>,
+        next: FinIndex,
+        forceAll: Boolean
+    ): Pair<Map<Int, String>, Set<Int>> {
+        val writes = LinkedHashMap<Int, String>()
+        val deletes = LinkedHashSet<Int>()
+        for (page in (currentShas.keys + next.pageNumbers()).toSortedSet()) {
+            val nextSha = next.pageSha(page)
+            val prevSha = currentShas[page]
+            when {
+                nextSha == null && prevSha != null -> deletes.add(page)
+                nextSha != null && (forceAll || nextSha != prevSha) ->
+                    writes[page] = next.pagePayload(page)!!
+            }
+        }
+        return writes to deletes
+    }
+
+    internal fun parseFinPage(payload: String): Map<Long, String> {
         val out = LinkedHashMap<Long, String>()
         for (line in payload.split('\n')) {
             if (line.isEmpty()) continue
@@ -1155,53 +1257,6 @@ object PassJournal {
         }
         return out
     }
-
-    /** Group fin entries by page, ids ascending (canonical page layout). */
-    private fun finByPage(nextFin: Map<Long, String>): Map<Int, List<Pair<Long, String>>> {
-        val byPage = TreeMap<Int, MutableList<Pair<Long, String>>>()
-        for ((id, digest) in nextFin) {
-            byPage.getOrPut(finShardOf(id)) { mutableListOf() }.add(id to digest)
-        }
-        byPage.values.forEach { it.sortBy { e -> e.first } }
-        return byPage
-    }
-
-    /**
-     * Diff the next fin map against the loaded page payloads. Populated changed pages are
-     * rewritten; pages that emptied are deleted; the first commit after a MIGRATION writes
-     * every populated page once ([forceAll]).
-     */
-    private fun pageChanges(
-        current: Map<Int, String>,
-        nextFin: Map<Long, String>,
-        forceAll: Boolean
-    ): Pair<Map<Int, String>, Set<Int>> {
-        val desired = finByPage(nextFin)
-        val writes = LinkedHashMap<Int, String>()
-        val deletes = LinkedHashSet<Int>()
-        val allPages = (current.keys + desired.keys).toSortedSet()
-        for (page in allPages) {
-            val entries = desired[page] ?: emptyList()
-            val nextPayload = if (entries.isEmpty()) "" else finPagePayload(entries)
-            val prevPayload = current[page] ?: ""
-            when {
-                nextPayload.isEmpty() && prevPayload.isNotEmpty() -> deletes.add(page)
-                nextPayload.isNotEmpty() && (forceAll || prevPayload != nextPayload) ->
-                    writes[page] = nextPayload
-            }
-        }
-        return writes to deletes
-    }
-
-    /**
-     * The per-page integrity manifest stored INSIDE the image (E6): every page the image
-     * vouches for, with its entry count and sha256. After the commit the manifest matches the
-     * durable directory exactly; a torn/foreign/missing page refuses the load (fail closed).
-     */
-    private fun finManifest(nextFin: Map<Long, String>): String =
-        finByPage(nextFin).entries.joinToString(";") { e ->
-            "${e.key}:${e.value.size}:${FileJournal.sha256Hex(finPagePayload(e.value))}"
-        }
 
     /**
      * r57-A (D1): the keys the pre-journal readers (EventLog.list/fixCount/lastRun) consume,
@@ -1293,6 +1348,8 @@ object PassJournal {
             manifestByPage[page] = count to sha
         }
         val pages = LinkedHashMap<Int, String>()
+        val pageShas = HashMap<Int, String>()
+        var seen = HashSet<Long>()
         for ((page, expected) in manifestByPage) {
             when (val r = session.readPage(page)) {
                 is FileJournal.Read.Ok -> {
@@ -1301,12 +1358,15 @@ object PassJournal {
                     } catch (_: IllegalArgumentException) {
                         return Load.Invalid("fin page $page malformed")
                     }
-                    if (entries.size != expected.first ||
-                        FileJournal.sha256Hex(r.text) != expected.second
-                    ) {
+                    val sha = FileJournal.sha256Hex(r.text)
+                    if (entries.size != expected.first || sha != expected.second) {
                         return Load.Invalid("fin page $page manifest mismatch")
                     }
                     pages[page] = r.text
+                    pageShas[page] = sha
+                    for (id in entries.keys) {
+                        if (!seen.add(id)) return Load.Invalid("duplicate fin entry for #$id")
+                    }
                 }
                 is FileJournal.Read.Unreadable -> return Load.Unreadable
                 FileJournal.Read.Absent -> return Load.Invalid("fin page $page missing")
@@ -1316,14 +1376,9 @@ object PassJournal {
         if (session.presentPageNames() != manifestByPage.keys) {
             return Load.Invalid("fin page set does not match manifest")
         }
-        val fin = LinkedHashMap<Long, String>()
-        for (payload in pages.values) {
-            for ((id, digest) in parseFinPage(payload)) {
-                if (fin.containsKey(id)) return Load.Invalid("duplicate fin entry for #$id")
-                fin[id] = digest
-            }
-        }
-        return Load.Ok(rec.state.copy(fin = fin), pages)
+        // r58-B (E12): the loaded pages ARE the index — parsed once, shas reused, never re-sorted.
+        val fin = FinIndex.fromPagePayloads(pages, pageShas)
+        return Load.Ok(rec.state.copy(fin = fin), pageShas)
     }
 
     /**
@@ -1376,7 +1431,7 @@ object PassJournal {
         for (shard in 0 until FIN_SHARDS) {
             when (val r = SafeStore.readStringValue(context, file, finPageName(shard))) {
                 is SafeStore.ReadResult.Present -> {
-                    val fin = LinkedHashMap(state.fin)
+                    var fin = state.fin
                     for (part in r.value.split(',')) {
                         if (part.isEmpty()) continue
                         val i = part.indexOf(':')
@@ -1385,10 +1440,11 @@ object PassJournal {
                         if (id == null || id <= 0L || digest.isNullOrEmpty()) {
                             return Load.Invalid("predecessor fin evidence malformed")
                         }
-                        val prev = fin.put(id, digest)
+                        val prev = fin.get(id)
                         if (prev != null && prev != digest) {
                             return Load.Invalid("predecessor fin evidence contradicts itself")
                         }
+                        fin = fin.with(id, digest)
                     }
                     state = state.copy(fin = fin)
                 }
@@ -1396,7 +1452,7 @@ object PassJournal {
                 else -> return Load.Invalid("predecessor fin evidence unreadable")
             }
         }
-        return Load.Ok(state, pages = emptyMap(), migratedFromBlob = true)
+        return Load.Ok(state, pageShas = emptyMap(), migratedFromBlob = true)
     }
 
     /**
@@ -1660,32 +1716,74 @@ object PassJournal {
             state = state.copy(
                 // r57-A (D3): a recorded completion IS a run — the stamp proves it, so the store
                 // cannot present itself as "never ran" next to the record.
-                lastRunMs = maxOf(state.lastRunMs, ms),
+                lastRunMs = maxOf(state.lastRunMs, ms)
+            )
+            // r58-B (E8): the group is validated WHOLE before anything is exposed. The old
+            // construction SUBSTITUTED values ("" / OTHER / CANCEL_AND_QUIET / WARNING) for
+            // missing or malformed evidence, so the adopted record could carry an empty alert
+            // that recovery dispatched and the cold strict decode then rejected. A group that
+            // does not validate keeps the historical `doneMalformed` presentation instead.
+            val group = readLegacyCompletion(context)
+                ?: return Load.Ok(state.copy(doneMalformed = true), migratedFromBlob = true)
+            state = state.copy(
                 completed = Completion(
                     id = doneId, completedMs = ms,
-                    source = SafeStore.getString(context, KEY_DONE_SOURCE),
-                    // r58-A (E4/E6): flat records predate the typed enums — a legacy record with
-                    // no interpretable kind/action is imported as the honest quiet OTHER shape
-                    // (grammar-valid, dispatches nothing), never as a blank alert.
-                    kind = runCatching { Reporter.Kind.valueOf(SafeStore.getString(context, KEY_DONE_KIND)) }
-                        .getOrDefault(Reporter.Kind.OTHER).name,
-                    action = runCatching { Reporter.Action.valueOf(SafeStore.getString(context, KEY_DONE_ACTION)) }
-                        .getOrDefault(Reporter.Action.CANCEL_AND_QUIET).name,
-                    title = SafeStore.getString(context, KEY_DONE_TITLE),
-                    body = SafeStore.getString(context, KEY_DONE_BODY),
-                    line = SafeStore.getString(context, KEY_DONE_LINE),
-                    healthClass = runCatching {
-                        HealthClass.valueOf(SafeStore.getString(context, KEY_DONE_CLASS))
-                    }.getOrDefault(HealthClass.WARNING),
-                    credited = SafeStore.getBoolean(context, KEY_DONE_CREDIT)
+                    source = group.source, kind = group.kind, action = group.action,
+                    title = group.title, body = group.body, line = group.line,
+                    healthClass = group.healthClass, credited = group.credited
                 )
             )
         }
         return Load.Ok(state, migratedFromBlob = true)
     }
 
-    /* ------------------------------------------------------------------ codec */
+    /**
+     * r58-B (E8): one legacy completion group, validated as a WHOLE before it is exposed.
+     *
+     * Every member the strict decoder requires must be readable, the enums must parse, and an
+     * alerting action must carry non-blank text — exactly the conditions the cold decode
+     * enforces. null means "not usable evidence": the caller keeps `doneMalformed` (no record,
+     * no alert) rather than exposing a partly-substituted one.
+     */
+    private class LegacyGroup(
+        val source: String,
+        val kind: String,
+        val action: String,
+        val title: String,
+        val body: String,
+        val line: String,
+        val healthClass: HealthClass,
+        val credited: Boolean
+    )
 
+    private fun readLegacyCompletion(context: Context): LegacyGroup? {
+        fun text(key: String): String? = when (val r = SafeStore.readStringValue(context, key)) {
+            is SafeStore.ReadResult.Present -> r.value
+            SafeStore.ReadResult.Absent -> ""
+            else -> null
+        }
+
+        val kind = runCatching { Reporter.Kind.valueOf(text(KEY_DONE_KIND) ?: return null) }
+            .getOrNull() ?: return null
+        val action = runCatching { Reporter.Action.valueOf(text(KEY_DONE_ACTION) ?: return null) }
+            .getOrNull() ?: return null
+        val healthClass = runCatching { HealthClass.valueOf(text(KEY_DONE_CLASS) ?: return null) }
+            .getOrNull() ?: return null
+        val title = text(KEY_DONE_TITLE) ?: return null
+        val body = text(KEY_DONE_BODY) ?: return null
+        val source = text(KEY_DONE_SOURCE) ?: return null
+        val line = text(KEY_DONE_LINE) ?: return null
+        // r57-A (D5) rule, applied at adoption: an announcing action with blank text is an
+        // empty alert; only the quiet cancellation may be textless.
+        if (action != Reporter.Action.CANCEL_AND_QUIET && (title.isBlank() || body.isBlank())) return null
+        return LegacyGroup(
+            source = source, kind = kind.name, action = action.name,
+            title = title, body = body, line = line,
+            healthClass = healthClass, credited = SafeStore.getBoolean(context, KEY_DONE_CREDIT)
+        )
+    }
+
+    /* ------------------------------------------------------------------ codec */
     /**
      * Encode the strict v3 record. Every REQUIRED group line is ALWAYS present (possibly
      * empty), so a deleted line is detectable by absence (E6 presence semantics); optional
@@ -2074,7 +2172,7 @@ object PassJournal {
                     startMalformed = startMalformed,
                     completed = completed,
                     doneMalformed = doneMalformed,
-                    fin = fin,
+                    fin = FinIndex.of(fin.map { e -> e.key to e.value }),
                     finLegacy = finLegacy,
                     dedupKnown = dedupKnown,
                     reserved = reserved,
@@ -2141,4 +2239,148 @@ object PassJournal {
     }
 
     private fun nowMs(): Long = System.currentTimeMillis()
+}
+
+/**
+ * r58-B (E12): the finalized-evidence index.
+ *
+ * The evidence used to be a flat `Map<Long, String>` that EVERY commit copied (in `finish`),
+ * re-grouped and re-sorted into shards (`finByPage`), and re-hashed in full for the manifest —
+ * O(all evidence) work per pass, growing without bound as the record filled up. [FinIndex]
+ * materializes each page ONCE (its sorted entries, its payload text and its sha256): adding a
+ * completion copies ONE page's list, re-hashes ONE page, and the manifest is a 32-element
+ * concatenation of cached shas. Pages are never re-sorted on the hot path.
+ */
+internal class FinIndex private constructor(
+    private val pages: Map<Int, Page>,
+    val size: Int
+) {
+    /** One shard: entries ascending by id, the payload text and its sha256. */
+    class Page internal constructor(
+        val entries: List<Pair<Long, String>>,
+        val payload: String,
+        val sha: String
+    ) {
+        internal fun with(id: Long, digest: String): Page {
+            // Copy this page's list only (entries / FIN_SHARDS), insert in order.
+            val next = ArrayList<Pair<Long, String>>(entries.size + 1)
+            var placed = false
+            for (e in entries) {
+                if (e.first == id) {
+                    next.add(id to digest)
+                    placed = true
+                } else {
+                    if (!placed && e.first > id) {
+                        next.add(id to digest)
+                        placed = true
+                    }
+                    next.add(e)
+                }
+            }
+            if (!placed) next.add(id to digest)
+            val payload = PassJournal.finPagePayload(next)
+            pageHashes.incrementAndGet()
+            return Page(next, payload, FileJournal.sha256Hex(payload))
+        }
+
+        companion object {
+            fun of(entries: List<Pair<Long, String>>): Page {
+                pageHashes.incrementAndGet()
+                val payload = PassJournal.finPagePayload(entries)
+                return Page(entries, payload, FileJournal.sha256Hex(payload))
+            }
+        }
+    }
+
+    fun get(id: Long): String? {
+        val page = pages[PassJournal.finShardOf(id)] ?: return null
+        var lo = 0
+        var hi = page.entries.size - 1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val key = page.entries[mid].first
+            when {
+                key < id -> lo = mid + 1
+                key > id -> hi = mid - 1
+                else -> return page.entries[mid].second
+            }
+        }
+        return null
+    }
+
+    operator fun contains(id: Long): Boolean = get(id) != null
+
+    val lastId: Long
+        get() = pages.values.maxOfOrNull { it.entries.last().first } ?: 0L
+
+    val isEmpty: Boolean get() = pages.isEmpty()
+    fun with(id: Long, digest: String): FinIndex {
+        if (get(id) == digest) return this
+        val shard = PassJournal.finShardOf(id)
+        val prev = pages[shard]
+        val page = prev?.with(id, digest) ?: Page.of(listOf(id to digest)).with(id, digest)
+        val next = HashMap<Int, Page>(pages.size + 1)
+        next.putAll(pages)
+        next[shard] = page
+        return FinIndex(next, if (prev != null && prev.entries.any { it.first == id }) size else size + 1)
+    }
+
+    fun pageNumbers(): Set<Int> = pages.keys
+
+    fun pagePayload(page: Int): String? = pages[page]?.payload
+
+    fun pageSha(page: Int): String? = pages[page]?.sha
+
+    fun entries(): Sequence<Pair<Long, String>> =
+        pages.keys.sorted().asSequence().flatMap { pages.getValue(it).entries.asSequence() }
+
+    /**
+     * The integrity manifest carried INSIDE the image (E6): `page:entries:sha256` per populated
+     * page, ascending. All shas are cached, so this is O(FIN_SHARDS) — never a re-hash.
+     */
+    fun manifest(): String =
+        pages.keys.sorted().joinToString(";") { k ->
+            val p = pages.getValue(k)
+            "$k:${p.entries.size}:${p.sha}"
+        }
+
+    companion object {
+        val EMPTY = FinIndex(emptyMap(), 0)
+
+        /**
+         * r58-B (E12) test seam: how many shard pages have been materialised and hashed. One
+         * completion must cost ONE page; the old flat map re-hashed all FIN_SHARDS per commit.
+         */
+        internal val pageHashes = java.util.concurrent.atomic.AtomicLong()
+
+        fun of(entries: Iterable<Pair<Long, String>>): FinIndex {
+            val byShard = TreeMap<Int, MutableList<Pair<Long, String>>>()
+            for ((id, digest) in entries) {
+                byShard.getOrPut(PassJournal.finShardOf(id)) { mutableListOf() }.add(id to digest)
+            }
+            val pages = HashMap<Int, Page>(byShard.size)
+            var n = 0
+            for ((shard, list) in byShard) {
+                list.sortBy { it.first }
+                pages[shard] = Page.of(list)
+                n += list.size
+            }
+            return FinIndex(pages, n)
+        }
+
+        /** Build straight from verified page payloads (the strict decoder's path). */
+        fun fromPagePayloads(payloads: Map<Int, String>, shas: Map<Int, String>): FinIndex {
+            val pages = HashMap<Int, Page>(payloads.size)
+            var n = 0
+            for ((shard, payload) in payloads) {
+                if (payload.isEmpty()) continue
+                val parsed = PassJournal.parseFinPage(payload)
+                val list = parsed.entries.sortedBy { it.key }.map { it.key to it.value }
+                val sha = shas[shard] ?: FileJournal.sha256Hex(payload)
+                pages[shard] = Page(list, payload, sha)
+                n += list.size
+            }
+            return FinIndex(pages, n)
+        }
+    }
 }

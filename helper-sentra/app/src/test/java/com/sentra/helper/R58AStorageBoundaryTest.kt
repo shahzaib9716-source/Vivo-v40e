@@ -587,8 +587,10 @@ class R58AStorageBoundaryTest {
         dump("afterPhase1")
         page.writeText(pageBytes)
 
-        // Damaged page content mismatches the manifest hash.
-        page.writeText(pageBytes.replace("v2:", "v9:"))
+        // Damaged page content mismatches the manifest hash (r58-B: digests are v3 now).
+        val damaged = pageBytes.replace("v3:", "v9:")
+        assertTrue("the fixture really changed the page", damaged != pageBytes)
+        page.writeText(damaged)
         PassJournal.resetProcessForTests()
         assertTrue("a hash-mismatched page refuses the load",
             PassJournal.finish(c, request(c, done + 1, "torn")) is PassJournal.FinishResult.Indeterminate)

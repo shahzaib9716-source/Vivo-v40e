@@ -13,6 +13,18 @@ class NotificationManager {
     var posted: Int = 0
     var cancelled: Int = 0
 
+    /**
+     * r58-B (E10): every platform op in order, with its identity ("notify:4102" / "cancel:4102")
+     * — a fixture can assert WHICH notification was attempted, and that a refused pass attempted
+     * none, instead of only counting calls.
+     */
+    val ops: MutableList<String> = java.util.Collections.synchronizedList(ArrayList<String>())
+
+    /** r58-B (E10): the ids posted and the payload each post carried (identity + content). */
+    val postedIds: MutableList<Int> = java.util.Collections.synchronizedList(ArrayList<Int>())
+    val postedPayloads: MutableList<Notification?> =
+        java.util.Collections.synchronizedList(ArrayList<Notification?>())
+
     fun areNotificationsEnabled(): Boolean = enabled
 
     fun getNotificationChannel(id: String): NotificationChannel? =
@@ -20,9 +32,17 @@ class NotificationManager {
 
     fun createNotificationChannel(channel: NotificationChannel) {}
 
-    fun notify(id: Int, notification: Notification?) { posted++ }
+    fun notify(id: Int, notification: Notification?) {
+        posted++
+        ops += "notify:$id"
+        postedIds += id
+        postedPayloads += notification
+    }
 
-    fun cancel(id: Int) { cancelled++ }
+    fun cancel(id: Int) {
+        cancelled++
+        ops += "cancel:$id"
+    }
 
     companion object {
         const val IMPORTANCE_NONE = 0

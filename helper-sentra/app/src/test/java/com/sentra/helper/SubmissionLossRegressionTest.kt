@@ -76,7 +76,8 @@ class SubmissionLossRegressionTest {
         // The loss scenario: master off → accepted write → next policy lookup throws.
         Settings.Secure.masterRow = 0
         PassFaults.failPoint = "post-pass-policy-lookup"
-        val (outcome, report) = Remediation.run(c, "loss", force = true)!!.done()
+        val (maybeOutcome, report) = Remediation.run(c, "loss", force = true)!!.done()
+        val outcome = maybeOutcome!!                         // r58-B (E8): a fresh run keeps its outcome
 
         assertLossAccounting(c, outcome, report)
 
@@ -100,7 +101,8 @@ class SubmissionLossRegressionTest {
         Settings.Secure.masterRow = 0
         PassFaults.failPoint = "master-submit-accepted"
 
-        val (outcome, report) = Remediation.run(c, "mid-crash", force = true)!!.done()
+        val (maybeOutcome, report) = Remediation.run(c, "mid-crash", force = true)!!.done()
+        val outcome = maybeOutcome!!
 
         // The enforcement-layer accounting rescue kept the accepted submission...
         assertEquals(1, outcome.changed.size)

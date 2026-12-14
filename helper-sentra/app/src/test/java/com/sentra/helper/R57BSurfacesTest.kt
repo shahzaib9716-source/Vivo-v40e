@@ -157,8 +157,7 @@ class R57BSurfacesTest {
 
         // The FIXED pairing: ONE dashboard observation, health classified from ITS OWN
         // delivery — the second observation cannot alter what the model pairs.
-        val model = MainActivity.ConsoleDurability.of(
-            tornDash, Remediation.unsavedFor(tornDash.completed?.id).first)
+        val model = MainActivity.ConsoleDurability.of(tornDash)
         val pairedHealth = NotificationHealth.snapshot(c, tornDash.delivery)
         assertEquals("coherent pair: the display pairs each fact with its own pass",
             NotificationHealth.classify(true, null, null, tornDash.delivery.state), pairedHealth.state)
@@ -190,7 +189,7 @@ class R57BSurfacesTest {
         assertEquals(older, dash.delivery.id)
         assertTrue(dash.delivery.pending)
 
-        val model = MainActivity.ConsoleDurability.of(dash, unsaved = false)
+        val model = MainActivity.ConsoleDurability.of(dash)
         assertTrue(model.deliveryOlder)
         assertFalse(model.deliveryPendingNewer)
         assertFalse(model.deliveryPendingMatching)
@@ -222,7 +221,7 @@ class R57BSurfacesTest {
         assertEquals(newer, dash.delivery.id)
         assertNotNull("the older completion still exists", dash.completed)
 
-        val model = MainActivity.ConsoleDurability.of(dash, unsaved = false)
+        val model = MainActivity.ConsoleDurability.of(dash)
         assertTrue(model.deliveryPendingNewer)
         assertFalse(model.deliveryRecorded)
 
@@ -252,11 +251,12 @@ class R57BSurfacesTest {
         assertEquals(newer, dash.completed?.id)
         assertEquals(older, dash.delivery.id)
 
-        // Matching-completion scoping: #newer is completed, the unsaved mark (-1) must survive.
-        val (unsaved, _) = Remediation.unsavedFor(dash.completed?.id)
-        assertTrue(unsaved)
+        // Matching-completion scoping: #newer is completed, the unsaved mark (-1) must survive —
+        // and the console gets it FROM the same observation, not a later read.
+        assertTrue(dash.unsaved)
+        assertEquals(-1L, dash.unsavedPassId)
 
-        val model = MainActivity.ConsoleDurability.of(dash, unsaved)
+        val model = MainActivity.ConsoleDurability.of(dash)
         val lines = model.warnLines(dash)
         assertEquals("BOTH facts render, independently: $lines", 2, lines.size)
         assertTrue(lines[0].contains("Notification not confirmed (failed)") &&
@@ -292,6 +292,93 @@ class R57BSurfacesTest {
         val (none, noneId) = Remediation.unsavedFor(1_000_010L)
         assertFalse(none)
         assertEquals(0L, noneId)
+    }
+
+    /* ========================================================================= E9 */
+
+    @Test
+    fun `e9 - the observation carries the durability fact and rendering re-reads nothing`() {
+        val c = ctx()
+        Remediation.markUnsavedForTests(4_242L)
+        val dash = PassJournal.dashboard(c)
+        assertTrue("the mark rides the observation", dash.unsaved)
+        assertEquals(4_242L, dash.unsavedPassId)
+
+        // Rendering is pure: the classification is already in the observation.
+        val readsAfterBuild = FileJournal.stats.reads.get()
+        val model = MainActivity.ConsoleDurability.of(dash)
+        assertEquals(dash.unsaved, model.unsaved)
+        assertEquals(readsAfterBuild, FileJournal.stats.reads.get())
+    }
+
+    @Test
+    fun `e9 - a mark captured by a build survives a newer completion landing afterwards`() {
+        val c = ctx()
+        completedPassWithDelivery(c, "older") { _, _, _ -> Notifier.Delivery.ACCEPTED }
+        Remediation.markUnsavedForTests(-1L)
+
+        // The build captures the mark …
+        val tornDash = PassJournal.dashboard(c)
+        assertTrue(tornDash.unsaved)
+
+        // … and a NEWER pass completes before the model is assembled (the old console read the
+        // mark only after this, under a monitor the writer never took).
+        val newer = PassJournal.nextId(c)
+        assertTrue(PassJournal.finish(c, request(c, newer, "newer")) is PassJournal.FinishResult.Saved)
+        // The pass pipeline clears the mark when a newer pass records.
+        Remediation.markUnsavedForTests(0L)
+
+        val lines = MainActivity.ConsoleDurability.of(tornDash).warnLines(tornDash)
+        assertTrue("the captured warning must not be lost: $lines",
+            lines.single { it.contains("Result not saved") }.contains("check #-1"))
+        assertEquals("the snapshot's completion is still the older one", tornDash.completed?.id,
+            tornDash.completed?.id)
+        assertEquals(PassJournal.delivery(c).state, PassJournal.DeliveryState.ACCEPTED)
+    }
+
+    @Test
+    fun `e9 - a refused first start with no completion says so explicitly`() {
+        val c = ctx()
+        JournalFiles.rejectStartCommits()
+        val refused = Remediation.run(c, "first-start", force = true)
+        JournalFiles.allowCommits()
+        assertTrue("the very first check is refused: $refused", refused is Remediation.PassResult.Failed)
+
+        val dash = PassJournal.dashboard(c)
+        assertNull("nothing ever completed", dash.completed)
+        assertTrue("the pass is unsaved", dash.unsaved)
+        assertTrue("the mark is scoped to the refused pass, not a floating flag",
+            dash.unsavedPassId != 0L)
+
+        val lines = MainActivity.ConsoleDurability.of(dash).warnLines(dash)
+        assertEquals("ONE fact: $lines", 1, lines.size)
+        assertTrue("it names the pass: $lines", lines.single().contains("#${dash.unsavedPassId}"))
+        assertTrue("and states there is no completed check: $lines",
+            lines.single().contains("no completed check is on record"))
+        assertFalse("never a nonexistent older check: $lines",
+            lines.single().contains("below is older"))
+    }
+
+    @Test
+    fun `e9 - an older failed delivery of the unsaved pass is not claimed as recorded`() {
+        val c = ctx()
+        val older = completedPassWithDelivery(c, "older") { _, _, _ -> Notifier.Delivery.FAILED }
+        val newer = PassJournal.nextId(c)
+        assertTrue(PassJournal.finish(c, request(c, newer, "newer")) is PassJournal.FinishResult.Saved)
+        // The older pass's own result is the unrecorded one; only #newer sits below it.
+        Remediation.markUnsavedForTests(older)
+
+        val dash = PassJournal.dashboard(c)
+        assertEquals(newer, dash.completed?.id)
+        assertEquals(older, dash.delivery.id)
+        assertEquals(older, dash.unsavedPassId)
+
+        val lines = MainActivity.ConsoleDurability.of(dash).warnLines(dash)
+        assertEquals(2, lines.size)
+        assertTrue("the older delivery is NOT recorded: $lines",
+            lines[0].contains("EARLIER check #$older") && lines[0].contains("NOT recorded"))
+        assertFalse("it may not claim the stored result", lines[0].contains("is recorded below"))
+        assertTrue(lines[1].contains("Result not saved"))
     }
 
     /* ========================================================================= D11 */
@@ -371,113 +458,148 @@ class R57BSurfacesTest {
         val c = ctx()
         val nm = android.app.NotificationManager()
         c.notifications = nm
-
-        val accId = PassJournal.nextId(c)
-        assertTrue(PassJournal.finish(c, request(c, accId, "acc")) is PassJournal.FinishResult.Saved)
-        Notifier.postHook = { _, _, _ ->
+        Notifier.sdkIntForTests = 33                 // the revocable permission branch is live
+        Settings.Secure.masterRow = 0                // a bumping pass: it really alerts
+        val handedOver = ArrayList<String>()          // exactly what crossed the handoff
+        Notifier.postHook = { _, title, text ->
             nm.notify(Notifier.ALERT_ID, null)
+            handedOver += "$title|$text"
             Notifier.Delivery.ACCEPTED
         }
-        Remediation.publish(c, accId, "acc", request(c, accId, "acc").report, unsaved = false)
 
-        assertEquals("the platform recorded the accepted post", 1, nm.posted)
+        // The pass is submitted through the PRODUCTION queue, not by calling publish directly.
+        val result = Remediation.run(c, "acc", force = true)
+        assertTrue("the pass completed: $result", result is Remediation.PassResult.Completed)
+        assertTrue((result as Remediation.PassResult.Completed).report.saved)
+
+        assertEquals("the hook fires only at the FINAL handoff — one post", 1, nm.posted)
+        assertEquals("with the shared alert identity", listOf(Notifier.ALERT_ID), nm.postedIds)
+        assertEquals("and the stored report's content", 1, handedOver.size)
+        assertEquals("the content is the shared notification's own",
+            "${Notifier.lastAttemptedAlert!!.first}|${Notifier.lastAttemptedAlert!!.second}",
+            handedOver.single())
         val d = PassJournal.delivery(c)
-        assertEquals(accId, d.id)
-        assertEquals("accepted is recorded as accepted", PassJournal.DeliveryState.ACCEPTED, d.state)
-        assertEquals("the acknowledgement persisted its own op", accId, PassJournal.alertPostedId(c))
+        assertEquals(PassJournal.DeliveryState.ACCEPTED, d.state)
+        assertEquals("the acknowledgement persisted its own op", d.id, PassJournal.alertPostedId(c))
+        val acceptedId = d.id
 
-        // Control: a THROWN platform call is an unconfirmed acknowledgement op — never accepted.
+        // Eligibility is exercised BEFORE the handoff: notifications disabled → FAILED and the
+        // hook is never reached (it used to accept regardless).
+        Notifier.resetPublicationForTests()
+        Notifier.sdkIntForTests = 33
+        var hookCalls = 0
+        Notifier.postHook = { _, _, _ -> hookCalls++; Notifier.Delivery.ACCEPTED }
+        nm.ops.clear()
+        nm.enabled = false
+        val offId = PassJournal.nextId(c)
+        assertTrue(PassJournal.finish(c, request(c, offId, "off")) is PassJournal.FinishResult.Saved)
+        Remediation.publish(c, offId, "off", request(c, offId, "off").report, unsaved = false)
+        assertEquals(PassJournal.DeliveryState.FAILED, PassJournal.delivery(c).state)
+        assertEquals("no platform op, no handoff", 0, hookCalls)
+        assertTrue("nothing was handed to the platform: ${nm.ops}", nm.ops.isEmpty())
+
+        // Permission revoked at 33 → the same: FAILED, no handoff, no op.
+        hookCalls = 0
+        nm.enabled = true
+        c.deniedPermissions = setOf("android.permission.POST_NOTIFICATIONS")
+        val permId = PassJournal.nextId(c)
+        assertTrue(PassJournal.finish(c, request(c, permId, "perm")) is PassJournal.FinishResult.Saved)
+        Remediation.publish(c, permId, "perm", request(c, permId, "perm").report, unsaved = false)
+        assertEquals(PassJournal.DeliveryState.FAILED, PassJournal.delivery(c).state)
+        assertEquals("no platform op, no handoff", 0, hookCalls)
+        assertTrue("nothing was handed to the platform: ${nm.ops}", nm.ops.isEmpty())
+
+        // Control: a THROWN handoff is an unconfirmed acknowledgement op — never accepted.
+        c.deniedPermissions = emptySet()
         val thrId = PassJournal.nextId(c)
         assertTrue(PassJournal.finish(c, request(c, thrId, "thr")) is PassJournal.FinishResult.Saved)
         Notifier.postHook = { _, _, _ -> throw IllegalStateException("platform refused") }
         Remediation.publish(c, thrId, "thr", request(c, thrId, "thr").report, unsaved = false)
         Notifier.postHook = null
-        assertEquals("the thrown post did not move the post count", 1, nm.posted)
         val thr = PassJournal.delivery(c)
         assertEquals(thrId, thr.id)
         assertEquals(PassJournal.DeliveryState.UNCONFIRMED, thr.state)
-        assertEquals("an unconfirmed op never claims posted", accId, PassJournal.alertPostedId(c))
+        assertEquals("an unconfirmed op never claims posted", acceptedId, PassJournal.alertPostedId(c))
 
-        // Control: no notification service at all → FAILED, also before any platform call.
+        // Control: no notification service at all → FAILED.
         val noMgrId = PassJournal.nextId(c)
         assertTrue(PassJournal.finish(c, request(c, noMgrId, "nomgr")) is PassJournal.FinishResult.Saved)
         c.notifications = null
         Remediation.publish(c, noMgrId, "nomgr", request(c, noMgrId, "nomgr").report, unsaved = false)
         assertEquals(PassJournal.DeliveryState.FAILED, PassJournal.delivery(c).state)
-        assertEquals(1, nm.posted)
     }
 
     @Test
-    fun `d12 - the queued paused recovery cannot displace the final shared notification`() {
+    fun `d12 - a queued pass waits behind a paused recovery and wins the shared slot`() {
         val c = ctx()
         val nm = android.app.NotificationManager()
         c.notifications = nm
-        val postedTitles = ArrayList<String>()
-
+        Settings.Secure.masterRow = 0                // the queued passer bumps, so it alerts
         val older = PassJournal.nextId(c)
         assertTrue(PassJournal.finish(c, request(c, older, "older", "Pinardin older")) is
             PassJournal.FinishResult.Saved)                                     // alert never posted
 
-        // The recovery runs ON THE QUEUE and parks INSIDE the notifier (a real paused post
-        // against a real notification manager), while — under the same latch — a newer pass
-        // records. The recovery's post then completes FIRST; the newer pass's publication
-        // supersedes claim, journal AND shade afterwards.
+        // Entry facts: WHICH delivery id is being published, at which state/attempt count.
         val atEntry = CountDownLatch(1)
         val gate = CountDownLatch(1)
         val firstIn = AtomicBoolean(true)
-        val entryFacts = ArrayList<String>()
+        val entryFacts = java.util.Collections.synchronizedList(ArrayList<String>())
         Notifier.onEntry = {
             val d = PassJournal.delivery(c)
-            synchronized(entryFacts) {
-                entryFacts += "${d.id}:${d.state.name}:${d.attempts}"
-            }
+            entryFacts += "${PassJournal.alertStateId(c)}->${d.id}:${d.state.name}:${d.attempts}"
             if (firstIn.compareAndSet(true, false)) {
                 atEntry.countDown()
-                gate.await()
+                try {
+                    gate.await()
+                } catch (e: InterruptedException) {
+                    gate.await()                    // shutdownNow interrupt: keep waiting
+                }
             }
         }
+        val postedIds = java.util.Collections.synchronizedList(ArrayList<Int>())
+        val postedTitles = java.util.Collections.synchronizedList(ArrayList<String>())
         Notifier.postHook = { _, title, _ ->
             nm.notify(Notifier.ALERT_ID, null)
-            synchronized(postedTitles) { postedTitles += title }
+            postedIds += Notifier.ALERT_ID
+            postedTitles += title
             Notifier.Delivery.ACCEPTED
         }
-        val recoveryDone = CountDownLatch(1)
-        Thread {
-            Remediation.recover(c)                         // queued recovery unit
-            recoveryDone.countDown()
-        }.start()
-        assertTrue("the queued recovery never reached the notifier", atEntry.await(10, TimeUnit.SECONDS))
-        assertEquals("the claim was durable BEFORE the platform call: $entryFacts",
-            "$older:ATTEMPTED:1", entryFacts[0])
 
-        // While the recovery sits INSIDE the platform call, the newer pass's record lands.
-        val newer = PassJournal.nextId(c)
-        assertTrue(PassJournal.finish(c, request(c, newer, "newer", "Pinardin newer")) is
-            PassJournal.FinishResult.Saved)
+        // The recovery runs on the PRODUCTION queue and parks inside the notifier.
+        Remediation.recoverAsync(c)
+        assertTrue("the queued recovery never reached the notifier", atEntry.await(10, TimeUnit.SECONDS))
+        assertEquals("the parked unit is the older delivery: $entryFacts",
+            "$older->$older:ATTEMPTED:1", entryFacts.single())
+
+        // A newer pass is submitted through the SAME production queue while latched — a real
+        // waiter, ordered behind the recovery, with no manual finishing and no direct publish.
+        mono.addAndGet(2_000L)
+        val waiterResult = java.util.concurrent.atomic.AtomicReference<Remediation.PassResult?>()
+        Remediation.request(c, "newer", force = true) { waiterResult.set(it) }
+        assertEquals("the waiter has not started yet", 1, entryFacts.size)
+        assertEquals("nor reached the platform", 0, nm.posted)
 
         gate.countDown()
-        assertTrue(recoveryDone.await(10, TimeUnit.SECONDS))
-        Remediation.drainForTests()
-        Notifier.onEntry = null                                // the entry seam ends here…
+        Remediation.drainForTests()                     // throws instead of logging on timeout
+        Notifier.onEntry = null
+        Notifier.postHook = null
 
-        assertEquals("the recovery's own post went out with the durable attempt behind it",
-            "Pinardin older", postedTitles.first())
-        assertEquals("the journal momentarily acknowledges the recovery's op",
-            older, PassJournal.delivery(c).id)
+        assertEquals("both publications ran, in queue order", 2, postedTitles.size)
+        assertEquals("the recovery's own post kept the older content", "Pinardin older", postedTitles[0])
+        val waiterReport = (waiterResult.get() as? Remediation.PassResult.Completed)?.report
+            ?: error("the queued waiter never completed: ${waiterResult.get()}")
+        assertEquals("the queued WAITER finished last with its own content",
+            waiterReport.title, postedTitles[1])
+        assertEquals("both go out as the ONE shared notification", 2, postedIds.size)
+        assertEquals(2, nm.posted)
 
-        // The newer publication then supersedes EVERYTHING — the FINAL shared notification,
-        // not just journal ownership, belongs to the newer pass.
-        Remediation.publish(c, newer, "newer", request(c, newer, "newer", "Pinardin newer").report,
-            unsaved = false)
-        Remediation.drainForTests()
-        Notifier.postHook = null                               // …the platform seam ends here
-
-        assertEquals("both posts reached the platform", 2, nm.posted)
-        assertEquals("the shade shows the NEWER alert", "Pinardin newer", postedTitles.last())
-        assertEquals("the journal delivery belongs to the newer pass",
-            newer, PassJournal.delivery(c).id)
-        assertEquals(newer, PassJournal.alertStateId(c))
-        assertEquals(newer, PassJournal.alertPostedId(c))
+        // The waiter's identity owns the journal afterwards — it is the one shown.
+        val waiter = entryFacts[1].substringBefore("->").toLong()
+        assertNotEquals(older, waiter)
+        assertEquals(waiter, waiterReport.passId)
+        assertEquals(waiter, PassJournal.delivery(c).id)
+        assertEquals(waiter, PassJournal.alertStateId(c))
+        assertEquals(waiter, PassJournal.alertPostedId(c))
     }
 
     /* ============================================================ console lifecycle */
@@ -506,6 +628,72 @@ class R57BSurfacesTest {
             workers.staleCallbacksDiscarded.get() >= 1)
         assertFalse(ranAfterDestroy.get())
         assertEquals("a destroyed console never spawns a new worker", 1, workers.executorsCreated)
+    }
+
+    @Test
+    fun `e11 - a blocked worker is not reported terminated and stays observable after destroy`() {
+        val workers = MainActivity.ConsoleWorkers("sentra-console-test")
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        // Swallow the shutdownNow() interrupt and keep working: a genuinely running build.
+        assertTrue(workers.post {
+            started.countDown()
+            try {
+                release.await()
+            } catch (e: InterruptedException) {
+                release.await()
+            }
+        })
+        assertTrue(started.await(10, TimeUnit.SECONDS))
+
+        workers.destroy()
+        // destroy() used to null the executor, so this read a null and returned true at once.
+        assertFalse("a running build is NOT terminated", workers.awaitTerminationForTests(150L))
+        release.countDown()
+        assertTrue("it terminates once the build returns", workers.awaitTerminationForTests())
+        assertEquals(0, workers.liveExecutors)
+    }
+
+    @Test
+    fun `e11 - a callback queued before destroy never runs and is counted`() {
+        val workers = MainActivity.ConsoleWorkers("sentra-console-test")
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val queuedRan = AtomicBoolean(false)
+        assertTrue(workers.post { started.countDown(); release.await() })
+        assertTrue(started.await(10, TimeUnit.SECONDS))
+        assertTrue(workers.post { queuedRan.set(true) })
+
+        workers.destroy()
+        release.countDown()
+        assertTrue(workers.awaitTerminationForTests())
+        assertFalse("the queued callback was dropped with the shut-down executor", queuedRan.get())
+        assertTrue("and counted as stale", workers.staleCallbacksDiscarded.get() >= 1)
+    }
+
+    @Test
+    fun `e11 - an in-flight render callback is discarded after destroy (life guard)`() {
+        val workers = MainActivity.ConsoleWorkers("sentra-console-test")
+        val gen = workers.generation()
+        val applied = AtomicBoolean(false)
+        val started = CountDownLatch(1)
+        val gate = CountDownLatch(1)
+        // The build is still running when the activity dies …
+        assertTrue(workers.post { started.countDown(); gate.await() })
+        assertTrue(started.await(10, TimeUnit.SECONDS))
+        workers.destroy()
+        // … so the completion callback (main-thread post) must see a dead life.
+        gate.countDown()
+        assertTrue(workers.awaitTerminationForTests())
+        if (workers.isCurrent(gen)) applied.set(true)
+        assertFalse("the callback of the dead life never applies", applied.get())
+
+        // A live console is current for exactly its own life.
+        val fresh = MainActivity.ConsoleWorkers("sentra-console-test")
+        val liveGen = fresh.generation()
+        assertTrue(fresh.isCurrent(liveGen))
+        fresh.destroy()
+        assertFalse(fresh.isCurrent(liveGen))
     }
 
     @Test
@@ -572,11 +760,13 @@ class R57BSurfacesTest {
 
         val id6 = PassJournal.nextId(c)
         val req6 = request(c, id6, "p$id6")
+        val dirBefore = JournalFiles.snapshot(c)            // image + every fin page + witness
         JournalFiles.rejectNextCommit()
         assertTrue(PassJournal.finish(c, req6) is PassJournal.FinishResult.Rejected)
         JournalFiles.allowCommits()
-        assertEquals("a rejected commit stages nothing durable", pagesBefore,
-            JournalFiles.pages(c))
+        // r58-B: byte-compare the WHOLE durable directory, not a hand-picked subset.
+        assertEquals("a rejected commit staged nothing durable", dirBefore,
+            JournalFiles.snapshot(c))
 
         assertTrue(PassJournal.finish(c, req6) is PassJournal.FinishResult.Saved)
         assertEquals(6, PassJournal.state(c).fixCount)

@@ -69,6 +69,16 @@ object Remediation {
     }
 
     /**
+     * r58-B (E9): every write of the pass-scoped uncertainty goes through the ONE monitor the
+     * console observation also holds, so a build can never sample the completion without the
+     * mark that belongs to it (the lost-warning interleaving). Callers already run on the
+     * single pass queue, so this orders against the reader only — it never serializes writers.
+     */
+    private fun markUnsaved(id: Long) {
+        synchronized(lock) { lastUnsavedPassId = id }
+    }
+
+    /**
      * r56-B (RM10) test seam: when set, every ADMITTED pass parks on this latch before its
      * body — the queue can be observed occupied, and a second caller a real waiter. Null in
      * production; reset by [resetForTests].
@@ -88,19 +98,19 @@ object Remediation {
 
     /** r57-B (D10) test seam: plant a pass-scoped unsaved mark directly. */
     fun markUnsavedForTests(id: Long) {
-        lastUnsavedPassId = id
+        synchronized(lock) { lastUnsavedPassId = id }
     }
 
     /**
-     * r57-B (D12) test seam: drain the ordered pass queue — every queued unit (recovery,
-     * parked pass, debounced caller) has fully finished before a fixture tears down, so no
-     * assertion races a still-running publication.
+     * r57-B (D12) → r58-B: drain the ordered pass queue — every queued unit (recovery, parked
+     * pass, debounced caller) has fully finished before a fixture tears down. A timeout FAILS
+     * the test instead of logging: a wedged queue used to let assertions run half-done.
      */
     fun drainForTests() {
         try {
             queue.submit {}.get(10, java.util.concurrent.TimeUnit.SECONDS)
         } catch (t: Throwable) {
-            Log.w(TAG, "queue drain interrupted", t)
+            throw AssertionError("pass queue did not drain within 10s", t)
         }
     }
 
@@ -109,7 +119,7 @@ object Remediation {
 
     private const val KEY_INTERRUPT_NOTED = "pass_interrupt_noted_id"   // mirror, owned by PassJournal
 
-    private val lock = Any()
+    internal val lock = Any()
 
     @Volatile
     private var lastRunMono = 0L
@@ -146,7 +156,11 @@ object Remediation {
 
     /** Distinct call results — a null can no longer mean both "debounced" and "interrupted". */
     sealed class PassResult {
-        data class Completed(val outcome: EnforceOutcome, override val report: Reporter.PassReport) : PassResult()
+        /**
+         * r58-B (E8): null when the answer is a STORED record (duplicate/conflict) — the incoming
+         * outcome no longer rides beside a report it did not produce.
+         */
+        data class Completed(val outcome: EnforceOutcome?, override val report: Reporter.PassReport) : PassResult()
         /** Debounced away: no pass ran, nothing changed. */
         object Skipped : PassResult()
         /** The caller stopped waiting; the queued pass may complete and credit on its own. */
@@ -285,7 +299,7 @@ object Remediation {
             kind = Reporter.Kind.STATUS_UNKNOWN,
             saved = false
         )
-        lastUnsavedPassId = -1L                      // no durable identity to scope to
+        markUnsaved(-1L)                             // no durable identity to scope to
         lastPassReport = report
         // Nothing durable can carry this pass, so the boot line is a separate (unbound) entry —
         // the only case where boot output does not ride a pass transaction.
@@ -608,7 +622,7 @@ object Remediation {
         Log.i(TAG, summary)
         return when (result) {
             is PassJournal.FinishResult.Saved -> {
-                lastUnsavedPassId = 0L                        // recorded; no uncertainty left
+                markUnsaved(0L)                               // recorded; no uncertainty left
                 lastPassReport = report
                 publish(app, passId, source, report, unsaved = false)
                 PassResult.Completed(finalized, report)
@@ -623,19 +637,19 @@ object Remediation {
             is PassJournal.FinishResult.Duplicate -> {
                 Log.i(TAG, "duplicate finalization of #$passId — the stored record stands")
                 val storedReport = reportFromStored(result.completion, report, saved = true)
-                lastUnsavedPassId = 0L                        // the record exists — reconcile done
+                markUnsaved(0L)                               // the record exists — reconcile done
                 lastPassReport = storedReport
-                PassResult.Completed(finalized, storedReport)
+                PassResult.Completed(null, storedReport)
             }
             // Same id, different payload: the stored record wins, nothing changes, and the
             // incoming payload is never published as if it had been recorded.
             is PassJournal.FinishResult.Conflict -> {
                 Log.w(TAG, "result conflicts with the stored record for #$passId")
                 val conflicted = reportFromStored(result.completion, report, saved = false)
-                lastUnsavedPassId = passId
+                markUnsaved(passId)
                 lastPassReport = conflicted
                 PassJournal.breakStableStreak(app)
-                PassResult.Completed(finalized, conflicted)
+                PassResult.Completed(null, conflicted)
             }
             is PassJournal.FinishResult.NotStarted -> {
                 Log.w(TAG, "result not recorded (${(result as PassJournal.FinishResult.NotStarted).reason})")
@@ -670,9 +684,9 @@ object Remediation {
                 Log.w(TAG, "result unconfirmed (${(result as PassJournal.FinishResult.Indeterminate).reason}); reconcile by id: $reconciled")
                 val outReport = report.copy(saved = recorded)
                 if (recorded) {
-                    lastUnsavedPassId = 0L
+                    markUnsaved(0L)
                 } else {
-                    lastUnsavedPassId = passId
+                    markUnsaved(passId)
                     PassJournal.breakStableStreak(app)
                 }
                 lastPassReport = outReport
@@ -698,7 +712,12 @@ object Remediation {
         incoming: Reporter.PassReport,
         saved: Boolean
     ): Reporter.PassReport {
-        val completion = stored ?: return Reporter.PassReport(
+        val kind = stored?.let { runCatching { Reporter.Kind.valueOf(it.kind) }.getOrNull() }
+        val action = stored?.let { runCatching { Reporter.Action.valueOf(it.action) }.getOrNull() }
+        // r58-B (E8): a record whose typed enum cannot be parsed is not usable evidence either —
+        // it answers with the same explicit unavailable report instead of borrowing the incoming
+        // outcome beside stored text the caller cannot classify.
+        if (stored == null || kind == null || action == null) return Reporter.PassReport(
             action = Reporter.Action.ALERT_ONLY,
             kind = Reporter.Kind.OTHER,
             title = "Pinardin — earlier pass already recorded",
@@ -708,17 +727,15 @@ object Remediation {
             passId = incoming.passId,
             saved = saved
         )
-        return incoming.copy(
-            kind = runCatching { Reporter.Kind.valueOf(completion.kind) }.getOrDefault(incoming.kind),
-            action = runCatching { Reporter.Action.valueOf(completion.action) }.getOrDefault(incoming.action),
-            title = completion.title,
-            body = completion.body,
-            // r57-A (D7): the stored record carries none of these — they must not be imported
-            // from the incoming call's claims.
-            qualification = "",
-            facts = emptyList(),
-            counts = "",
-            bootLine = "",
+        // r58-B (E8): rebuilt from the record FIELD BY FIELD — `incoming.copy` kept the incoming
+        // outcome's title-length claims and its identity. The stored record carries none of the
+        // counts/facts/qualification/boot output, so an empty value is the honest one.
+        return Reporter.PassReport(
+            action = action,
+            kind = kind,
+            title = stored.title,
+            body = stored.body,
+            passId = stored.id,
             saved = saved
         )
     }

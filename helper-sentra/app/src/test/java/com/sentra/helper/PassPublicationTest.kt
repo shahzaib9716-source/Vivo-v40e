@@ -315,8 +315,13 @@ class PassPublicationTest {
         Remediation.recover(c)
         assertEquals(PassJournal.MAX_DELIVERY_ATTEMPTS, PassJournal.delivery(c).attempts)
         Notifier.resetPublicationForTests()
+        // r58-B (E10): the rejected unit must attempt NOTHING — no platform post and no editor
+        // write — not merely leave the soft counter alone.
+        val writesBefore = Settings.Secure.writes
         Remediation.recover(c)
         assertNull("attempts are exhausted — no more reposts", Notifier.lastAttemptedAlert)
+        assertEquals("the refused recovery wrote nothing", writesBefore, Settings.Secure.writes)
+        assertEquals(PassJournal.MAX_DELIVERY_ATTEMPTS, PassJournal.delivery(c).attempts)
     }
 
     @Test

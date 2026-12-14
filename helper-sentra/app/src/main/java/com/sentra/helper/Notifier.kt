@@ -1,6 +1,7 @@
 package com.sentra.helper
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -58,18 +59,22 @@ object Notifier {
     var entryGate: java.util.concurrent.CountDownLatch? = null
 
     /**
-     * r57-B (D12): the observable PLATFORM HANDOFF. The JVM fixture fakes have a real
-     * notification manager, but the mockable android.jar cannot execute the real
-     * Notification.Builder chain (every chained framework setter returns null), which is why
-     * the old accepted-post fixtures recorded zero posts and an accidental UNCONFIRMED. The
-     * hook — installed by fixtures only, run INSIDE [alert] after the durable claim and the
-     * entry seams, before any decoration — is the platform boundary op itself: it posts
-     * through the (real) manager and returns the true outcome, so the accepted-post boundary,
-     * the exact post count and the UNCONFIRMED/FAILED controls are all real assertions.
-     * Null in production: the real decoration + NotificationManagerCompat path always runs.
+     * r57-B (D12) → r58-B (E10): the observable PLATFORM HANDOFF. The hook sits exactly where
+     * the notify call sits — at the END, after the eligibility checks (manager, allow-state,
+     * POST_NOTIFICATIONS) and after the decoration was attempted. A hook can therefore no
+     * longer "accept" a post that the real path would have refused, and the FAILED/UNCONFIRMED
+     * mapping is still exercised around it. Null in production.
      */
     @Volatile
     internal var postHook: ((Context, String, String) -> Delivery)? = null
+
+    /**
+     * r58-B (E10): the SDK level the POST_NOTIFICATIONS guard must assume. The mockable JVM
+     * jar reports SDK_INT 0, so the runtime-permission branch would otherwise never run in a
+     * fixture. Null = the real [android.os.Build.VERSION.SDK_INT].
+     */
+    @Volatile
+    internal var sdkIntForTests: Int? = null
 
     fun resetPublicationForTests() {
         lastAttemptedAlert = null
@@ -77,6 +82,19 @@ object Notifier {
         onEntry = null
         entryGate = null
         postHook = null
+        sdkIntForTests = null
+    }
+
+    /**
+     * Whether this app may post at all: the runtime guard is explicit because
+     * POST_NOTIFICATIONS is revocable on 33+ (a bare notify() would be a no-op we recorded as
+     * accepted). Extracted so the fixture can drive it at a chosen SDK level.
+     */
+    internal fun postPermissionGranted(context: Context): Boolean {
+        val sdk = sdkIntForTests ?: android.os.Build.VERSION.SDK_INT
+        if (sdk < 33) return true
+        return context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
     }
 
     fun ensureChannels(context: Context) {
@@ -132,15 +150,15 @@ object Notifier {
     }
 
     /** One-shot notice. [openSettings] deep-links the exact page that fixes it. */
+    // POST_NOTIFICATIONS is checked above via postPermissionGranted(); lint cannot follow the
+    // helper, and the SDK-int seam keeps that check testable off-device.
+    @SuppressLint("MissingPermission")
     fun alert(context: Context, title: String, text: String, openSettings: Boolean = true): Delivery {
         lastAttemptedAlert = title to text
         // r56-B (RM10) test seams: entry inspection + optional pause before any platform work.
         onEntry?.invoke()
         entryGate?.await()
         try {
-            // r57-B (D12): fixture-installed platform boundary op (see [postHook]) — INSIDE the
-            // guarded section, so a thrown platform op is the honest UNCONFIRMED, not a crash.
-            postHook?.let { hook -> return hook(context, title, text) }
             ensureChannels(context)
             val nm = try {
                 context.getSystemService(NotificationManager::class.java)
@@ -151,35 +169,37 @@ object Notifier {
                 Log.i(TAG, "no notification manager — alert only logged")
                 return Delivery.FAILED
             }
-            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+            // The manager is already in hand — ask IT (that is all the compat wrapper does), so
+            // the check stays real on device and exercisable by the fixture.
+            val allowed = try {
+                nm.areNotificationsEnabled()
+            } catch (t: Throwable) {
+                // An unreadable probe must not swallow the alert: fall through to the post.
+                Log.w(TAG, "notification allow-state unreadable", t)
+                true
+            }
+            if (!allowed) {
                 Log.i(TAG, "notifications disabled — alert only logged")
                 return Delivery.FAILED
             }
             // explicit revocable-permission check (POST_NOTIFICATIONS is runtime on 33+)
-            if (android.os.Build.VERSION.SDK_INT >= 33 &&
-                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
-                PackageManager.PERMISSION_GRANTED
-            ) {
+            if (!postPermissionGranted(context)) {
                 Log.i(TAG, "POST_NOTIFICATIONS not granted — alert only logged")
                 return Delivery.FAILED
             }
-            val intent = if (openSettings) Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            } else {
-                Intent(context, MainActivity::class.java).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+            // Decoration is ATTEMPTED before the handoff, so a decoration failure on a device is
+            // still an honest UNCONFIRMED. The mockable JVM jar cannot build a Notification
+            // (framework setters return null), hence the local guard rather than an exception.
+            val n = try {
+                buildAlert(context, title, text, openSettings)
+            } catch (t: Throwable) {
+                Log.w(TAG, "alert could not be decorated", t)
+                null
             }
-            val pi = PendingIntent.getActivity(
-                context, 1, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            )
-            val n = NotificationCompat.Builder(context, CHANNEL_ALERTS)
-                .setSmallIcon(android.R.drawable.stat_sys_warning)
-                .setContentTitle(title)
-                .setContentText(text)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-                .setContentIntent(pi)
-                .setAutoCancel(true)
-                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-                .build()
+            // r58-B (E10): the FINAL handoff — the fixture hook IS the notifier call here.
+            val hook = postHook
+            if (hook != null) return hook(context, title, text)
+            if (n == null) return Delivery.UNCONFIRMED
             NotificationManagerCompat.from(context).notify(ALERT_ID, n)
             return Delivery.ACCEPTED
         } catch (t: Throwable) {
@@ -187,6 +207,29 @@ object Notifier {
             Log.w(TAG, "alert failed", t)
             return Delivery.UNCONFIRMED
         }
+    }
+
+    /** The decoration chain, in its own function so the handoff can follow it. */
+    private fun buildAlert(
+        context: Context, title: String, text: String, openSettings: Boolean
+    ): Notification {
+        val intent = if (openSettings) Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        } else {
+            Intent(context, MainActivity::class.java).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        }
+        val pi = PendingIntent.getActivity(
+            context, 1, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        return NotificationCompat.Builder(context, CHANNEL_ALERTS)
+            .setSmallIcon(android.R.drawable.stat_sys_warning)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .build()
     }
 
     fun cancelAlert(context: Context): Delivery {
