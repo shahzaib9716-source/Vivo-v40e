@@ -33,15 +33,17 @@ class R60ABeginAndFlatMigrationTest : R60AHarness() {
     }
 
     @Test
-    fun `g5 - the owning context may re-begin its own reservation and keeps the lease`() {
+    fun `g5 - the owning context may re-begin its own reservation as an idempotent no-op`() {
         val c = ctx()
         val started = PassJournal.startPass(c, 1_000L) as PassJournal.StartResult.Started
+        val before = JournalFiles.snapshot(c)
 
         assertTrue("the authenticated owner retrigger is idempotent",
             PassJournal.begin(c, started.id, 2_000L))
+        assertEquals("the owner's own replay rewrites nothing", before, JournalFiles.snapshot(c))
         val marker = PassJournal.readStart(c)
         assertTrue(marker is PassJournal.Read.Present)
-        assertEquals("the owner's own stamp moved", 2_000L,
+        assertEquals("the original stamp stands", 1_000L,
             (marker as PassJournal.Read.Present).value.startedMs)
         assertTrue("the pass still completes under its own ownership",
             PassJournal.finish(c, request(c, started.id, "retrigger")) is PassJournal.FinishResult.Saved)

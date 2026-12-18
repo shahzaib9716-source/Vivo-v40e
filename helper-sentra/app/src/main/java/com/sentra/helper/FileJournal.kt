@@ -97,7 +97,7 @@ internal object FileJournal {
     /* ------------------------------------------------------------ IO results */
 
     sealed class Read {
-        data class Ok(val text: String) : Read()
+        class Ok(val text: String, val bytes: ByteArray) : Read()
         object Absent : Read()
         data class Unreadable(val reason: String) : Read()
     }
@@ -819,12 +819,16 @@ internal object FileJournal {
             pageShas: Map<Int, String>,
         ) {
             val image = readUtf8(File(where, IMAGE_NAME))
-            if (image !is Read.Ok || image.text != imageText) {
+            if (image !is Read.Ok ||
+                !image.bytes.contentEquals(imageText.toByteArray(StandardCharsets.UTF_8))
+            ) {
                 throw IOException("staged image does not read back")
             }
             if (witnessText != null) {
                 val witness = readUtf8(File(where, WITNESS_NAME))
-                if (witness !is Read.Ok || witness.text != witnessText) {
+                if (witness !is Read.Ok ||
+                    !witness.bytes.contentEquals(witnessText.toByteArray(StandardCharsets.UTF_8))
+                ) {
                     throw IOException("staged witness does not read back")
                 }
             }
@@ -858,7 +862,7 @@ internal object FileJournal {
             if (present != pageShas.keys) throw IOException("staged page set does not match the manifest")
             for ((page, sha) in pageShas) {
                 val r = readUtf8(File(where, pageName(page)))
-                if (r !is Read.Ok || sha256Hex(r.text) != sha) {
+                if (r !is Read.Ok || sha256Hex(r.bytes) != sha) {
                     throw IOException("staged page $page does not match the manifest")
                 }
             }
@@ -939,7 +943,17 @@ internal object FileJournal {
             } else {
                 val bytes = Files.readAllBytes(file.toPath())
                 PassJournal.Work.bytesRead.addAndGet(bytes.size.toLong())
-                Read.Ok(String(bytes, StandardCharsets.UTF_8))
+                // r61-C (H10): strict UTF-8 — malformed raw bytes never decode via replacement
+                // characters into a text whose hash happens to match an old witness.
+                val decoder = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                try {
+                    val text = decoder.decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+                    Read.Ok(text, bytes)
+                } catch (_: java.nio.charset.CharacterCodingException) {
+                    Read.Unreadable("malformed UTF-8: ${file.name}")
+                }
             }
         }
     } catch (t: Throwable) {

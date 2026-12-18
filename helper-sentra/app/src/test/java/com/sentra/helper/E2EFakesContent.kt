@@ -39,6 +39,14 @@ class FakePrefs : android.content.SharedPreferences {
     /** Every read that reached storage (guard included) — "the read really happened" is assertable. */
     var reads = 0
     /**
+     * r61-C (H9): asymmetric read fixtures. From the Nth per-key read on, contains() reports
+     * absent (a changed second lookup) / any getter fails (a lost second read).
+     */
+    var containsAbsentFromCall: Map<String, Int> = emptyMap()
+    var failReadFromCall: Map<String, Int> = emptyMap()
+    private val readCallCounts = HashMap<String, Int>()
+    private val containsCallCounts = HashMap<String, Int>()
+    /**
      * Starting at this attempted-commit INDEX, every SECOND commit attempt fails (odd
      * offsets): the claim/acknowledgement alternation, so a durable claim can never be
      * confirmed. Counts ATTEMPTS — a rejected commit still burns its slot, exactly like
@@ -49,24 +57,46 @@ class FakePrefs : android.content.SharedPreferences {
 
     private fun guardRead(key: String) {
         reads++
+        val n = (readCallCounts[key] ?: 0) + 1
+        readCallCounts[key] = n
         if (failNextReadOnce) {
             failNextReadOnce = false
             throw IllegalStateException("storage read failed")
         }
         if (key == failReadsForKey) throw IllegalStateException("storage read failed")
+        val failFrom = failReadFromCall[key]
+        if (failFrom != null && n >= failFrom) throw IllegalStateException("storage read failed")
     }
 
     private fun writable(): android.content.SharedPreferences.Editor =
         if (failWrites) throw IllegalStateException("storage unavailable") else Editor()
 
-    override fun getAll(): MutableMap<String, *> = LinkedHashMap(data as Map<String, Any>)
+    override fun getAll(): MutableMap<String, *> {
+        reads++
+        if (failNextReadOnce) {
+            failNextReadOnce = false
+            throw IllegalStateException("storage read failed")
+        }
+        val out = LinkedHashMap<String, Any>()
+        val broken = failReadsForKey
+        for ((k, v) in data) {
+            // A persistent per-key fault is an UNREADABLE raw value for that key only.
+            out[k] = if (k == broken) Any() else v
+        }
+        if (broken != null && broken !in out) out[broken] = Any()
+        return out
+    }
     override fun getString(key: String, def: String?): String? {
         guardRead(key)
         val stored = data[key] ?: return def
         return stored as? String ?: throw ClassCastException("wrong type for $key")
     }
     override fun getStringSet(key: String, def: MutableSet<String>?): MutableSet<String>? = def
-    override fun getInt(key: String, def: Int): Int = (data[key] as? Int) ?: def
+    override fun getInt(key: String, def: Int): Int {
+        guardRead(key)
+        val stored = data[key] ?: return def
+        return stored as? Int ?: throw ClassCastException("wrong type for $key")
+    }
     override fun getLong(key: String, def: Long): Long {
         guardRead(key)
         val stored = data[key] ?: return def
@@ -80,6 +110,10 @@ class FakePrefs : android.content.SharedPreferences {
     }
     override fun contains(key: String): Boolean {
         guardRead(key)
+        val n = (containsCallCounts[key] ?: 0) + 1
+        containsCallCounts[key] = n
+        val absentFrom = containsAbsentFromCall[key]
+        if (absentFrom != null && n >= absentFrom) return false
         return data.containsKey(key)
     }
     override fun edit(): android.content.SharedPreferences.Editor = writable()

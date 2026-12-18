@@ -362,9 +362,19 @@ object PassJournal {
     private val ownerLock = Any()
     private var processEpoch = 0
     private val localOwnerTokens: MutableSet<String> = ConcurrentHashMap.newKeySet()
-    private data class ContextOwner(val epoch: Int, val token: String, val dirKey: String)
-    private val contextOwners = Collections.synchronizedMap(
-        WeakHashMap<Context, ContextOwner>()
+    /** r61-C (H8): one owner handle per reservation (never the Context as credential). */
+    private data class ReservationOwner(
+        val epoch: Int,
+        val token: String,
+        val id: Long,
+        val dirKey: String
+    )
+    private val contextReservations = Collections.synchronizedMap(
+        WeakHashMap<Context, MutableMap<String, ReservationOwner>>()
+    )
+    /** Tokens whose durable lease removal commit failed — retried safely by the same Context. */
+    private val pendingReleaseTokens = Collections.synchronizedMap(
+        WeakHashMap<Context, MutableMap<String, String>>()
     )
     private val flightContexts = ConcurrentHashMap<Long, Context>()
 
@@ -456,42 +466,100 @@ object PassJournal {
         synchronized(sharedMap(JVM_OWNER_REGISTRY)) {
             sharedMap(JVM_OWNER_REGISTRY).remove(ownerKey(held.dir, token))
         }
+        localOwnerTokens.remove(token)
     }
 
-    private fun ownerFor(context: Context, dir: File): OwnerResult = synchronized(ownerLock) {
-        val key = dirKey(dir)
-        val existing = contextOwners[context]
-        if (existing != null && existing.epoch == processEpoch && existing.dirKey == key) {
-            val held = heldOwnerLocks[existing.token]
-            if (held != null && ensureOwnerDirectory(dir) == null) {
-                synchronized(sharedMap(JVM_OWNER_REGISTRY)) {
-                    sharedMap(JVM_OWNER_REGISTRY)[ownerKey(dir, existing.token)] = "held"
+    private fun handleKey(dir: File, id: Long): String = "${dirKey(dir)}#$id"
+
+    /** Acquire (or reuse) THIS Context's own owner handle for one reservation [id]. */
+    private fun acquireOwnerHandle(context: Context, dir: File, id: Long): OwnerResult =
+        synchronized(ownerLock) {
+            val key = dirKey(dir)
+            val hkey = "${key}#$id"
+            val existing = contextReservations[context]?.get(hkey)
+            if (existing != null && existing.epoch == processEpoch && existing.dirKey == key) {
+                val held = heldOwnerLocks[existing.token]
+                if (held != null && ensureOwnerDirectory(dir) == null) {
+                    synchronized(sharedMap(JVM_OWNER_REGISTRY)) {
+                        sharedMap(JVM_OWNER_REGISTRY)[ownerKey(dir, existing.token)] = "held"
+                    }
+                    return OwnerResult.Acquired(existing.token)
                 }
-                return OwnerResult.Acquired(existing.token)
+                releaseOwnerLock(existing.token)
+                contextReservations[context]?.remove(hkey)
             }
-            releaseOwnerLock(existing.token)
-            localOwnerTokens.remove(existing.token)
-            contextOwners.remove(context)
+            val token = "${android.os.Process.myPid()}-${UUID.randomUUID()}"
+            return when (val acquired = acquireOwnerLock(dir, token)) {
+                is OwnerResult.Acquired -> {
+                    localOwnerTokens.add(token)
+                    contextReservations.getOrPut(context) { HashMap() }[hkey] =
+                        ReservationOwner(processEpoch, token, id, key)
+                    pendingReleaseTokens[context]?.remove(hkey)
+                    acquired
+                }
+                is OwnerResult.Failed -> acquired
+            }
         }
-        val token = "${android.os.Process.myPid()}-${UUID.randomUUID()}"
-        return when (val acquired = acquireOwnerLock(dir, token)) {
-            is OwnerResult.Acquired -> {
-                localOwnerTokens.add(token)
-                contextOwners[context] = ContextOwner(processEpoch, token, key)
-                acquired
+
+    /** The per-reservation token only if THIS context holds its live lock in this exact dir. */
+    private fun existingOwnerHandle(context: Context, dir: File, id: Long): String? =
+        synchronized(ownerLock) {
+            val key = dirKey(dir)
+            val hkey = "${key}#$id"
+            val existing = contextReservations[context]?.get(hkey) ?: return null
+            if (existing.epoch != processEpoch || existing.dirKey != key) return null
+            val held = heldOwnerLocks[existing.token] ?: return null
+            if (dirKey(held.dir) != key) return null
+            if (ensureOwnerDirectory(dir) != null) return null
+            synchronized(sharedMap(JVM_OWNER_REGISTRY)) {
+                sharedMap(JVM_OWNER_REGISTRY)[ownerKey(dir, existing.token)] = "held"
             }
-            is OwnerResult.Failed -> acquired
+            existing.token
+        }
+
+    /** Close the local handle for [id] (if any) and return its token. */
+    private fun closeOwnerHandle(context: Context, dir: File, id: Long): String? =
+        synchronized(ownerLock) {
+            val key = dirKey(dir)
+            val hkey = "${key}#$id"
+            val map = contextReservations[context] ?: return null
+            val existing = map.remove(hkey) ?: return null
+            releaseOwnerLock(existing.token)
+            if (existing.epoch == processEpoch && existing.dirKey == key) existing.token else null
+        }
+
+    private fun clearPendingRelease(context: Context, key: String) {
+        synchronized(ownerLock) {
+            pendingReleaseTokens[context]?.remove(key)
         }
     }
 
-    /** The token only if THIS context already holds a valid lock in this exact journal dir. */
-    private fun existingOwnerToken(context: Context, dir: File): String? {
+    /** After a durable commit, close handles whose reservation concluded in that commit. */
+    private fun releaseConcludedHandles(
+        context: Context,
+        dir: File,
+        before: Snap,
+        after: Snap
+    ) {
+        val ids = (before.ownership.keys - after.ownership.keys) + (after.retired - before.retired)
+        if (ids.isEmpty()) return
+        for (id in ids) {
+            flightContexts.remove(id)
+            if (inFlightId == id) inFlightId = 0L
+        }
         val key = dirKey(dir)
-        val existing = contextOwners[context] ?: return null
-        if (existing.epoch != processEpoch || existing.dirKey != key) return null
-        val held = heldOwnerLocks[existing.token] ?: return null
-        if (dirKey(held.dir) != key) return null
-        return if (ensureOwnerDirectory(dir) == null) existing.token else null
+        synchronized(ownerLock) {
+            val map = contextReservations[context] ?: return
+            for (id in ids) {
+                val hkey = "${key}#$id"
+                val handle = map[hkey] ?: continue
+                val oldLease = before.ownership[id]
+                if (oldLease == null || oldLease.token == handle.token || id in after.retired) {
+                    map.remove(hkey)
+                    releaseOwnerLock(handle.token)
+                }
+            }
+        }
     }
 
     private fun tokenAlive(dir: File, token: String): Boolean {
@@ -576,17 +644,41 @@ object PassJournal {
 
     /** Explicit owner termination: drop this owner's durable lease for [id]. */
     fun releaseOwnership(context: Context, id: Long): Boolean {
+        if (inFlightId == id) inFlightId = 0L
+        flightContexts.remove(id)
         return when (val outer = FileJournal.withSession(context) { session ->
-            val token = when (val owner = ownerFor(context, session.dir)) {
-                is OwnerResult.Acquired -> owner.token
-                is OwnerResult.Failed -> return@withSession false
+            val key = handleKey(session.dir, id)
+            val (handleToken, pendingToken) = synchronized(ownerLock) {
+                val handle = contextReservations[context]?.get(key)
+                    ?.takeIf { it.epoch == processEpoch && it.dirKey == dirKey(session.dir) }
+                    ?.token
+                handle to pendingReleaseTokens[context]?.get(key)
+            }
+            val token = handleToken ?: pendingToken
+            // Abandon execution immediately: the handle is closed even when the durable lease
+            // removal commit fails, and a retry uses the remembered token.
+            closeOwnerHandle(context, session.dir, id)
+            if (token == null) return@withSession true
+            if (handleToken != null) {
+                synchronized(ownerLock) {
+                    pendingReleaseTokens.getOrPut(context) { HashMap() }[key] = handleToken
+                }
             }
             when (val load = loadState(context, session)) {
                 is Load.Ok -> {
-                    val lease = load.state.ownership[id] ?: return@withSession true
-                    if (lease.token != token) return@withSession true
+                    val lease = load.state.ownership[id] ?: run {
+                        clearPendingRelease(context, key)
+                        return@withSession true
+                    }
+                    if (lease.token != token) {
+                        clearPendingRelease(context, key)
+                        return@withSession true
+                    }
                     val next = load.state.copy(ownership = load.state.ownership - id)
-                    commit(context, session, load, next) == Tx.Saved
+                    if (commit(context, session, load, next) == Tx.Saved) {
+                        clearPendingRelease(context, key)
+                        true
+                    } else false
                 }
                 else -> false
             }
@@ -604,7 +696,8 @@ object PassJournal {
         synchronized(ownerLock) {
             processEpoch++
             localOwnerTokens.clear()
-            contextOwners.clear()
+            contextReservations.clear()
+            pendingReleaseTokens.clear()
             for (token in heldOwnerLocks.keys.toList()) releaseOwnerLock(token)
         }
         flightContexts.clear()
@@ -635,14 +728,15 @@ object PassJournal {
                 Load.Unreadable -> StartResult.Refused("journal unreadable")
                 is Load.Invalid -> StartResult.Refused(load.reason)
                 is Load.Ok -> {
-                    // r61-A (H4): acquiring the durable owner lock is a typed prerequisite of
-                    // START; no lock ⇒ no reserved identity, no state mutation.
-                    val ownerToken = when (val owner = ownerFor(context, session.dir)) {
+                    if (!trustPages(load.state)) return@withSession StartResult.Refused("fin evidence invalid")
+                    val id = allocate(load.state)
+                        ?: return@withSession StartResult.Refused("ordering state unreadable")
+                    // r61-A (H4) / r61-C (H8): acquiring a per-reservation owner handle is a
+                    // typed prerequisite of START; no handle ⇒ no reserved identity.
+                    val ownerToken = when (val owner = acquireOwnerHandle(context, session.dir, id)) {
                         is OwnerResult.Acquired -> owner.token
                         is OwnerResult.Failed -> return@withSession StartResult.Refused(owner.reason)
                     }
-                    val id = allocate(load.state)
-                        ?: return@withSession StartResult.Refused("ordering state unreadable")
                     // r56-A (RM6): the START itself reserves ORDERING durably — boot/seq/last
                     // advance in the SAME commit as the marker, so even a store that loses the
                     // marker cannot hand the id out twice, and a second writer on the same
@@ -668,8 +762,31 @@ object PassJournal {
                             markInFlight(context, id)
                             StartResult.Started(id, startedMs)
                         }
-                        Tx.Rejected -> StartResult.Refused("start not durable")
-                        is Tx.Indeterminate -> StartResult.Refused("start unconfirmed")
+                        Tx.Rejected -> {
+                            closeOwnerHandle(context, session.dir, id)
+                            StartResult.Refused("start not durable")
+                        }
+                        is Tx.Indeterminate -> {
+                            // r61-C (H8): reconcile the indeterminate START by proposed id
+                            // BEFORE returning. If it landed, abandon/retire it (no execution
+                            // follows a Refused result); either way its owner handle is closed
+                            // so the reservation can never be stranded live in this process.
+                            val after = loadState(context, session)
+                            if (after is Load.Ok) {
+                                val st2 = after.state
+                                val landed = (st2.pending?.id == id || id in st2.reserved) &&
+                                    (st2.ownership[id]?.token == ownerToken ||
+                                        st2.ownership[id] == null)
+                                if (landed) {
+                                    val abandoned = abandonIds(st2, setOf(id), nowMs())
+                                    if (abandoned !== st2) {
+                                        commit(context, session, after, abandoned)
+                                    }
+                                }
+                            }
+                            closeOwnerHandle(context, session.dir, id)
+                            StartResult.Refused("start unconfirmed")
+                        }
                     }
                 }
             }
@@ -757,11 +874,7 @@ object PassJournal {
         when (val outer = FileJournal.withSession(context) { session ->
             when (val load = loadState(context, session)) {
                 is Load.Ok -> {
-                    // r61-A (H4): owner-lock acquisition is a typed prerequisite of begin.
-                    val ownerToken = when (val owner = ownerFor(context, session.dir)) {
-                        is OwnerResult.Acquired -> owner.token
-                        is OwnerResult.Failed -> return@withSession false
-                    }
+                    if (!trustPages(load.state)) return@withSession false
                     // r59-A (F3): RECONCILE FIRST — the requested identity is validated against
                     // the state the transaction will actually commit, never against a snapshot
                     // whose dead reservation is still listed as active.
@@ -771,15 +884,26 @@ object PassJournal {
                         Log.w(TAG, "begin #$id refused: $why")
                         return@withSession false
                     }
-                    // r60-A (G5): an ACTIVE reservation belongs to its owner. Only an explicitly
-                    // authenticated idempotent retrigger (the SAME owner token) may replace a
-                    // live owner's START stamp; a second context must not steal a paused pass.
+                    // r60-A (G5) / r61-C (H8): an ACTIVE reservation belongs to its own
+                    // per-reservation owner handle. A foreign live owner is fenced; the SAME
+                    // owner's replay is an idempotent no-op (no stamp rewrite, no bytes moved).
                     val lease = reconciled.ownership[id]
-                    if (reconciled.pending?.id == id && lease != null &&
-                        ownerLive(reconciled, id, session.dir) && lease.token != ownerToken
-                    ) {
+                    val leaseLive = lease != null && ownerLive(reconciled, id, session.dir)
+                    val myToken = existingOwnerHandle(context, session.dir, id)
+                    if (leaseLive && (myToken == null || lease!!.token != myToken)) {
                         Log.w(TAG, "begin #$id refused: a live owner holds the reservation")
                         return@withSession false
+                    }
+                    if (leaseLive && reconciled.pending?.id == id) {
+                        return@withSession if (reconciled == load.state) true
+                        else commit(context, session, load, reconciled) == Tx.Saved
+                    }
+                    // r61-A (H4): owner-handle acquisition is a typed prerequisite of begin.
+                    val ownerToken = myToken ?: when (
+                        val owner = acquireOwnerHandle(context, session.dir, id)
+                    ) {
+                        is OwnerResult.Acquired -> owner.token
+                        is OwnerResult.Failed -> return@withSession false
                     }
                     val next = reconciled.copy(
                         boot = id / BOOT_SPAN, seq = id % BOOT_SPAN, lastId = id,
@@ -792,7 +916,17 @@ object PassJournal {
                         startMalformed = false,
                         reserved = reconciled.reserved + id
                     )
-                    commit(context, session, load, next) == Tx.Saved
+                    when (commit(context, session, load, next)) {
+                        Tx.Saved -> true
+                        Tx.Rejected -> {
+                            if (myToken == null) closeOwnerHandle(context, session.dir, id)
+                            false
+                        }
+                        is Tx.Indeterminate -> {
+                            if (myToken == null) closeOwnerHandle(context, session.dir, id)
+                            false
+                        }
+                    }
                 }
                 else -> false
             }
@@ -905,6 +1039,7 @@ object PassJournal {
                 )
             }
             val st = load.state
+            if (!trustPages(st)) return@withSession FinishResult.Rejected("fin evidence invalid")
             val pending = st.pending
             // Durable duplicate/conflict evidence first, then adopted legacy evidence.
             // r57-A (D6): the digest is VERSIONED. A mismatch between two digests of a COMPARABLE
@@ -950,7 +1085,7 @@ object PassJournal {
             // r60-B (G9): FENCE ON THE DURABLE OWNER — a foreign context may take over only
             // once the recorded owner is dead. Elapsed time never strips a live owner's pass.
             val lease = st.ownership[req.id]
-            val myToken = existingOwnerToken(context, session.dir)
+            val myToken = existingOwnerHandle(context, session.dir, req.id)
             if (lease != null && lease.token != myToken && ownerLive(st, req.id, session.dir)) {
                 Log.w(TAG, "finish #${req.id} refused: a live owner holds the reservation")
                 return@withSession FinishResult.NotStarted("pass #${req.id} is owned by a live owner")
@@ -1225,10 +1360,17 @@ object PassJournal {
     private fun notice(st: Snap, nowMs: Long, dir: File): Snap {
         val ids = abandonedIds(st, dir)
         if (ids.isEmpty()) return st
+        return abandonIds(st, ids, nowMs)
+    }
+
+    /** Retire [ids] in ONE irreversible move (history evidence + active → retired + ownership). */
+    private fun abandonIds(st: Snap, ids: Collection<Long>, nowMs: Long): Snap {
+        if (ids.isEmpty()) return st
         if (!st.historyKnown) return st                       // no evidence ⇒ no acknowledgement
+        val retiredIds = ids.toSet()
         var history = st.history
         var noted = st.interruptNoted
-        for (id in ids) {
+        for (id in retiredIds) {
             val stamp = if (st.pending?.id == id) stampOrUnknown(st.pending.startedMs) else "time unknown"
             history = RingLog.append(history, RingLog.line(
                 nowMs, "startup",
@@ -1240,11 +1382,11 @@ object PassJournal {
             history = history,
             interruptNoted = noted,
             // E2: the retirement is one move: out of active membership, into the evidence set.
-            reserved = st.reserved - ids,
-            retired = st.retired + ids,
-            ownership = st.ownership - ids,
-            pending = if (st.pending != null && st.pending.id in ids) null else st.pending,
-            startMalformed = if (st.pending != null && st.pending.id in ids) false else st.startMalformed,
+            reserved = st.reserved - retiredIds,
+            retired = st.retired + retiredIds,
+            ownership = st.ownership - retiredIds,
+            pending = if (st.pending != null && st.pending.id in retiredIds) null else st.pending,
+            startMalformed = if (st.pending != null && st.pending.id in retiredIds) false else st.startMalformed,
             // r54-b: an interruption ends the stable streak — the next healthy pass is
             // recorded even if it lands inside the throttle window.
             lastHealth = null,
@@ -1324,6 +1466,7 @@ object PassJournal {
         val outer = FileJournal.withSession<StoredReconcile>(context) { session ->
             val load = loadState(context, session)
             if (load !is Load.Ok) return@withSession StoredReconcile.Unavailable
+            if (!trustPages(load.state)) return@withSession StoredReconcile.Unavailable
             val st = load.state
             val stored = st.completed
             if (durabilityUnconfirmed(cause) &&
@@ -1371,6 +1514,26 @@ object PassJournal {
 
     /** Load (never mutate) the authoritative state; null = unreadable/invalid. */
     private fun snapshotOf(context: Context): Snap? = observe(context).snap
+
+    /**
+     * r61-C (H10): the trusted page-validation boundary — every manifest page is materialized
+     * and re-verified (bytes, count, sha, ownership, uniqueness, digests) before a state may
+     * authorize recovery/publication or a commit. Lazy dashboard reads stay bounded.
+     */
+    private fun trustedSnapshotOf(context: Context): Snap? =
+        when (val outer = FileJournal.withSession(context) { session ->
+            val load = loadState(context, session)
+            if (load is Load.Ok && trustPages(load.state)) load.state else null
+        }) {
+            is FileJournal.SessionResult.Locked -> outer.value
+            is FileJournal.SessionResult.Unavailable -> null
+        }
+
+    private fun trustPages(state: Snap): Boolean = try {
+        state.fin.verifyAll()
+    } catch (_: Throwable) {
+        false
+    }
 
     /**
      * r56-B (RM8): the journal state and the process-global in-flight id are captured as ONE
@@ -1756,6 +1919,9 @@ object PassJournal {
                 else -> return@withSession DeliveryClaim.Unreadable("ordering state unreadable")
             }
             val st = load.state
+            if (!trustPages(st)) {
+                return@withSession DeliveryClaim.Unreadable("fin evidence invalid")
+            }
             if (id <= 0L) return@withSession DeliveryClaim.Publish   // identity-less diagnostic
             // r59-A (F6): authorization needs COMPLETE evidence. An unreadable finalized-id
             // set (dedup=0) or an id this store never issued cannot authorize a claim: the
@@ -1834,6 +2000,7 @@ object PassJournal {
             val load = loadState(context, session)
             if (load !is Load.Ok) return@withSession
             val st = load.state
+            if (!trustPages(st)) return@withSession
             // r60-A (G7): an acknowledgement is evidence about a REAL, issued identity. It is
             // never recorded over incomplete dedup/history evidence nor for an identity this
             // store never handed out — that is how a false FAILED warning used to be
@@ -1879,7 +2046,7 @@ object PassJournal {
      * delivered-marker write keeps failing no longer retries the same alert forever.
      */
     fun pendingAlert(context: Context): Completion? {
-        val st = snapshotOf(context) ?: return null
+        val st = trustedSnapshotOf(context) ?: return null
         // r60-A (G7): recovery is a claim boundary — complete history and dedup evidence are
         // REQUIRED. Separator-only or unknown history authorizes NO platform call at all.
         if (!st.historyKnown || !st.dedupKnown) return null
@@ -1912,7 +2079,7 @@ object PassJournal {
      */
     internal fun deliveryStillAuthorized(context: Context, id: Long): Boolean {
         if (id <= 0L) return true                     // identity-less diagnostic: no state
-        val st = snapshotOf(context) ?: return false
+        val st = trustedSnapshotOf(context) ?: return false
         if (!st.historyKnown || !st.dedupKnown) return false
         if (st.deliveryDiagnostic != null) return false
         val role = deliveryRole(st, id) ?: return false
@@ -1947,6 +2114,15 @@ object PassJournal {
      * confirmed journal.
      */
     private fun commit(context: Context, session: FileJournal.Session, load: Load.Ok, next: Snap): Tx {
+        // r61-C (H10): a known-invalid page can never be carried into a new (Saved) generation.
+        if (!trustPages(load.state)) {
+            Log.w(TAG, "commit refused: existing fin page evidence invalid")
+            return Tx.Rejected
+        }
+        if (!trustPages(next)) {
+            Log.w(TAG, "commit refused: candidate fin page evidence invalid")
+            return Tx.Rejected
+        }
         // r59-A (F5): the SAME central validator the loader runs gates the commit — an
         // invalid candidate never reaches the filesystem (no image, no page, no witness).
         val invalid = validateCandidate(next, next.fin)
@@ -1966,6 +2142,7 @@ object PassJournal {
         return when (val w = session.commit(encoded, pageWrites, shas, load.generation)) {
             is FileJournal.Write.Saved -> {
                 mirrorLegacyCopies(context, next)
+                releaseConcludedHandles(context, session.dir, load.state, next)
                 Tx.Saved
             }
             is FileJournal.Write.Rejected -> {
@@ -2013,18 +2190,21 @@ object PassJournal {
 
     internal fun parseFinPage(payload: String): Map<Long, String> {
         val out = LinkedHashMap<Long, String>()
-        for (line in payload.split('\n')) {
-            if (line.isEmpty()) continue
-            val i = line.indexOf(':')
-            val id = if (i > 0) line.substring(0, i).toLongOrNull() else null
-            val digest = if (i > 0) line.substring(i + 1) else null
-            if (id == null || id <= 0L || digest.isNullOrEmpty()) {
-                throw IllegalArgumentException("malformed fin page entry")
-            }
-            Work.entriesParsed.incrementAndGet()
-            // r59-A (F5): duplicate ids are a contradiction, not a last-write-wins update.
-            if (out.put(id, digest) != null) {
-                throw IllegalArgumentException("duplicate fin page entry #$id")
+        if (payload.isNotEmpty()) {
+            for (line in payload.split('\n')) {
+                if (line.isEmpty()) throw IllegalArgumentException("malformed fin page entry")
+                val i = line.indexOf(':')
+                val idText = if (i > 0) line.substring(0, i) else null
+                val id = canonicalUnsignedLong(idText)?.takeIf { it > 0L }
+                val digest = if (i > 0) line.substring(i + 1) else null
+                if (id == null || digest.isNullOrEmpty() || !digestValid(digest)) {
+                    throw IllegalArgumentException("malformed fin page entry")
+                }
+                Work.entriesParsed.incrementAndGet()
+                // r59-A (F5): duplicate ids are a contradiction, not a last-write-wins update.
+                if (out.put(id, digest) != null) {
+                    throw IllegalArgumentException("duplicate fin page entry #$id")
+                }
             }
         }
         return out
@@ -2096,7 +2276,7 @@ object PassJournal {
         // Pre-r59 flat layout (generation 0, written by the pinned 414152b release): the image
         // directly in the journal directory, OWUHED by its v1 witness and modulo-32 pages.
         return when (val image = session.readLegacyImage()) {
-            is FileJournal.Read.Ok -> decodePredecessorFlat(session, image.text)
+            is FileJournal.Read.Ok -> decodePredecessorFlat(session, image.text, image.bytes)
             is FileJournal.Read.Unreadable -> Load.Unreadable
             FileJournal.Read.Absent -> when (val witness = session.readLegacyWitness()) {
                 // E6: a WITNESS without the image means the store WAS initialized and the
@@ -2128,11 +2308,16 @@ object PassJournal {
      * entries on 32 MODULO shards and vouched for the image with a `witness v1` (image digest
      * only). The block decoder refuses those pages, so a completed journal from the last
      * build could not be opened at all. This decoder verifies the v1 witness and the image
-     * digest under the predecessor's original rules, accepts modulo-32 page ownership (and
-     * the already-compatible block page when they coincide), and REPARTITIONS the entries
-     * into the block layout in memory — the next commit publishes it as one generation.
+     * digest under the predecessor's original rules, accepts modulo-32 page ownership
+     * EXCLUSIVELY (no mixed/block ownership; block pages arrived with the v2 generation
+     * layout), and REPARTITIONS the entries into the block layout in memory — the next commit
+     * publishes it as one generation.
      */
-    private fun decodePredecessorFlat(session: FileJournal.Session, imageText: String): Load {
+    private fun decodePredecessorFlat(
+        session: FileJournal.Session,
+        imageText: String,
+        imageBytes: ByteArray
+    ): Load {
         val witnessText = when (val w = session.readLegacyWitness()) {
             is FileJournal.Read.Ok -> w.text
             is FileJournal.Read.Unreadable -> return Load.Unreadable
@@ -2140,7 +2325,7 @@ object PassJournal {
         }
         val witnessSha = parsePredecessorWitness(witnessText)
             ?: return Load.Invalid("predecessor witness malformed")
-        if (FileJournal.sha256Hex(imageText) != witnessSha) {
+        if (FileJournal.sha256Hex(imageBytes) != witnessSha) {
             return Load.Invalid("predecessor image does not match its witness")
         }
         return decodeWithPages(session, null, imageText, witness = null, predecessorOwnership = true)
@@ -2151,8 +2336,10 @@ object PassJournal {
         val lines = text.split('\n')
         if (lines.size != 3 || lines[0] != "witness v1") return null
         if (!lines[1].startsWith("rev=")) return null
-        if (lines[1].removePrefix("rev=").toLongOrNull()?.takeIf { it >= 0L } == null) return null
-        val sha = lines[2].removePrefix("sha=").takeIf { lines[2].startsWith("sha=") } ?: return null
+        val rev = lines[1].removePrefix("rev=")
+        if (!CANONICAL_UINT.matches(rev) || rev.toLongOrNull() == null) return null
+        if (!lines[2].startsWith("sha=")) return null
+        val sha = lines[2].removePrefix("sha=")
         return sha.takeIf { SHA256_HEX.matches(it) }
     }
 
@@ -2166,25 +2353,25 @@ object PassJournal {
      * load. A generation that exists is a committed generation; it is never patched up.
      */
     private fun decodeGeneration(session: FileJournal.Session, generation: Long): Load {
-        val witnessText = when (val w = session.readWitness(generation)) {
-            is FileJournal.Read.Ok -> w.text
+        val witnessRead = when (val w = session.readWitness(generation)) {
+            is FileJournal.Read.Ok -> w
             is FileJournal.Read.Unreadable -> return Load.Unreadable
             FileJournal.Read.Absent -> return Load.Invalid("witness missing for generation $generation")
         }
-        val witness = parseWitness(witnessText)
+        val witness = parseWitness(witnessRead.text, witnessRead.bytes)
             ?: return Load.Invalid("witness malformed for generation $generation")
         if (witness.generation != generation) {
             return Load.Invalid("witness generation ${witness.generation} does not match $generation")
         }
-        val imageText = when (val r = session.readImage(generation)) {
-            is FileJournal.Read.Ok -> r.text
+        val imageRead = when (val r = session.readImage(generation)) {
+            is FileJournal.Read.Ok -> r
             is FileJournal.Read.Unreadable -> return Load.Unreadable
             FileJournal.Read.Absent -> return Load.Invalid("journal image deleted (generation $generation)")
         }
-        if (FileJournal.sha256Hex(imageText) != witness.imageSha) {
+        if (FileJournal.sha256Hex(imageRead.bytes) != witness.imageSha) {
             return Load.Invalid("journal image does not match its witness")
         }
-        return decodeWithPages(session, generation, imageText, witness)
+        return decodeWithPages(session, generation, imageRead.text, witness)
     }
 
     /** One verified generation witness. */
@@ -2195,49 +2382,46 @@ object PassJournal {
         val pageShas: Map<Int, String>
     )
 
-    private fun parseWitness(text: String): Witness? {
+    private fun parseWitness(text: String, raw: ByteArray = text.toByteArray(Charsets.UTF_8)): Witness? {
+        if (!text.startsWith("witness v2\n")) return null
         val lines = text.split('\n')
-        if (lines.firstOrNull() != "witness v2") return null
-        val end = lines.lastOrNull { it.isNotEmpty() } ?: return null
-        if (!end.startsWith("end=")) return null
-        val body = text.substring(0, text.length - end.length)
-        if (FileJournal.sha256Hex(body) != end.removePrefix("end=")) return null
-        val fields = LinkedHashMap<String, String>()
-        val seenPages = HashSet<Int>()
-        for (line in lines.drop(1)) {
-            if (line.isEmpty() || line.startsWith("end=")) continue
-            val i = line.indexOf('=')
-            if (i <= 0) return null
-            val key = line.substring(0, i)
-            // r60-B (G8): the v2 grammar is a CLOSED field set — gen/rev/image plus page
-            // lines, nothing else; every scalar key is unique and every page key is unique.
-            if (key != "gen" && key != "rev" && key != "image" && key != "page") return null
-            if (key != "page" && fields.containsKey(key)) return null
-            if (key == "page") {
-                // repeated key: encoded as page=<n>:<sha>
-                val rest = line.substring(i + 1)
-                val j = rest.indexOf(':')
-                if (j <= 0) return null
-                val page = rest.substring(0, j).toIntOrNull()?.takeIf { it >= 0 } ?: return null
-                if (!seenPages.add(page)) return null
-                fields["page:$page"] = rest.substring(j + 1)
-            } else {
-                fields[key] = line.substring(i + 1)
-            }
-        }
-        val generation = fields["gen"]?.toLongOrNull()?.takeIf { it > 0L } ?: return null
-        // r60-B (G8): the revision IS the generation — a resealed witness that names another
-        // revision is contradictory even when its own checksum was recomputed.
-        val revision = fields["rev"]?.toLongOrNull() ?: return null
+        // r61-C (H10): the v2 witness grammar is CANONICAL — no empty lines, exactly the
+        // ordered field set (gen, rev, image, ascending page lines), one final end= line, and
+        // the checksum covers the exact prefix bytes.
+        if (lines.size < 5 || lines.any { it.isEmpty() }) return null
+        if (lines.count { it.startsWith("end=") } != 1) return null
+        val endLine = lines.last()
+        if (!endLine.startsWith("end=")) return null
+        val endValue = endLine.removePrefix("end=")
+        if (!SHA256_HEX.matches(endValue)) return null
+        val endBytes = endLine.toByteArray(Charsets.UTF_8)
+        if (raw.size <= endBytes.size) return null
+        val bodyBytes = raw.copyOfRange(0, raw.size - endBytes.size)
+        if (!raw.copyOfRange(raw.size - endBytes.size, raw.size).contentEquals(endBytes)) return null
+        if (FileJournal.sha256Hex(bodyBytes) != endValue) return null
+        if (!lines[1].startsWith("gen=") || !lines[2].startsWith("rev=") ||
+            !lines[3].startsWith("image=")
+        ) return null
+        val genRaw = lines[1].removePrefix("gen=")
+        val generation = canonicalUnsignedLong(genRaw)?.takeIf { it > 0L } ?: return null
+        val revRaw = lines[2].removePrefix("rev=")
+        val revision = canonicalUnsignedLong(revRaw) ?: return null
         if (revision != generation) return null
-        val imageSha = fields["image"]?.takeIf { SHA256_HEX.matches(it) } ?: return null
+        val imageSha = lines[3].removePrefix("image=")
+        if (!SHA256_HEX.matches(imageSha)) return null
         val pageShas = LinkedHashMap<Int, String>()
-        for ((key, value) in fields) {
-            if (!key.startsWith("page:")) continue
-            val page = key.removePrefix("page:").toIntOrNull()?.takeIf { it >= 0 }
-                ?: return null
-            if (!SHA256_HEX.matches(value)) return null
-            pageShas[page] = value
+        for (line in lines.subList(4, lines.size - 1)) {
+            if (!line.startsWith("page=")) return null
+            val rest = line.removePrefix("page=")
+            val j = rest.indexOf(':')
+            if (j <= 0 || rest.indexOf(':', j + 1) >= 0) return null
+            val pageRaw = rest.substring(0, j)
+            val page = canonicalUnsignedInt(pageRaw)?.takeIf { it >= 0 } ?: return null
+            val sha = rest.substring(j + 1)
+            if (!SHA256_HEX.matches(sha)) return null
+            val prev = pageShas.keys.lastOrNull()
+            if (prev != null && page <= prev) return null
+            pageShas[page] = sha
         }
         return Witness(generation, imageSha, pageShas)
     }
@@ -2262,20 +2446,29 @@ object PassJournal {
         }
         val manifests = rec.finPages                      // "page:entries:sha256" triples
         val manifestByPage = LinkedHashMap<Int, Pair<Int, String>>()
+        var totalEntries = 0L
+        var previousPage: Int? = null
         for (m in manifests) {
             val parts = m.split(':')
             // r60-B (G8): EXACT arity — page:entries:sha256 and nothing else.
             if (parts.size != 3) return Load.Invalid("fin manifest arity")
-            val page = parts.getOrNull(0)?.toIntOrNull()
-            val count = parts.getOrNull(1)?.toIntOrNull()
+            val page = canonicalUnsignedInt(parts.getOrNull(0))
+            val count = canonicalUnsignedInt(parts.getOrNull(1))
+                ?.takeIf { it in 0..FIN_PAGE_MAX }
             val sha = parts.getOrNull(2)
-            if (page == null || page < 0 || count == null || count < 0 ||
+            if (page == null || count == null ||
                 sha.isNullOrEmpty() || !SHA256_HEX.matches(sha)
             ) {
                 return Load.Invalid("fin manifest")
             }
+            if (previousPage != null && page <= previousPage) {
+                return Load.Invalid("fin manifest order")
+            }
+            previousPage = page
             if (manifestByPage.containsKey(page)) return Load.Invalid("fin manifest duplicate")
             manifestByPage[page] = count to sha
+            totalEntries += count.toLong()
+            if (totalEntries > Int.MAX_VALUE.toLong()) return Load.Invalid("fin manifest total")
         }
         // r59-A (F2): the witness and the image manifest must vouch for the SAME pages — a
         // completed image beside a witness that names another generation (or other bytes) is
@@ -2297,6 +2490,10 @@ object PassJournal {
             // equal the manifest (below). A corrupt page refuses the first op that names it.
             pageShas.putAll(manifestByPage.mapValues { it.value.second })
         } else {
+            // r61-C (H7): the known v1 predecessor format (414152b) owns pages EXCLUSIVELY by
+            // modulo-32. No separate historical v1 block-ownership format exists — block pages
+            // arrived with the generation/v2-witness layout, so mixed ownership is refused.
+            val parsedPages = LinkedHashMap<Int, Map<Long, String>>()
             for ((page, expected) in manifestByPage) {
                 when (val r = session.readLegacyPage(page)) {
                     is FileJournal.Read.Ok -> {
@@ -2305,30 +2502,34 @@ object PassJournal {
                         } catch (_: IllegalArgumentException) {
                             return Load.Invalid("fin page $page malformed")
                         }
-                        val sha = FileJournal.sha256Hex(r.text)
+                        val sha = FileJournal.sha256Hex(r.bytes)
                         if (entries.size != expected.first || sha != expected.second) {
                             return Load.Invalid("fin page $page manifest mismatch")
                         }
-                        // r60-A (G2): predecessor pages are verified under modulo-32 ownership
-                        // and repartitioned into block pages in memory (published next commit).
                         Work.pagesLoaded.incrementAndGet()
-                        for ((id, digest) in entries) {
-                            // r61-A (H3): range-check before any modulo/block narrowing.
-                            if (id <= 0L || id > MAX_FIN_ID) {
-                                return Load.Invalid("fin identity #$id")
-                            }
-                            if (legacyFinShardOf(id) != page && finShardOf(id) != page) {
-                                return Load.Invalid("fin entry #$id in wrong page")
-                            }
-                            if (!digestValid(digest)) return Load.Invalid("fin digest for #$id")
-                            if (id in predecessorEntries) {
-                                return Load.Invalid("duplicate fin entry for #$id across legacy pages")
-                            }
-                            predecessorEntries[id] = digest
-                        }
+                        parsedPages[page] = entries
                     }
                     is FileJournal.Read.Unreadable -> return Load.Unreadable
                     FileJournal.Read.Absent -> return Load.Invalid("fin page $page missing")
+                }
+            }
+            // Duplicate/invalid entries are checked across ALL pages before ownership so a
+            // duplicate stays a duplicate even when one copy also sits in a wrong page.
+            for ((_, entries) in parsedPages) {
+                for ((id, digest) in entries) {
+                    if (id <= 0L || id > MAX_FIN_ID) return Load.Invalid("fin identity #$id")
+                    if (!digestValid(digest)) return Load.Invalid("fin digest for #$id")
+                    if (predecessorEntries.containsKey(id)) {
+                        return Load.Invalid("duplicate fin entry for #$id across legacy pages")
+                    }
+                    predecessorEntries[id] = digest
+                }
+            }
+            for ((page, entries) in parsedPages) {
+                for (id in entries.keys) {
+                    if (legacyFinShardOf(id) != page) {
+                        return Load.Invalid("fin entry #$id in wrong page")
+                    }
                 }
             }
         }
@@ -2384,7 +2585,7 @@ object PassJournal {
         } catch (e: IllegalArgumentException) {
             throw FinPageCorrupt("fin page $page malformed: ${e.message}")
         }
-        val sha = FileJournal.sha256Hex(payload)
+        val sha = FileJournal.sha256Hex(r.bytes)
         if (entries.size > FIN_PAGE_MAX) throw FinPageCorrupt("fin page $page too large")
         if (entries.size != expected.first || sha != expected.second) {
             throw FinPageCorrupt("fin page $page manifest mismatch")
@@ -2506,6 +2707,21 @@ object PassJournal {
                 (completed.title.isBlank() || completed.body.isBlank())
             ) return "completion alert text"
             if (st.alertState < completed.id) return "alert state below the completion"
+        }
+        // r61-C (H10): creditId is a FINALIZED, CREDITED identity — never an unrelated id.
+        if (st.creditId > 0L) {
+            if (st.creditId !in fin && st.creditId !in st.finLegacy) {
+                return "credit id without finalized evidence"
+            }
+            if (st.creditId in st.reserved || st.creditId in st.retired) {
+                return "credit id is not a finalized identity"
+            }
+            if (completed != null) {
+                if (st.creditId > completed.id) return "credit id above the completion"
+                if (completed.credited && st.creditId != completed.id) {
+                    return "credited completion has another credit id"
+                }
+            }
         }
         val floor = maxOf(
             st.pending?.id ?: 0L, st.completed?.id ?: 0L,
@@ -2684,6 +2900,32 @@ object PassJournal {
 
     private val SHA256_HEX = Regex("^[0-9a-f]{64}$")
 
+    /** r61-C (H10): canonical unsigned / signed decimal grammar (no '+', no leading zeros). */
+    private val CANONICAL_UINT = Regex("^(0|[1-9][0-9]*)$")
+    private val CANONICAL_SINT = Regex("^-?(0|[1-9][0-9]*)$")
+    /** r61-C (H10): one owner token per reservation: `<pid>-<suffix>` (UUID or test token). */
+    private val OWNER_TOKEN = Regex("^(0|[1-9][0-9]*)-[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$")
+
+    private fun canonicalUnsignedLong(raw: String?): Long? {
+        if (raw == null || !CANONICAL_UINT.matches(raw)) return null
+        return raw.toLongOrNull()
+    }
+
+    private fun canonicalUnsignedInt(raw: String?): Int? =
+        canonicalUnsignedLong(raw)?.takeIf { it <= Int.MAX_VALUE.toLong() }?.toInt()
+
+    private fun canonicalSignedLong(raw: String?): Long? {
+        if (raw == null || !CANONICAL_SINT.matches(raw)) return null
+        return raw.toLongOrNull()
+    }
+
+    private fun canonicalNumber(raw: String?, strict: Boolean): Long? =
+        if (strict) canonicalUnsignedLong(raw) else canonicalSignedLong(raw)
+
+    /** An escaped field must already be in the encoder's exact canonical form. */
+    private fun canonicalEscaped(raw: String): Boolean =
+        validEscape(raw) && esc(unesc(raw)) == raw
+
     /** r59-A (F5): canonical digests — current, comparable-v2, or pre-r57 FNV evidence. */
     private val DIGEST_CANONICAL = Regex("^(v3|v2):[0-9a-f]{64}$")
     // r60-B (G8): the pre-r57 FNV digest is EXACTLY 16 hex chars — a longer bare-hex string
@@ -2712,15 +2954,21 @@ object PassJournal {
      * blocks the adoption and is RETRIED on the next use (E5); a malformed blob is likewise
      * refused, never partially salvaged and never silently discarded.
      */
-    private fun adoptPredecessorBlob(context: Context, file: String): Load? =
-        when (val raw = SafeStore.readStringValue(context, file, KEY_BLOB)) {
-            is SafeStore.ReadResult.Present -> adoptBlobRecord(context, file, raw.value)
-            is SafeStore.ReadResult.Unreadable -> Load.Invalid("predecessor journal unreadable")
+    private fun adoptPredecessorBlob(context: Context, file: String): Load? {
+        val snap = when (val s = SafeStore.readPrefSnapshot(context, file)) {
+            is SafeStore.ReadResult.Present -> s.value
+            SafeStore.ReadResult.Absent -> return null
+            else -> return Load.Invalid("predecessor journal unreadable")
+        }
+        return when (val raw = snap.string(KEY_BLOB)) {
+            is SafeStore.ReadResult.Present -> adoptBlobRecord(snap, raw.value)
             is SafeStore.ReadResult.Malformed -> Load.Invalid("predecessor journal unreadable")
+            SafeStore.ReadResult.Unreadable -> Load.Invalid("predecessor journal unreadable")
             SafeStore.ReadResult.Absent -> null
         }
+    }
 
-    private fun adoptBlobRecord(context: Context, file: String, blob: String): Load {
+    private fun adoptBlobRecord(snap: SafeStore.PrefSnapshot, blob: String): Load {
         val parsed = decode(blob, strict = false)
         val predecessor = when (parsed) {
             is Parsed.Ok -> parsed.result
@@ -2741,7 +2989,7 @@ object PassJournal {
         // E4: the COMPLETE fin map — the blob's inline entries plus the predecessor's fixed
         // shard keys (unhonoured duplicates or contradictions refuse the adoption, E5).
         for (shard in 0 until FIN_SHARDS) {
-            when (val r = SafeStore.readStringValue(context, file, finPageName(shard))) {
+            when (val r = snap.string(finPageName(shard))) {
                 is SafeStore.ReadResult.Present -> {
                     var fin = state.fin
                     for (part in r.value.split(',')) {
@@ -2778,8 +3026,8 @@ object PassJournal {
      * text) reads tolerantly; null = the key is present but unreadable as a valid non-negative
      * number, which refuses the adoption instead of defaulting to zero.
      */
-    private fun readLegacyInt(context: Context, key: String): Int? =
-        when (val r = SafeStore.readIntValue(context, key)) {
+    private fun readLegacyInt(snap: SafeStore.PrefSnapshot, key: String): Int? =
+        when (val r = snap.int(key)) {
             is SafeStore.ReadResult.Present -> r.value.takeIf { it >= 0 }
             SafeStore.ReadResult.Absent -> 0
             is SafeStore.ReadResult.Malformed -> null
@@ -2818,14 +3066,18 @@ object PassJournal {
      */
     private fun importLegacy(context: Context): Load {
         fun refused(what: String): Load = Load.Invalid("legacy $what unreadable")
-        val countRaw = SafeStore.readStringValue(context, EventLog.KEY_FIX_COUNT)
+        val snap = when (val s = SafeStore.readPrefSnapshot(context, SafeStore.FILE)) {
+            is SafeStore.ReadResult.Present -> s.value
+            else -> return refused("store")
+        }
+        val countRaw = snap.string(EventLog.KEY_FIX_COUNT)
         if (countRaw == SafeStore.ReadResult.Unreadable) return refused("fix count")
         // r57-A (D4): unreadable REQUIRED evidence refuses the migration outright — nothing is
         // adopted, cached or committed, and the originals are left byte-for-byte untouched.
-        val historyRaw = SafeStore.readStringValue(context, EventLog.KEY)
+        val historyRaw = snap.string(EventLog.KEY)
         if (historyRaw == SafeStore.ReadResult.Unreadable) return refused("history")
-        val legacyRaw = SafeStore.readStringValue(context, KEY_LEGACY_COUNT)
-        val creditedIds = SafeStore.readStringValue(context, KEY_CREDIT_IDS)
+        val legacyRaw = snap.string(KEY_LEGACY_COUNT)
+        val creditedIds = snap.string(KEY_CREDIT_IDS)
         // The pre-v2 history is the only copy of previous passes: adopt it verbatim rather than
         // starting empty (an empty ring reads as "no passes ever ran").
         var historyKnown = true
@@ -2845,7 +3097,7 @@ object PassJournal {
                 emptyList()
             }
         }
-        val lastRunRead = SafeStore.readLongValue(context, EventLog.KEY_LAST)
+        val lastRunRead = snap.long(EventLog.KEY_LAST)
         if (lastRunRead is SafeStore.ReadResult.Malformed || lastRunRead == SafeStore.ReadResult.Unreadable) {
             return refused("last run")
         }
@@ -2855,7 +3107,7 @@ object PassJournal {
         // r58-A (E5): credit evidence that cannot be read REFUSES the adoption — it used to be
         // laundered into dedupKnown=0 and the same id was re-allocated and re-credited.
         val finLegacy = LinkedHashSet<Long>()
-        val creditIdRead = SafeStore.readLongValue(context, EventLog.KEY_CREDIT_ID)
+        val creditIdRead = snap.long(EventLog.KEY_CREDIT_ID)
         if (creditIdRead is SafeStore.ReadResult.Malformed ||
             creditIdRead == SafeStore.ReadResult.Unreadable
         ) {
@@ -2882,7 +3134,7 @@ object PassJournal {
         // r59-A (F4): the completion id is finalized membership — known BEFORE any reservation
         // is derived, so an overlapping legacy START+DONE can neither stay reserved nor be
         // credited a second time by a replay.
-        val doneIdRead = SafeStore.readLongValue(context, KEY_DONE_ID)
+        val doneIdRead = snap.long(KEY_DONE_ID)
         if (doneIdRead is SafeStore.ReadResult.Malformed || doneIdRead == SafeStore.ReadResult.Unreadable) {
             return refused("completion record")
         }
@@ -2891,21 +3143,21 @@ object PassJournal {
         // r58-A (E5): identity evidence (START marker, acknowledgement watermark) that is
         // PRESENT but unreadable refuses the adoption — defaulting it to zero reopened
         // retired ids. Absent keys stay legal (an older shape of the store).
-        val startIdRead = SafeStore.readLongValue(context, KEY_START_ID)
+        val startIdRead = snap.long(KEY_START_ID)
         // r60-A (G6): read the member ONCE and trust its TYPE. Unreadable is unresolved
         // evidence — it refuses the adoption; there is NO second contains() probe whose own
         // failure would launder the fault into "no such key" and re-issue the identity.
         if (startIdRead == SafeStore.ReadResult.Unreadable) {
             return refused("start marker")
         }
-        val notedRead = SafeStore.readLongValue(context, KEY_INTERRUPT_NOTED)
+        val notedRead = snap.long(KEY_INTERRUPT_NOTED)
         if (notedRead is SafeStore.ReadResult.Malformed || notedRead == SafeStore.ReadResult.Unreadable) {
             return refused("acknowledgement")
         }
         val interruptNoted = (notedRead as? SafeStore.ReadResult.Present)?.value?.takeIf { it > 0L } ?: 0L
         // r57-A (D3): reservations, ordering floors, acknowledgements, credit and delivery
         // evidence are imported and validated — with a valid representation for the legacy ids.
-        val startMsRead = SafeStore.readLongValue(context, KEY_START_MS)
+        val startMsRead = snap.long(KEY_START_MS)
         // r59-A (F4): the stamp is TYPED, not defaulted — an unreadable stamp refuses the
         // adoption instead of silently becoming "time unknown"; a READABLE zero keeps the
         // historical unknown-stamp presentation.
@@ -2931,8 +3183,8 @@ object PassJournal {
         // out-of-range seed is NORMALIZED to "no usable seed" before any commit — the ordering
         // floor below still fences every imported id — instead of being committed as-is by an
         // auxiliary writer and only then failing the strict cold decode.
-        val bootRead = SafeStore.readLongValue(context, KEY_BOOT)
-        val seqRead = SafeStore.readLongValue(context, KEY_SEQ)
+        val bootRead = snap.long(KEY_BOOT)
+        val seqRead = snap.long(KEY_SEQ)
         if (bootRead !is SafeStore.ReadResult.Present && bootRead !is SafeStore.ReadResult.Absent) {
             return refused("boot")
         }
@@ -2952,7 +3204,7 @@ object PassJournal {
         // group (E5): any member that is present-but-unreadable refuses the adoption instead
         // of defaulting to zero (which re-dispatched alerts and reused ids).
         fun watermark(key: String): Long? =
-            when (val r = SafeStore.readLongValue(context, key)) {
+            when (val r = snap.long(key)) {
                 is SafeStore.ReadResult.Present -> r.value.takeIf { it >= 0L }
                 is SafeStore.ReadResult.Malformed -> null
                 SafeStore.ReadResult.Unreadable -> null
@@ -2962,9 +3214,9 @@ object PassJournal {
         val alertPosted = watermark(KEY_ALERT_POSTED_ID) ?: return refused("posted watermark")
         val deliveryId = watermark(KEY_DELIVERY_ID) ?: return refused("delivery watermark")
         // Historical attempts were written as Int by older builds — read the type tolerantly.
-        val deliveryAttempts: Int = readLegacyInt(context, KEY_DELIVERY_ATTEMPTS)
+        val deliveryAttempts: Int = readLegacyInt(snap, KEY_DELIVERY_ATTEMPTS)
             ?: return refused("delivery attempts")
-        val deliveryState = when (val ds = SafeStore.readStringValue(context, KEY_DELIVERY_STATE)) {
+        val deliveryState = when (val ds = snap.string(KEY_DELIVERY_STATE)) {
             is SafeStore.ReadResult.Present -> when {
                 ds.value.isEmpty() -> DeliveryState.NONE
                 else -> runCatching { DeliveryState.valueOf(ds.value) }
@@ -3065,14 +3317,14 @@ object PassJournal {
             // retried — instead of committing `doneMalformed` and losing the evidence for
             // good. Absent or contradictory (Malformed) evidence keeps the historical
             // `doneMalformed` presentation; a readable zero stamp does too.
-            when (val msRead = SafeStore.readLongValue(context, KEY_DONE_MS)) {
+            when (val msRead = snap.long(KEY_DONE_MS)) {
                 is SafeStore.ReadResult.Present -> {
                     if (msRead.value <= 0L) {
                         state = state.copy(doneMalformed = true)
                     } else {
                         // r57-A (D3): a recorded completion IS a run — the stamp proves it.
                         state = state.copy(lastRunMs = maxOf(state.lastRunMs, msRead.value))
-                        when (val group = readLegacyCompletion(context)) {
+                        when (val group = readLegacyCompletion(snap)) {
                             is LegacyGroupRead.Present -> state = state.copy(
                                 completed = Completion(
                                     id = doneId, completedMs = msRead.value,
@@ -3133,8 +3385,8 @@ object PassJournal {
      * AND unreadable alike. Missing text keys are ABSENT (historical); a missing provenance key
      * is the explicit "unknown", never "".
      */
-    private fun readLegacyCompletion(context: Context): LegacyGroupRead {
-        fun text(key: String): SafeStore.ReadResult<String> = SafeStore.readStringValue(context, key)
+    private fun readLegacyCompletion(snap: SafeStore.PrefSnapshot): LegacyGroupRead {
+        fun text(key: String): SafeStore.ReadResult<String> = snap.string(key)
         val source = text(KEY_DONE_SOURCE)
         val kind = text(KEY_DONE_KIND)
         val action = text(KEY_DONE_ACTION)
@@ -3142,7 +3394,7 @@ object PassJournal {
         val body = text(KEY_DONE_BODY)
         val line = text(KEY_DONE_LINE)
         val cls = text(KEY_DONE_CLASS)
-        val credit = SafeStore.readBooleanValue(context, KEY_DONE_CREDIT)
+        val credit = snap.boolean(KEY_DONE_CREDIT)
         val members = listOf(source, kind, action, title, body, line, cls, credit)
         if (members.any { it == SafeStore.ReadResult.Unreadable }) return LegacyGroupRead.Unreadable
         if (members.any { it == SafeStore.ReadResult.Absent }) {
@@ -3321,10 +3573,12 @@ object PassJournal {
             }
         }
         // ---- ordering + provenance (all mandatory in a real encoded record)
-        val boot = f["boot"]?.toLongOrNull() ?: return bad("boot")
-        val seq = f["seq"]?.toLongOrNull() ?: return bad("seq")
-        val last = f["last"]?.toLongOrNull() ?: return bad("ordering")
-        val schema = f["schema"]?.toIntOrNull() ?: return bad("schema")
+        val boot = canonicalNumber(f["boot"], strict) ?: return bad("boot")
+        val seq = canonicalNumber(f["seq"], strict) ?: return bad("seq")
+        val last = canonicalNumber(f["last"], strict) ?: return bad("ordering")
+        val schema = canonicalNumber(f["schema"], strict)
+            ?.takeIf { it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() }?.toInt()
+            ?: return bad("schema")
         if (strict) {
             if (boot < 0L || boot > MAX_BOOT) return bad("boot range")
             if (seq < 0L || seq >= BOOT_SPAN) return bad("seq range")
@@ -3334,7 +3588,8 @@ object PassJournal {
         val legacy = when (val v = f["legacy"]) {
             null -> return bad("legacy")
             "" -> null
-            else -> v.toIntOrNull()?.takeIf { it >= 0 } ?: return bad("legacy")
+            else -> canonicalNumber(v, strict)?.takeIf { it >= 0 && it <= Int.MAX_VALUE }?.toInt()
+                ?: return bad("legacy")
         }
         val legacyKnown = when (f["legacyKnown"]) {
             "1" -> true
@@ -3353,9 +3608,13 @@ object PassJournal {
             "" -> Count.Absent
             "?" -> Count.Unknown
             else -> when {
-                c.startsWith("!") -> Count.Malformed(unesc(c.substring(1)))
-                else -> c.toIntOrNull()?.takeIf { it >= 0 }?.let { Count.Value(it) }
-                    ?: return bad("count")
+                c.startsWith("!") -> {
+                    if (!canonicalEscaped(c.substring(1))) return bad("count escaping")
+                    Count.Malformed(unesc(c.substring(1)))
+                }
+                else -> canonicalNumber(c, strict)
+                    ?.takeIf { it >= 0 && it <= Int.MAX_VALUE }?.toInt()
+                    ?.let { Count.Value(it) } ?: return bad("count")
             }
         }
         val countEver = when (f["countEver"]) {
@@ -3376,7 +3635,7 @@ object PassJournal {
                 for (part in f["fin"]!!.split(',')) {
                     if (part.isEmpty()) continue
                     val i = part.indexOf(':')
-                    val id = if (i > 0) part.substring(0, i).toLongOrNull() else null
+                    val id = if (i > 0) canonicalNumber(part.substring(0, i), strict) else null
                     val digest = if (i > 0) part.substring(i + 1) else null
                     when {
                         id == null || id <= 0L || digest == null -> dedupKnown = false
@@ -3398,7 +3657,7 @@ object PassJournal {
         }
         for (part in (f["finL"] ?: "").split(',')) {
             if (part.isEmpty()) continue
-            val id = part.toLongOrNull()
+            val id = canonicalNumber(part, strict)
             if (id == null || id <= 0L) {
                 if (strict) return bad("finL entry") else dedupKnown = false
             } else if (id > MAX_FIN_ID) {
@@ -3412,7 +3671,7 @@ object PassJournal {
         val reserved = LinkedHashSet<Long>()
         for (part in (f["res"] ?: "").split(',')) {
             if (part.isEmpty()) continue
-            val id = part.toLongOrNull()
+            val id = canonicalNumber(part, strict)
             if (id == null || id <= 0L) {
                 if (strict) return bad("res entry") else dedupKnown = false
             } else if (id > MAX_FIN_ID) {
@@ -3424,7 +3683,7 @@ object PassJournal {
         val retired = LinkedHashSet<Long>()
         for (part in (f["retired"] ?: "").split(',')) {
             if (part.isEmpty()) continue
-            val id = part.toLongOrNull()
+            val id = canonicalNumber(part, strict)
             if (id == null || id <= 0L) {
                 if (strict) return bad("retired entry") else dedupKnown = false
             } else if (id > MAX_FIN_ID) {
@@ -3441,9 +3700,11 @@ object PassJournal {
             if (part.isEmpty()) continue
             val bits = part.split(':')
             if (bits.size != 3) return bad("owners entry")
-            val oid = bits[0].toLongOrNull()
-            val until = bits[2].toLongOrNull()
-            if (oid == null || oid <= 0L || oid > MAX_FIN_ID || bits[1].isEmpty() || until == null || until < 0L) {
+            val oid = canonicalNumber(bits[0], strict)
+            val until = canonicalNumber(bits[2], strict)
+            if (oid == null || oid <= 0L || oid > MAX_FIN_ID ||
+                !OWNER_TOKEN.matches(bits[1]) || until == null || until < 0L
+            ) {
                 return bad("owners entry")
             }
             // r60-B (G8): one owner record per id — a repeated id is not an update.
@@ -3451,16 +3712,16 @@ object PassJournal {
                 return bad("duplicate owners entry")
             }
         }
-        val interruptNoted = f["noted"]?.toLongOrNull() ?: return bad("noted")
+        val interruptNoted = canonicalNumber(f["noted"], strict) ?: return bad("noted")
         if (strict && interruptNoted < 0L) return bad("noted range")
         val pending = when (val p = f["pending"]) {
             null, "" -> null
             else -> {
                 val i = p.indexOf(':')
-                val id = if (i > 0) p.substring(0, i).toLongOrNull() else null
+                val id = if (i > 0) canonicalNumber(p.substring(0, i), strict) else null
                 // r59-A (F5): the stamp is NOT repaired — a missing/non-numeric stamp is
                 // unreadable evidence, not "zero".
-                val ms = if (i > 0) p.substring(i + 1).toLongOrNull() else null
+                val ms = if (i > 0) canonicalNumber(p.substring(i + 1), strict) else null
                 if (strict) {
                     if (id == null || id <= 0L || id > MAX_FIN_ID) return bad("pending marker")
                     if (ms == null || ms < 0L) return bad("pending stamp")
@@ -3500,7 +3761,7 @@ object PassJournal {
         // shard range.
 
         // ---- completion group (consistent: the record stands or falls as a whole)
-        val doneId = f["doneId"]?.toLongOrNull()
+        val doneId = f["doneId"]?.let { canonicalNumber(it, strict) }
         var doneMalformed = when (f["doneMalformed"]) {
             null -> false
             "1" -> true
@@ -3509,7 +3770,7 @@ object PassJournal {
         }
         if (doneId != null && doneId > MAX_FIN_ID) return bad("done identity range")
         val completed = if (doneId != null && doneId > 0L) {
-            val ms = f["doneMs"]?.toLongOrNull()
+            val ms = canonicalNumber(f["doneMs"], strict)
             if (ms == null || ms <= 0L) {
                 if (strict) return bad("doneMs")
                 doneMalformed = true
@@ -3531,6 +3792,12 @@ object PassJournal {
                     "0" -> false
                     else -> return bad("done group")
                 }
+                // r61-C (H10): every escaped field is decoded from its canonical escaped form —
+                // an invalid percent-escape (or raw character the encoder escapes) is refused
+                // for title/body/source/line on every action, quiet cancellation included.
+                for (key in listOf("doneSource", "doneTitle", "doneBody", "doneLine")) {
+                    if (!canonicalEscaped(f[key]!!)) return bad("$key escaping")
+                }
                 val title = unesc(f["doneTitle"]!!)
                 val body = unesc(f["doneBody"]!!)
                 if (strict && action != Reporter.Action.CANCEL_AND_QUIET) {
@@ -3539,9 +3806,6 @@ object PassJournal {
                     // nothing, so its text is unconstrained.
                     if (title.isBlank()) return bad("done title")
                     if (body.isBlank()) return bad("done body")
-                    for (key in listOf("doneSource", "doneLine")) {
-                        if (!validEscape(f[key]!!)) return bad("$key escaping")
-                    }
                 }
                 Completion(
                     id = doneId, completedMs = ms,
@@ -3576,7 +3840,7 @@ object PassJournal {
         }
         for (entry in historyField.split('\u0003')) {
             if (entry.isEmpty()) continue
-            if (!validEscape(entry)) return bad("history encoding")
+            if (!canonicalEscaped(entry)) return bad("history encoding")
         }
         val history = historyField.split('\u0003').filter { it.isNotEmpty() }.map(::unesc)
         // Separator-only garbage decodes to nothing: the ring is INCOMPLETE, not empty.
@@ -3586,15 +3850,17 @@ object PassJournal {
         val deliveryField = f["delivery"] ?: return bad("delivery")
         val di = deliveryField.indexOf(':')
         if (di <= 0) return bad("delivery")
-        val deliveryId = deliveryField.substring(0, di).toLongOrNull() ?: return bad("delivery")
+        val deliveryId = canonicalNumber(deliveryField.substring(0, di), strict)
+            ?: return bad("delivery")
         if (deliveryId < 0L || deliveryId > MAX_FIN_ID) return bad("delivery")
         val deliveryRest = deliveryField.substring(di + 1)
         val dj = deliveryRest.indexOf(':')
         if (dj < 0) return bad("delivery")
         val deliveryState = runCatching { DeliveryState.valueOf(deliveryRest.substring(0, dj)) }
             .getOrNull() ?: return bad("delivery state")
-        val deliveryAttempts = deliveryRest.substring(dj + 1).toIntOrNull()
-            ?.takeIf { it >= 0 } ?: return bad("delivery attempts")
+        val deliveryAttempts = canonicalNumber(deliveryRest.substring(dj + 1), strict)
+            ?.takeIf { it >= 0 && it <= Int.MAX_VALUE }?.toInt()
+            ?: return bad("delivery attempts")
         val deliveryUnsaved = when (f["deliveryUnsaved"]) {
             null, "0" -> false
             "1" -> true
@@ -3623,27 +3889,30 @@ object PassJournal {
             else -> {
                 val parts = dg.split(':')
                 if (parts.size != 3) return bad("delivery diagnostic")
-                val dgi = parts[0].toLongOrNull()
+                val dgi = canonicalNumber(parts[0], strict)
                 val dgs = runCatching { DeliveryState.valueOf(parts[1]) }.getOrNull()
-                val dga = parts[2].toIntOrNull()
+                val dga = canonicalNumber(parts[2], strict)
+                    ?.takeIf { it in 0..MAX_DELIVERY_ATTEMPTS.toLong() }?.toInt()
                 if (dgi == null || dgi < 0L || dgi > MAX_FIN_ID) return bad("delivery diagnostic id")
                 if (dgs == null || dgs == DeliveryState.NONE) return bad("delivery diagnostic state")
-                if (dga == null || dga !in 0..MAX_DELIVERY_ATTEMPTS) return bad("delivery diagnostic attempts")
+                if (dga == null) return bad("delivery diagnostic attempts")
                 if (strict && dgi > last) return bad("delivery diagnostic above the ordering floor")
                 DeliveryDiagnostic(dgi, dgs, dga)
             }
         }
-        val alertPosted = f["alertPosted"]?.toLongOrNull() ?: return bad("alertPosted")
+        val alertPosted = canonicalNumber(f["alertPosted"], strict) ?: return bad("alertPosted")
         val alertState = when (val a = f["alertState"]) {
             null -> if (strict) return bad("alertState") else 0L
-            else -> a.toLongOrNull() ?: return bad("alertState")
+            else -> canonicalNumber(a, strict) ?: return bad("alertState")
         }
         if (alertPosted < 0L || alertPosted > MAX_FIN_ID || alertState < 0L || alertState > MAX_FIN_ID) {
             return bad("alert range")
         }
-        val lastRunMs = f["lastRunMs"]?.toLongOrNull() ?: return bad("lastRunMs")
-        val creditId = f["creditId"]?.toLongOrNull() ?: return bad("creditId")
-        val logMono = f["logMono"]?.toLongOrNull() ?: return bad("logMono")
+        // A non-positive journal stamp is a legal "no date" shape (rendered as record
+        // incomplete), but it must still be in canonical signed decimal form.
+        val lastRunMs = canonicalSignedLong(f["lastRunMs"]) ?: return bad("lastRunMs")
+        val creditId = canonicalNumber(f["creditId"], strict) ?: return bad("creditId")
+        val logMono = canonicalNumber(f["logMono"], strict) ?: return bad("logMono")
         // lastRunMs <= 0 is a LEGAL "no stamp" shape: the dashboard renders it as 'record
         // incomplete' (a per-field unknown), never as a whole-record refusal.
         if (strict && (creditId < 0L || logMono < 0L)) return bad("stamp range")

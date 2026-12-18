@@ -136,6 +136,22 @@ public class Context {
                     case "contains":
                         guardRead((String) args[0]);
                         return data.containsKey(args[0]);
+                    case "getAll": {
+                        if (failNextReadOnce) {
+                            failNextReadOnce = false;
+                            throw new IllegalStateException("read failed once");
+                        }
+                        Map<String, Object> snapshot = new HashMap<>();
+                        for (Map.Entry<String, Object> e : data.entrySet()) {
+                            // A persistent per-key fault is an UNREADABLE raw value for that key.
+                            snapshot.put(e.getKey(), faultForKey(e.getKey()) ? new Object() : e.getValue());
+                        }
+                        for (String candidate : new String[]{
+                                "enforcement_fix_count", "enforcement_last_run_ms", "enforcement_log"}) {
+                            if (faultForKey(candidate)) snapshot.put(candidate, new Object());
+                        }
+                        return snapshot;
+                    }
                     case "getString": case "getLong": case "getBoolean": case "getInt":
                         String key = (String) args[0];
                         guardRead(key);

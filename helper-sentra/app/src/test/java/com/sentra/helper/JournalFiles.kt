@@ -78,6 +78,23 @@ object JournalFiles {
         return out.toSortedMap()
     }
 
+    /** Exact-BYTE snapshot (base64 values) for malformed-UTF-8 fixtures. */
+    fun snapshotBytes(c: android.content.Context): Map<String, String> {
+        val root = dir(c)
+        if (!root.isDirectory) return emptyMap()
+        val out = HashMap<String, String>()
+        root.walkTopDown().forEach { f ->
+            if (f.isDirectory && f.name == "owners" && f.parentFile == root) return@forEach
+            if (f.isFile && f.name != FileJournal.LOCK_NAME && f.parentFile?.name != "owners") {
+                out[f.relativeTo(root).path] =
+                    java.util.Base64.getEncoder().encodeToString(f.readBytes())
+            } else if (f.isDirectory && f != root) {
+                out[f.relativeTo(root).path + "/"] = ""
+            }
+        }
+        return out.toSortedMap()
+    }
+
     /** The witness payload for one generation, in the store's own v2 format. */
     fun witnessFor(generation: Long, image: String, pages: Map<Int, String>): String {
         val head = buildString {

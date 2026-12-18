@@ -60,46 +60,111 @@ object SafeStore {
         object Unreadable : ReadResult<Nothing>()
     }
 
+    /** r61-C (H9): one immutable snapshot of raw preference values, decoded by stored type. */
+    internal class PrefSnapshot(private val values: Map<String, Any>) {
+        fun contains(key: String): Boolean = values.containsKey(key)
+        fun string(key: String): ReadResult<String> = decode(key) { v ->
+            when (v) {
+                is String -> ReadResult.Present(v)
+                else -> ReadResult.Unreadable
+            }
+        }
+        fun long(key: String): ReadResult<Long> = decode(key) { v ->
+            when (v) {
+                is Long -> ReadResult.Present(v)
+                is String -> v.toLongOrNull()?.let { ReadResult.Present(it) }
+                    ?: ReadResult.Malformed(v)
+                else -> ReadResult.Unreadable
+            }
+        }
+        @Suppress("USELESS_ELVIS")
+        fun int(key: String): ReadResult<Int> = decode(key) { v ->
+            when (v) {
+                is Int -> ReadResult.Present(v)
+                is Long -> if (v in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) {
+                    ReadResult.Present(v.toInt())
+                } else ReadResult.Malformed(v.toString())
+                is String -> {
+                    val l = v.toLongOrNull()
+                    when {
+                        l == null -> ReadResult.Malformed(v)
+                        l in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() ->
+                            ReadResult.Present(l.toInt())
+                        else -> ReadResult.Malformed(v)
+                    }
+                }
+                else -> ReadResult.Unreadable
+            }
+        }
+        fun boolean(key: String): ReadResult<Boolean> = decode(key) { v ->
+            when (v) {
+                is Boolean -> ReadResult.Present(v)
+                is Int -> when (v) {
+                    1 -> ReadResult.Present(true)
+                    0 -> ReadResult.Present(false)
+                    else -> ReadResult.Malformed(v.toString())
+                }
+                is Long -> when (v) {
+                    1L -> ReadResult.Present(true)
+                    0L -> ReadResult.Present(false)
+                    else -> ReadResult.Malformed(v.toString())
+                }
+                is String -> when (v) {
+                    "1", "true" -> ReadResult.Present(true)
+                    "0", "false" -> ReadResult.Present(false)
+                    else -> ReadResult.Malformed(v)
+                }
+                else -> ReadResult.Unreadable
+            }
+        }
+        private fun <T> decode(key: String, onValue: (Any) -> ReadResult<T>): ReadResult<T> {
+            if (!values.containsKey(key)) return ReadResult.Absent
+            val v = values[key] ?: return ReadResult.Unreadable
+            return try {
+                onValue(v)
+            } catch (_: Throwable) {
+                ReadResult.Unreadable
+            }
+        }
+    }
+
+    internal fun readPrefSnapshot(context: Context, file: String): ReadResult<PrefSnapshot> = try {
+        val p = prefs(context, file) ?: return ReadResult.Unreadable
+        val raw = p.all
+        val values = HashMap<String, Any>(raw.size)
+        for ((k, v) in raw) if (v != null) values[k] = v
+        ReadResult.Present(PrefSnapshot(values))
+    } catch (t: Throwable) {
+        Log.w(TAG, "snapshot failed", t)
+        ReadResult.Unreadable
+    }
+
     /** Reads a String preference, distinguishing absent / present / unreadable. */
     fun readStringValue(context: Context, key: String): ReadResult<String> =
         readStringValue(context, FILE, key)
 
-    fun readStringValue(context: Context, file: String, key: String): ReadResult<String> = try {
-        val p = prefs(context, file) ?: return ReadResult.Unreadable
-        if (!p.contains(key)) ReadResult.Absent
-        else p.getString(key, null)?.let { ReadResult.Present(it) } ?: ReadResult.Absent
-    } catch (t: Throwable) {
-        Log.w(TAG, "readString($key) failed", t)
-        ReadResult.Unreadable
-    }
+    fun readStringValue(context: Context, file: String, key: String): ReadResult<String> =
+        when (val snap = readPrefSnapshot(context, file)) {
+            is ReadResult.Present -> snap.value.string(key)
+            else -> ReadResult.Unreadable
+        }
 
     /**
      * Reads a Long preference. Two failure shapes stay DISTINCT: a value that reads as text an
      * older build wrote, but does not parse, is [ReadResult.Malformed]; a storage/probe fault
-     * (or a nonexistent prefs store) is [ReadResult.Unreadable] — the type mismatch is the only
-     * case retried as text, so a transient fault can never be laundered into a confident value.
+     * (or a nonexistent prefs store) is [ReadResult.Unreadable].
+     *
+     * r61-C (H9): the raw value is observed ONCE from one snapshot and decoded by its stored
+     * type — a representation fallback never repeats a presence probe or reinterprets an
+     * observed-present member as absent.
      */
     fun readLongValue(context: Context, key: String): ReadResult<Long> =
         readLongValue(context, FILE, key)
-    fun readLongValue(context: Context, file: String, key: String): ReadResult<Long> = try {
-        val p = prefs(context, file) ?: return ReadResult.Unreadable
-        if (!p.contains(key)) ReadResult.Absent
-        else ReadResult.Present(p.getLong(key, 0L))
-    } catch (cce: ClassCastException) {
-        // r48 (review 47): the legacy fallback is for a TYPE MISMATCH only — a value an older
-        // build wrote as text. A genuine storage fault is NOT retried as text: the second read
-        // may well succeed off a different path and would launder a transient failure into a
-        // confident value.
-        when (val asText = readStringValue(context, file, key)) {
-            is ReadResult.Present -> asText.value.toLongOrNull()?.let { ReadResult.Present(it) }
-                ?: ReadResult.Malformed(asText.value)
-            is ReadResult.Malformed -> ReadResult.Malformed(asText.raw)
-            ReadResult.Unreadable -> ReadResult.Unreadable
-            ReadResult.Absent -> ReadResult.Absent
+    fun readLongValue(context: Context, file: String, key: String): ReadResult<Long> =
+        when (val snap = readPrefSnapshot(context, file)) {
+            is ReadResult.Present -> snap.value.long(key)
+            else -> ReadResult.Unreadable
         }
-    } catch (t: Throwable) {
-        ReadResult.Unreadable
-    }
 
     /**
      * r58-A (E4): an Int-typed preference read, with the same type-mismatch honesty as
@@ -109,27 +174,11 @@ object SafeStore {
     fun readIntValue(context: Context, key: String): ReadResult<Int> =
         readIntValue(context, FILE, key)
 
-    fun readIntValue(context: Context, file: String, key: String): ReadResult<Int> = try {
-        val p = prefs(context, file) ?: return ReadResult.Unreadable
-        if (!p.contains(key)) ReadResult.Absent
-        else ReadResult.Present(p.getInt(key, 0))
-    } catch (cce: ClassCastException) {
-        val asLong = readLongValue(context, file, key)
-        when (asLong) {
-            is ReadResult.Present ->
-                if (asLong.value in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) {
-                    @Suppress("USELESS_ELVIS")
-                    ReadResult.Present(asLong.value.toInt())
-                } else {
-                    ReadResult.Malformed(asLong.value.toString())
-                }
-            ReadResult.Absent -> ReadResult.Absent
-            is ReadResult.Malformed -> ReadResult.Malformed(asLong.raw)
-            ReadResult.Unreadable -> ReadResult.Unreadable
+    fun readIntValue(context: Context, file: String, key: String): ReadResult<Int> =
+        when (val snap = readPrefSnapshot(context, file)) {
+            is ReadResult.Present -> snap.value.int(key)
+            else -> ReadResult.Unreadable
         }
-    } catch (t: Throwable) {
-        ReadResult.Unreadable
-    }
 
     fun putString(context: Context, key: String, value: String?): Boolean = try {
         val store = prefs(context) ?: return false.also { Log.w(TAG, "put($key): prefs unavailable") }
@@ -172,28 +221,14 @@ object SafeStore {
      * collapses absent, malformed and unreadable into one defaulting Boolean — so a storage
      * fault turned into "not credited" and an unparseable value was silently believed.
      */
-    fun readBooleanValue(context: Context, key: String): ReadResult<Boolean> = try {
-        val p = prefs(context) ?: return ReadResult.Unreadable
-        if (!p.contains(key)) ReadResult.Absent
-        else ReadResult.Present(p.getBoolean(key, false))
-    } catch (cce: ClassCastException) {
-        when (val asInt = readIntValue(context, key)) {
-            is ReadResult.Present -> when (asInt.value) {
-                1 -> ReadResult.Present(true)
-                0 -> ReadResult.Present(false)
-                else -> ReadResult.Malformed(asInt.value.toString())
-            }
-            is ReadResult.Malformed -> when (asInt.raw) {
-                "1", "true" -> ReadResult.Present(true)
-                "0", "false" -> ReadResult.Present(false)
-                else -> ReadResult.Malformed(asInt.raw)
-            }
-            ReadResult.Absent -> ReadResult.Absent
-            ReadResult.Unreadable -> ReadResult.Unreadable
+    fun readBooleanValue(context: Context, key: String): ReadResult<Boolean> =
+        readBooleanValue(context, SafeStore.FILE, key)
+
+    fun readBooleanValue(context: Context, file: String, key: String): ReadResult<Boolean> =
+        when (val snap = readPrefSnapshot(context, file)) {
+            is ReadResult.Present -> snap.value.boolean(key)
+            else -> ReadResult.Unreadable
         }
-    } catch (t: Throwable) {
-        ReadResult.Unreadable
-    }
 
     fun getBoolean(context: Context, key: String, fallback: Boolean = false): Boolean = try {
         prefs(context)?.getBoolean(key, fallback) ?: fallback
