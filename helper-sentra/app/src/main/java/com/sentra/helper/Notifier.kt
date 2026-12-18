@@ -12,7 +12,6 @@ import android.content.pm.PackageManager
 import android.provider.Settings
 import androidx.annotation.ChecksSdkIntAtLeast
 import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
 import android.util.Log
 
 /**
@@ -181,12 +180,34 @@ object Notifier {
     /** One-shot notice. [openSettings] deep-links the exact page that fixes it. */
     // POST_NOTIFICATIONS is checked above via postPermissionGranted(); lint cannot follow the
     // helper, and the SDK-int seam keeps that check testable off-device.
+    /**
+     * r61-B (H6): the handoff fence. The latch [onEntry]/[entryGate] still runs BEFORE the
+     * fence so a paused publisher is observable, but the fence callback serializes ordering
+     * revalidation → platform handoff → acknowledgement. A fence returning null means the
+     * claim was superseded before handoff: nothing reaches the platform.
+     */
     @SuppressLint("MissingPermission")
-    fun alert(context: Context, title: String, text: String, openSettings: Boolean = true): Delivery {
-        lastAttemptedAlert = title to text
+    fun alert(context: Context, title: String, text: String, openSettings: Boolean = true): Delivery =
+        alertFenced(context, title, text, openSettings, null) ?: Delivery.FAILED
+
+    @SuppressLint("MissingPermission")
+    internal fun alertFenced(
+        context: Context,
+        title: String,
+        text: String,
+        openSettings: Boolean,
+        fence: ((() -> Delivery) -> Delivery?)?
+    ): Delivery? {
         // r56-B (RM10) test seams: entry inspection + optional pause before any platform work.
         onEntry?.invoke()
         entryGate?.await()
+        val handoff = { deliverAlert(context, title, text, openSettings) }
+        return if (fence == null) handoff() else fence(handoff)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun deliverAlert(context: Context, title: String, text: String, openSettings: Boolean): Delivery {
+        lastAttemptedAlert = title to text
         try {
             ensureChannels(context)
             val nm = try {
@@ -288,7 +309,9 @@ object Notifier {
                 Log.i(TAG, "no notification manager — cancel only logged")
                 Delivery.FAILED
             } else {
-                NotificationManagerCompat.from(context).cancel(ALERT_ID)
+                // The manager is in hand; cancel through it directly (the compat wrapper only
+                // forwards to the same call, and this keeps the platform handoff observable).
+                nm.cancel(ALERT_ID)
                 Delivery.ACCEPTED
             }
         } catch (t: Throwable) {

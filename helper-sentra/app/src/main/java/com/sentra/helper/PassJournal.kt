@@ -215,11 +215,20 @@ object PassJournal {
     data class Delivery(
         val id: Long = 0L,
         val state: DeliveryState = DeliveryState.NONE,
-        val attempts: Int = 0
+        val attempts: Int = 0,
+        /** r61-B (H5): this delivery belongs to an unsaved (reserved) diagnostic, not a completion. */
+        val unsaved: Boolean = false
     ) {
         val pending: Boolean get() = state == DeliveryState.ATTEMPTED ||
             state == DeliveryState.FAILED || state == DeliveryState.UNCONFIRMED
     }
+
+    /** r61-B (H5): identity-less / invalid historical delivery evidence, kept separate. */
+    data class DeliveryDiagnostic(
+        val id: Long,
+        val state: DeliveryState,
+        val attempts: Int
+    )
 
     /** Recovery gives up after this many delivery attempts for one pass. */
     const val MAX_DELIVERY_ATTEMPTS = 3
@@ -292,6 +301,7 @@ object PassJournal {
         val alertState: Long = 0L,
         val alertPosted: Long = 0L,
         val delivery: Delivery = Delivery(),
+        val deliveryDiagnostic: DeliveryDiagnostic? = null,
         val lastHealth: HealthClass? = null,
         val lastLogMono: Long = 0L,
         /**
@@ -699,6 +709,7 @@ object PassJournal {
             st.alertState,
             st.alertPosted,
             st.delivery.id,
+            st.deliveryDiagnostic?.id ?: 0L,
             st.interruptNoted
         )
         if (floor < 0L) return null
@@ -1447,7 +1458,9 @@ object PassJournal {
          * COMPLETE snapshot (indexed pages AND adopted legacy fin evidence). The formatter
          * must never derive "recorded"/"never recorded" from ordering or from a stale mark.
          */
-        val deliveryEvidence: DeliveryEvidence = DeliveryEvidence.CONFIRMED_ABSENT
+        val deliveryEvidence: DeliveryEvidence = DeliveryEvidence.CONFIRMED_ABSENT,
+        /** r61-B (H5): identity-less / invalid historical delivery evidence, separate from state. */
+        val deliveryDiagnostic: DeliveryDiagnostic? = null
     ) {
         val freshInstall: Boolean
             get() = historyState == EventLog.FieldState.ABSENT &&
@@ -1596,7 +1609,8 @@ object PassJournal {
             unsavedPassId = unsavedId,
             unsaved = unsaved,
             deliveryRecorded = deliveryRecorded,
-            deliveryEvidence = deliveryEvidence
+            deliveryEvidence = deliveryEvidence,
+            deliveryDiagnostic = st?.deliveryDiagnostic
         )
     }
 
@@ -1698,6 +1712,9 @@ object PassJournal {
 
     fun delivery(context: Context): Delivery = snapshotOf(context)?.delivery ?: Delivery()
 
+    fun deliveryDiagnostic(context: Context): DeliveryDiagnostic? =
+        snapshotOf(context)?.deliveryDiagnostic
+
     sealed class DeliveryClaim {
         /** The publication may go ahead; the attempt is durably recorded. */
         object Publish : DeliveryClaim()
@@ -1759,9 +1776,13 @@ object PassJournal {
                 return@withSession DeliveryClaim.Skip("delivery attempt cap reached")
             }
             val attempts = if (st.delivery.id == id) st.delivery.attempts + 1 else 1
+            val unsaved = deliveryRole(st, id) != DeliveryRole.COMPLETED ||
+                (st.delivery.id == id && st.delivery.unsaved)
             val next = st.copy(
                 alertState = maxOf(st.alertState, id),
-                delivery = Delivery(id, DeliveryState.ATTEMPTED, attempts)
+                delivery = Delivery(id, DeliveryState.ATTEMPTED, attempts, unsaved),
+                // A real new claim supersedes an old invalid legacy diagnostic.
+                deliveryDiagnostic = null
             )
             if (validateCandidate(next, next.fin) != null) {
                 return@withSession DeliveryClaim.Unreadable("delivery evidence invalid")
@@ -1776,10 +1797,22 @@ object PassJournal {
             is FileJournal.SessionResult.Unavailable -> DeliveryClaim.Indeterminate(outer.reason)
         }
 
+    /** r59-A (F6) → r61-B (H5): role of an issued identity in this journal image. */
+    private enum class DeliveryRole { COMPLETED, ACTIVE, RETIRED }
+
+    private fun deliveryRole(st: Snap, id: Long): DeliveryRole? {
+        if (id <= 0L || id > st.lastId || id > MAX_FIN_ID) return null
+        return when {
+            st.completed?.id == id || id in st.fin || id in st.finLegacy -> DeliveryRole.COMPLETED
+            id in st.reserved || st.pending?.id == id -> DeliveryRole.ACTIVE
+            id in st.retired -> DeliveryRole.RETIRED
+            else -> null
+        }
+    }
+
     /** r59-A (F6): an id may be claimed for delivery only if this store issued it. */
     private fun deliveryIdentityKnown(st: Snap, id: Long): Boolean =
-        id <= st.lastId && (id in st.fin || id in st.finLegacy || id in st.reserved ||
-            id in st.retired || st.completed?.id == id)
+        deliveryRole(st, id) != null
 
     /**
      * Record the outcome of the platform call that [beginDelivery] authorized.
@@ -1807,22 +1840,30 @@ object PassJournal {
             // manufactured. A FAILED outcome of an issued-but-unsaved pass still records its
             // attempt (the start survived even when the completion did not).
             if (!st.dedupKnown || !st.historyKnown) return@withSession
-            if (!deliveryIdentityKnown(st, id)) return@withSession
-            val attempts = if (st.delivery.id == id) st.delivery.attempts else 1
+            val role = deliveryRole(st, id) ?: return@withSession
+            // r61-B (H5): an acknowledgement must reference an ACTUAL durable claim, and it
+            // never synthesizes an attempt. An unsolicited ACK (delivery NONE / another id)
+            // is ignored byte-preservingly.
+            val d = st.delivery
+            if (d.id != id || d.state == DeliveryState.NONE ||
+                d.attempts !in 1..MAX_DELIVERY_ATTEMPTS
+            ) return@withSession
+            if (state == DeliveryState.NONE) return@withSession
             val accepted = state == DeliveryState.ACCEPTED
-            val next = if (st.delivery.id != 0L && id < st.delivery.id) {
-                // Superseded: the newer claim stands; only the posted marker may advance.
-                st.copy(alertPosted = if (accepted) maxOf(st.alertPosted, id) else st.alertPosted)
-            } else if (st.delivery.id == id && st.delivery.state == DeliveryState.ACCEPTED) {
-                // r60-A (G7): the accepted ack is MONOTONIC. A late failure of the same
-                // platform call cannot relabel a delivery that is already proven posted.
+            val next = if (d.state == DeliveryState.ACCEPTED) {
+                // Accepted is MONOTONIC: a late failure cannot relabel proven posting, and a
+                // posted watermark is never reduced.
                 st.copy(
-                    delivery = st.delivery.copy(attempts = maxOf(st.delivery.attempts, attempts)),
+                    delivery = d.copy(attempts = maxOf(d.attempts, 1),
+                        unsaved = d.unsaved || role != DeliveryRole.COMPLETED),
                     alertPosted = maxOf(st.alertPosted, id)
                 )
             } else {
                 st.copy(
-                    delivery = Delivery(id, state, attempts),
+                    delivery = Delivery(
+                        id, state, d.attempts,
+                        d.unsaved || role != DeliveryRole.COMPLETED
+                    ),
                     alertPosted = if (accepted) maxOf(st.alertPosted, id) else st.alertPosted
                 )
             }
@@ -1842,18 +1883,48 @@ object PassJournal {
         // r60-A (G7): recovery is a claim boundary — complete history and dedup evidence are
         // REQUIRED. Separator-only or unknown history authorizes NO platform call at all.
         if (!st.historyKnown || !st.dedupKnown) return null
-        // G7: an identity-less attempt counter is ambiguous legacy evidence. It authorizes NO
-        // recovery publication (it used to post 4102 straight out of `0:FAILED:1`).
-        if (st.delivery.state != DeliveryState.NONE && st.delivery.id <= 0L) return null
+        // r61-B (H5): ambiguous/invalid historical delivery evidence is a DIAGNOSTIC, not a
+        // recoverable delivery record; it authorizes no automatic publication.
+        if (st.deliveryDiagnostic != null) return null
         val c = st.completed ?: return null
         if (c.id <= st.alertPosted) return null
+        if (st.alertState <= 0L || deliveryRole(st, st.alertState) == null) return null
+        if (st.delivery.state != DeliveryState.NONE && st.delivery.id <= 0L) return null
         val d = st.delivery
-        if (d.id != c.id) {
-            // Pre-r54-b store: an alert intent with no delivery record still has to be posted.
-            return if (st.alertState > st.alertPosted) c else null
+        if (d.state != DeliveryState.NONE) {
+            if (deliveryRole(st, d.id) == null) return null
+            if (d.id > c.id) return null          // a newer delivery owns the publication slot
+            if (d.id == c.id) {
+                if (!d.pending) return null
+                return if (d.attempts >= MAX_DELIVERY_ATTEMPTS) null else c
+            }
         }
-        if (!d.pending) return null
-        return if (d.attempts >= MAX_DELIVERY_ATTEMPTS) null else c
+        // No delivery state for this completion (or an older pending one): the persisted alert
+        // intent still has to be posted, as long as the claim agrees it is not superseded.
+        return if (st.alertState > st.alertPosted) c else null
+    }
+
+    /**
+     * r61-B (H6): read-only ordering revalidation for a handoff already authorized by a
+     * durable claim. True only while that exact claim is still the current, unposted,
+     * non-superseded attempt — the publication fence calls this immediately before handing
+     * the notification to the platform.
+     */
+    internal fun deliveryStillAuthorized(context: Context, id: Long): Boolean {
+        if (id <= 0L) return true                     // identity-less diagnostic: no state
+        val st = snapshotOf(context) ?: return false
+        if (!st.historyKnown || !st.dedupKnown) return false
+        if (st.deliveryDiagnostic != null) return false
+        val role = deliveryRole(st, id) ?: return false
+        if (id <= st.alertPosted) return false
+        val d = st.delivery
+        if (d.id != id || d.state == DeliveryState.NONE || !d.pending) return false
+        if (d.attempts !in 1..MAX_DELIVERY_ATTEMPTS) return false
+        if (st.alertState <= 0L || deliveryRole(st, st.alertState) == null) return false
+        if (st.alertState < id) return false
+        if (maxOf(d.id, st.alertState) > id) return false
+        if (role != DeliveryRole.COMPLETED && !d.unsaved) return false
+        return true
     }
 
     /* ------------------------------------------------------------------ storage */
@@ -2440,45 +2511,58 @@ object PassJournal {
             st.pending?.id ?: 0L, st.completed?.id ?: 0L,
             st.reserved.maxOrNull() ?: 0L, st.retired.maxOrNull() ?: 0L,
             st.finLegacy.maxOrNull() ?: 0L, fin.lastId, st.alertState, st.alertPosted,
-            st.delivery.id, st.interruptNoted, st.creditId
+            st.delivery.id, st.deliveryDiagnostic?.id ?: 0L, st.interruptNoted, st.creditId
         )
         if (st.lastId < floor) return "ordering below the id evidence"
+        // r61-B (H5): alert intent names a real issued identity (never an unissued watermark).
+        if (st.alertState > 0L && deliveryRole(st, st.alertState) == null) {
+            return "alert intent unissued"
+        }
         return validateDeliveryTable(st)
     }
 
-    /** r59-A (F6) → r60-A (G7): the full delivery transition table. */
+    /** r59-A (F6) → r60-A (G7) → r61-B (H5): the full delivery transition table. */
     private fun validateDeliveryTable(st: Snap): String? {
         val d = st.delivery
         if (d.id < 0L || d.attempts < 0) return "delivery range"
         if (d.id > st.lastId) return "delivery above the ordering floor"
-        // r60-A (G7): the posted watermark is PROOF of a platform post, so it must name an id
-        // this store actually issued and completed (never 0 with a pending intent, never an
-        // identity that was never allocated).
-        if (st.alertPosted > 0L && !deliveryCompletionKnown(st, st.alertPosted)) {
+        val diag = st.deliveryDiagnostic
+        if (diag != null) {
+            if (diag.id < 0L || diag.id > st.lastId || diag.id > MAX_FIN_ID) return "delivery diagnostic range"
+            if (diag.attempts !in 0..MAX_DELIVERY_ATTEMPTS) return "delivery diagnostic attempts"
+            if (diag.state == DeliveryState.NONE) return "delivery diagnostic state"
+            if (d.id != 0L || d.state != DeliveryState.NONE || d.attempts != 0 || d.unsaved) {
+                return "delivery diagnostic beside delivery state"
+            }
+        }
+        // r60-A (G7): the posted watermark is PROOF of a platform post, so it must name an
+        // issued identity (never an identity that was never allocated).
+        if (st.alertPosted > 0L && deliveryRole(st, st.alertPosted) == null) {
             return "posted watermark without a completion"
         }
         when (d.state) {
             DeliveryState.NONE -> {
                 if (d.id != 0L) return "delivery NONE with an identity"
                 if (d.attempts != 0) return "delivery NONE with attempts"
+                if (d.unsaved) return "delivery NONE as an unsaved diagnostic"
             }
             DeliveryState.ACCEPTED -> {
                 if (d.id <= 0L) return "accepted delivery without identity"
-                if (!deliveryCompletionKnown(st, d.id)) return "accepted delivery unissued"
+                val role = deliveryRole(st, d.id) ?: return "accepted delivery unissued"
+                if (role != DeliveryRole.COMPLETED && !d.unsaved) {
+                    return "accepted delivery without a completion"
+                }
                 if (d.attempts !in 1..MAX_DELIVERY_ATTEMPTS) return "accepted delivery without attempts"
                 if (st.alertPosted < d.id) return "accepted delivery not posted"
+                if (st.alertState < d.id) return "accepted delivery above the alert state"
             }
             DeliveryState.ATTEMPTED, DeliveryState.FAILED, DeliveryState.UNCONFIRMED -> {
                 if (d.attempts !in 1..MAX_DELIVERY_ATTEMPTS) return "delivery attempts out of range"
-                if (d.id == 0L) {
-                    // E4's identity-less historical attempt COUNTER: durable evidence of failed
-                    // alerts, but no identity and therefore no claim/recovery authorization
-                    // (pendingAlert refuses to publish from it).
-                    return null
+                if (d.id <= 0L) return "delivery attempt without identity"
+                val role = deliveryRole(st, d.id) ?: return "delivery attempt unissued"
+                if (role != DeliveryRole.COMPLETED && !d.unsaved) {
+                    return "delivery attempt not marked as an unsaved diagnostic"
                 }
-                // r60-A (G7): a non-NONE state is an ATTEMPT on a REAL, issued identity —
-                // never an id this store never handed out.
-                if (!deliveryIdentityKnown(st, d.id)) return "delivery attempt unissued"
                 if (st.alertState < d.id) return "delivery above the alert state"
                 // An UNFINISHED attempt cannot sit on top of proof it was already posted.
                 if (st.alertPosted >= d.id) return "pending attempt already posted"
@@ -2490,8 +2574,7 @@ object PassJournal {
 
     /** r60-A (G7): the identity has durable COMPLETION evidence in this store. */
     private fun deliveryCompletionKnown(st: Snap, id: Long): Boolean =
-        id > 0L && id <= st.lastId &&
-            (id in st.fin || id in st.finLegacy || st.completed?.id == id)
+        deliveryRole(st, id) == DeliveryRole.COMPLETED
 
     /**
      * r59-A (F5/F6) → r60-A (G7): normalisation for MIGRATION ONLY, and it INVENTS NOTHING.
@@ -2507,47 +2590,76 @@ object PassJournal {
      * still covers every mentioned id so nothing is re-issued.
      */
     private fun normaliseMigrated(s: Snap): Snap {
+        val originalRawId = s.delivery.id
+        val originalPosted = s.alertPosted
         var d = s.delivery
-        if (d.attempts < 0) d = d.copy(attempts = 0)
-        if (d.attempts > MAX_DELIVERY_ATTEMPTS) d = d.copy(attempts = MAX_DELIVERY_ATTEMPTS)
+        var diagnostic: DeliveryDiagnostic? = null
         var alertPosted = s.alertPosted
-        if (d.state == DeliveryState.NONE) {
-            // A bare historical attempt counter / id with no state is failure evidence, not a
-            // delivery: it keeps its attempts and never gains a posted watermark.
-            d = if (d.id > 0L || d.attempts > 0) {
-                d.copy(state = DeliveryState.FAILED, attempts = maxOf(1, d.attempts))
-            } else Delivery()
+        // Posted proof must name an issued identity; a valid watermark is never reduced.
+        if (alertPosted > 0L && deliveryRole(s, alertPosted) == null) alertPosted = 0L
+        val role = if (d.id > 0L) deliveryRole(s, d.id) else null
+        when {
+            d.state == DeliveryState.NONE -> {
+                if (d.id <= 0L && d.attempts <= 0) {
+                    d = Delivery()
+                } else if (d.id <= 0L) {
+                    // A bare identity-less attempt counter is a DIAGNOSTIC (no fabricated state).
+                    diagnostic = DeliveryDiagnostic(0L, DeliveryState.FAILED,
+                        d.attempts.coerceIn(0, MAX_DELIVERY_ATTEMPTS))
+                    d = Delivery()
+                } else if (d.attempts <= 0) {
+                    // NONE with a mentioned identity and no attempts is NOT a failure.
+                    d = Delivery()
+                } else if (role == null) {
+                    diagnostic = DeliveryDiagnostic(d.id, DeliveryState.FAILED,
+                        d.attempts.coerceIn(1, MAX_DELIVERY_ATTEMPTS))
+                    d = Delivery()
+                } else {
+                    d = Delivery(d.id, DeliveryState.FAILED,
+                        d.attempts.coerceIn(1, MAX_DELIVERY_ATTEMPTS),
+                        role != DeliveryRole.COMPLETED)
+                }
+            }
+            d.id <= 0L -> {
+                // E4 identity-less historical attempt counter → separate diagnostic.
+                diagnostic = DeliveryDiagnostic(0L, d.state,
+                    d.attempts.coerceIn(0, MAX_DELIVERY_ATTEMPTS))
+                d = Delivery()
+            }
+            role == null -> {
+                // An identity this store never issued cannot be a delivery record.
+                diagnostic = DeliveryDiagnostic(d.id, d.state,
+                    d.attempts.coerceIn(0, MAX_DELIVERY_ATTEMPTS))
+                d = Delivery()
+            }
+            d.state == DeliveryState.ACCEPTED && d.attempts < 1 -> {
+                // No attempt evidence: an accepted ack cannot be proven; keep only real proof.
+                d = Delivery()
+            }
+            else -> {
+                val attempts = d.attempts.coerceIn(1, MAX_DELIVERY_ATTEMPTS)
+                var state = d.state
+                if (state == DeliveryState.ACCEPTED && alertPosted < d.id) {
+                    // Accepted without posted proof is an UNCONFIRMED attempt.
+                    state = DeliveryState.UNCONFIRMED
+                }
+                if (state != DeliveryState.ACCEPTED && alertPosted >= d.id) {
+                    // The posted watermark wins over a contradictory pending/failed state.
+                    state = DeliveryState.ACCEPTED
+                }
+                d = Delivery(d.id, state, attempts, role != DeliveryRole.COMPLETED)
+            }
         }
-        if (d.state != DeliveryState.NONE && d.id <= 0L) {
-            // E4: the flat predecessor kept ONE identity-less attempt counter. It stays a
-            // counter (never an invented identity, never a posted/accepted fact) and, being
-            // ambiguous, it authorizes NO recovery publication (see pendingAlert).
-            d = d.copy(attempts = maxOf(1, d.attempts))
-            if (d.state == DeliveryState.ACCEPTED) d = d.copy(state = DeliveryState.UNCONFIRMED)
-        } else if (d.state != DeliveryState.NONE && !deliveryIdentityKnown(s, d.id)) {
-            // An identity this store never issued: there is no delivery RECORD to keep. The id
-            // still raises the ordering floor below.
-            d = Delivery()
-        } else if (d.state != DeliveryState.NONE && d.attempts < 1) {
-            // Zero attempt evidence. Only PROOF of posting keeps an accepted ack; everything
-            // else is simply "no delivery recorded" — never a fabricated attempt.
-            d = if (d.state == DeliveryState.ACCEPTED && alertPosted >= d.id) {
-                d.copy(attempts = 1)
-            } else Delivery()
-        } else if (d.state == DeliveryState.ACCEPTED && alertPosted < d.id) {
-            // An accepted outcome with no posted proof: the attempts are real, the acceptance
-            // is not — it stays an unconfirmed attempt and the watermark is NOT raised.
-            d = d.copy(state = DeliveryState.UNCONFIRMED)
-        } else if (d.state != DeliveryState.ACCEPTED && alertPosted >= d.id) {
-            // A pending attempt on top of its own posted watermark: keep the attempt, drop the
-            // contradictory watermark (recovery may genuinely post again).
-            alertPosted = 0L
+        if (d.state == DeliveryState.ACCEPTED) alertPosted = maxOf(alertPosted, d.id)
+        val completedId = s.completed?.id ?: 0L
+        var alertState = when {
+            s.alertState > 0L && deliveryRole(s, s.alertState) != null -> s.alertState
+            completedId > 0L -> completedId
+            else -> 0L
         }
-        val alertState = maxOf(
-            s.alertState, alertPosted, d.id, s.completed?.id ?: 0L
-        )
-        alertPosted = if (d.state == DeliveryState.ACCEPTED) maxOf(alertPosted, d.id)
-        else minOf(alertPosted, alertState)
+        if (completedId > 0L) alertState = maxOf(alertState, completedId)
+        if (alertPosted > 0L) alertState = maxOf(alertState, alertPosted)
+        if (d.state != DeliveryState.NONE) alertState = maxOf(alertState, d.id)
         // r61-A (H3): validate/normalize the ordering seed BEFORE it can be multiplied:
         // a corrupt/overflowing boot or out-of-range seq is reset, while a readable boot
         // still contributes its boot*BOOT_SPAN ordering floor (never re-issuing old ids).
@@ -2557,14 +2669,16 @@ object PassJournal {
         // r59-A (F3/F5): finalised evidence is part of the ordering floor too — a sharded or
         // adopted fin id above `last` must fence the next allocation, never be re-issued.
         val lastId = maxOf(
-            s.lastId, alertState, alertPosted, d.id, s.interruptNoted,
-            s.completed?.id ?: 0L, s.creditId, s.delivery.id,
+            s.lastId, alertState, alertPosted, d.id, s.interruptNoted, originalPosted,
+            s.completed?.id ?: 0L, s.creditId, originalRawId,
+            diagnostic?.id ?: 0L,
             s.pending?.id ?: 0L, s.reserved.maxOrNull() ?: 0L, s.retired.maxOrNull() ?: 0L,
             s.finLegacy.maxOrNull() ?: 0L, s.fin.lastId, seedFloor
         )
         return s.copy(
             boot = seedBoot, seq = seedSeq,
-            delivery = d, alertState = alertState, alertPosted = alertPosted, lastId = lastId
+            delivery = d, deliveryDiagnostic = diagnostic,
+            alertState = alertState, alertPosted = alertPosted, lastId = lastId
         )
     }
 
@@ -3132,6 +3246,11 @@ object PassJournal {
         append("alertPosted=").append(s.alertPosted).append('\n')
         append("delivery=").append(s.delivery.id).append(':')
             .append(s.delivery.state.name).append(':').append(s.delivery.attempts).append('\n')
+        if (s.delivery.unsaved) append("deliveryUnsaved=1\n")
+        s.deliveryDiagnostic?.let {
+            append("deliveryDiag=").append(it.id).append(':')
+                .append(it.state.name).append(':').append(it.attempts).append('\n')
+        }
         append("health=").append(s.lastHealth?.name ?: "").append('\n')
         append("lastRunMs=").append(s.lastRunMs).append('\n')
         append("creditId=").append(s.creditId).append('\n')
@@ -3193,7 +3312,8 @@ object PassJournal {
             val required = listOf(
                 "boot", "seq", "last", "schema", "legacy", "legacyKnown", "count", "countEver",
                 "dedup", "finPages", "res", "retired", "pending", "history", "noted",
-                "alertPosted", "delivery", "health", "lastRunMs", "creditId", "logMono"
+                "alertState", "alertPosted", "delivery", "health", "lastRunMs", "creditId",
+                "logMono"
             )
             required.firstOrNull { !f.containsKey(it) }?.let { return bad("missing required $it") }
             f.keys.firstOrNull { it !in required && it !in OPTIONAL_KEYS }?.let {
@@ -3475,10 +3595,20 @@ object PassJournal {
             .getOrNull() ?: return bad("delivery state")
         val deliveryAttempts = deliveryRest.substring(dj + 1).toIntOrNull()
             ?.takeIf { it >= 0 } ?: return bad("delivery attempts")
+        val deliveryUnsaved = when (f["deliveryUnsaved"]) {
+            null, "0" -> false
+            "1" -> true
+            else -> return bad("deliveryUnsaved")
+        }
         if (strict && deliveryState == DeliveryState.NONE) {
             // E6/F6: no attempt counter and no identity without a state.
             if (deliveryAttempts != 0) return bad("delivery tuple")
             if (deliveryId != 0L) return bad("delivery identity without a state")
+            if (deliveryUnsaved) return bad("delivery tuple")
+        }
+        if (strict && deliveryState != DeliveryState.NONE && deliveryId <= 0L) {
+            // r61-B (H5): identity-less historical diagnostics live in deliveryDiag, not here.
+            return bad("delivery without identity")
         }
         if (strict && deliveryState != DeliveryState.NONE && deliveryAttempts < 1) {
             return bad("delivery tuple")
@@ -3488,9 +3618,24 @@ object PassJournal {
         }
         if (strict && deliveryAttempts > MAX_DELIVERY_ATTEMPTS) return bad("delivery attempt cap")
         if (strict && deliveryId > last) return bad("delivery above the ordering floor")
+        val deliveryDiagnostic = when (val dg = f["deliveryDiag"]) {
+            null -> null
+            else -> {
+                val parts = dg.split(':')
+                if (parts.size != 3) return bad("delivery diagnostic")
+                val dgi = parts[0].toLongOrNull()
+                val dgs = runCatching { DeliveryState.valueOf(parts[1]) }.getOrNull()
+                val dga = parts[2].toIntOrNull()
+                if (dgi == null || dgi < 0L || dgi > MAX_FIN_ID) return bad("delivery diagnostic id")
+                if (dgs == null || dgs == DeliveryState.NONE) return bad("delivery diagnostic state")
+                if (dga == null || dga !in 0..MAX_DELIVERY_ATTEMPTS) return bad("delivery diagnostic attempts")
+                if (strict && dgi > last) return bad("delivery diagnostic above the ordering floor")
+                DeliveryDiagnostic(dgi, dgs, dga)
+            }
+        }
         val alertPosted = f["alertPosted"]?.toLongOrNull() ?: return bad("alertPosted")
         val alertState = when (val a = f["alertState"]) {
-            null -> if (strict) 0L else 0L
+            null -> if (strict) return bad("alertState") else 0L
             else -> a.toLongOrNull() ?: return bad("alertState")
         }
         if (alertPosted < 0L || alertPosted > MAX_FIN_ID || alertState < 0L || alertState > MAX_FIN_ID) {
@@ -3513,39 +3658,43 @@ object PassJournal {
             "0" -> false
             else -> return bad("streakBreak")
         }
+        val state = Snap(
+            boot = boot,
+            seq = seq,
+            lastId = last,
+            schema = schema,
+            legacy = legacy,
+            legacyKnown = legacyKnown,
+            count = count,
+            countEver = countEver,
+            pending = pending,
+            ownership = ownership,
+            startMalformed = startMalformed,
+            completed = completed,
+            doneMalformed = doneMalformed,
+            fin = FinIndex.of(fin.map { e -> e.key to e.value }),
+            finLegacy = finLegacy,
+            dedupKnown = dedupKnown,
+            reserved = reserved,
+            retired = retired,
+            history = history,
+            historyKnown = historyKnown && !historyIncomplete,
+            interruptNoted = interruptNoted,
+            alertState = alertState,
+            alertPosted = alertPosted,
+            delivery = Delivery(deliveryId, deliveryState, deliveryAttempts, deliveryUnsaved),
+            deliveryDiagnostic = deliveryDiagnostic,
+            lastHealth = lastHealth,
+            lastLogMono = logMono,
+            streakBreak = streakBreak,
+            lastRunMs = if (lastRunMs > 0L) lastRunMs else completed?.completedMs ?: 0L,
+            creditId = creditId
+        )
+        // Relation validation runs in validateCandidate once the fin pages are folded in;
+        // the strict decode itself enforces the record grammar and tuple/syntax invariants.
         return Parsed.Ok(
             Decoded(
-                Snap(
-                    boot = boot,
-                    seq = seq,
-                    lastId = last,
-                    schema = schema,
-                    legacy = legacy,
-                    legacyKnown = legacyKnown,
-                    count = count,
-                    countEver = countEver,
-                    pending = pending,
-                    ownership = ownership,
-                    startMalformed = startMalformed,
-                    completed = completed,
-                    doneMalformed = doneMalformed,
-                    fin = FinIndex.of(fin.map { e -> e.key to e.value }),
-                    finLegacy = finLegacy,
-                    dedupKnown = dedupKnown,
-                    reserved = reserved,
-                    retired = retired,
-                    history = history,
-                    historyKnown = historyKnown && !historyIncomplete,
-                    interruptNoted = interruptNoted,
-                    alertState = alertState,
-                    alertPosted = alertPosted,
-                    delivery = Delivery(deliveryId, deliveryState, deliveryAttempts),
-                    lastHealth = lastHealth,
-                    lastLogMono = logMono,
-                    streakBreak = streakBreak,
-                    lastRunMs = if (lastRunMs > 0L) lastRunMs else completed?.completedMs ?: 0L,
-                    creditId = creditId
-                ),
+                state,
                 // strict: the manifest is parsed by the CALLER against the page files;
                 // compat: no manifest exists (the fin evidence rode the blob / shard keys).
                 finPages = if (strict) (f["finPages"] ?: "").split(';').filter { it.isNotEmpty() }
@@ -3556,9 +3705,10 @@ object PassJournal {
 
     private val OPTIONAL_KEYS = listOf(
         "finL", "startMalformed", "doneMalformed", "historyKnown", "streakBreak", "owners",
+        "deliveryUnsaved", "deliveryDiag",
         // the completion group (present only when a record exists — group-checked above)
         "doneId", "doneMs", "doneSource", "doneKind", "doneAction", "doneTitle", "doneBody",
-        "doneLine", "doneClass", "doneCredit", "alertState"
+        "doneLine", "doneClass", "doneCredit"
     )
 
     private fun esc(s: String): String = buildString(s.length) {

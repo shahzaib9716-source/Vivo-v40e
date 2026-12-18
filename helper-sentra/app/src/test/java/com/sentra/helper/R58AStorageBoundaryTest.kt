@@ -398,9 +398,10 @@ class R58AStorageBoundaryTest {
         assertTrue("the outstanding reservation is completable",
             PassJournal.finish(c, request(c, 1000002)) is PassJournal.FinishResult.Saved)
         assertEquals("credit continues the migrated provenance", 18, PassJournal.state(c).fixCount)
-        assertEquals("delivery state migrated", PassJournal.DeliveryState.FAILED,
-            PassJournal.delivery(c).state)
+        assertEquals("r61-B: posted proof wins over the contradictory failure tuple",
+            PassJournal.DeliveryState.ACCEPTED, PassJournal.delivery(c).state)
         assertEquals(1, PassJournal.delivery(c).attempts)
+        assertEquals("the posted watermark is preserved", 1_000_000L, PassJournal.alertPostedId(c))
 
         // The first commit atomically initialized the file store; the predecessor's bytes stay
         // untouched, and a cold reload keeps every adopted fact.
@@ -431,9 +432,11 @@ class R58AStorageBoundaryTest {
         assertTrue(PassJournal.finish(c, request(c, 1_000_001L)) is PassJournal.FinishResult.Duplicate)
         assertTrue(PassJournal.finish(c, request(c, 1_000_002L)) is PassJournal.FinishResult.Duplicate)
         assertEquals("the singular credit id answers as a duplicate", 4, PassJournal.state(c).fixCount)
-        val delivery = PassJournal.delivery(c)
-        assertEquals("the historical Int attempts were read as 2", 2, delivery.attempts)
-        assertEquals(PassJournal.DeliveryState.FAILED, delivery.state)
+        val diag = PassJournal.deliveryDiagnostic(c)
+        assertEquals("r61-B: identity-less history is a diagnostic, not delivery state",
+            PassJournal.DeliveryState.NONE, PassJournal.delivery(c).state)
+        assertEquals("the historical Int attempts were read as 2", 2, diag?.attempts)
+        assertEquals(PassJournal.DeliveryState.FAILED, diag?.state)
     }
 
     /* ================================================================== E5 */
@@ -481,8 +484,10 @@ class R58AStorageBoundaryTest {
             run {
                 c.prefs.failReadsForKey = null
                 PassJournal.resetProcessForTests()
-                val delivery = PassJournal.delivery(android.content.Context(c.prefs))
-                delivery.state == PassJournal.DeliveryState.FAILED
+                val diag = PassJournal.deliveryDiagnostic(android.content.Context(c.prefs))
+                diag?.state == PassJournal.DeliveryState.FAILED &&
+                    PassJournal.delivery(android.content.Context(c.prefs)).state ==
+                    PassJournal.DeliveryState.NONE
             })
     }
 

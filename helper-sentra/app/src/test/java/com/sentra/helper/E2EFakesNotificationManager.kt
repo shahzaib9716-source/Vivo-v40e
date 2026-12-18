@@ -25,6 +25,10 @@ class NotificationManager {
     val postedPayloads: MutableList<Notification?> =
         java.util.Collections.synchronizedList(ArrayList<Notification?>())
 
+    /** The notification object currently visible in the shared slot (null = cancelled). */
+    @Volatile
+    var current: Notification? = null
+
     fun areNotificationsEnabled(): Boolean = enabled
 
     fun getNotificationChannel(id: String): NotificationChannel? =
@@ -37,11 +41,13 @@ class NotificationManager {
         ops += "notify:$id"
         postedIds += id
         postedPayloads += notification
+        current = notification
     }
 
     fun cancel(id: Int) {
         cancelled++
         ops += "cancel:$id"
+        current = null
     }
 
     companion object {

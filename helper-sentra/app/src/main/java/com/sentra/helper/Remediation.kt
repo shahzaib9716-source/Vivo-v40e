@@ -805,8 +805,12 @@ object Remediation {
      * with delivery state NONE); the call returns with an explicit unconfirmed diagnostic and
      * the shared alert is never replaced.
      */
+    /** r61-B (H6): the publication fence serializes claim/handoff/ack across publishers. */
+    private val handoffFence = Any()
+
     internal fun publish(app: Context, passId: Long, source: String, report: Reporter.PassReport, unsaved: Boolean) {
-        when (val claim = PassJournal.beginDelivery(app, passId)) {
+        val claim = synchronized(handoffFence) { PassJournal.beginDelivery(app, passId) }
+        when (claim) {
             is PassJournal.DeliveryClaim.Publish -> Unit
             is PassJournal.DeliveryClaim.Skip -> {
                 Log.i(TAG, "publication skipped (#$passId ${claim.reason})")
@@ -829,17 +833,28 @@ object Remediation {
         }
         // r54-b/M11: a quiet pass with no accepted submission does not CANCEL anything — the
         // cancel call itself can fail and would hide the failure behind a quiet action.
-        val state = if (report.action != Reporter.Action.CANCEL_AND_QUIET) {
-            Notifier.alert(app, report.title, body, openSettings = false)
-        } else if (unsaved) {
-            // M11: a quiet pass whose record did not persist must SURFACE that instead of
-            // cancelling: cancelling the shared notification would delete the caveat, and a
-            // failed cancel is invisible. The notice stands on its own.
-            Notifier.alert(app, report.title, body, openSettings = false)
+        val cancels = report.action == Reporter.Action.CANCEL_AND_QUIET && !unsaved
+        if (!cancels) {
+            Notifier.alertFenced(app, report.title, body, openSettings = false) { handoff ->
+                synchronized(handoffFence) {
+                    // Revalidate the ordering AFTER the claim and BEFORE the platform handoff:
+                    // a newer publisher that completed while this one was paused owns the slot.
+                    if (!PassJournal.deliveryStillAuthorized(app, passId)) null
+                    else {
+                        val state = handoff()
+                        PassJournal.completeDelivery(app, passId, journalState(state))
+                        state
+                    }
+                }
+            }
         } else {
-            Notifier.cancelAlert(app)
+            synchronized(handoffFence) {
+                if (PassJournal.deliveryStillAuthorized(app, passId)) {
+                    val state = Notifier.cancelAlert(app)
+                    PassJournal.completeDelivery(app, passId, journalState(state))
+                }
+            }
         }
-        PassJournal.completeDelivery(app, passId, journalState(state))
     }
 
     private fun journalState(d: Notifier.Delivery): PassJournal.DeliveryState = when (d) {
