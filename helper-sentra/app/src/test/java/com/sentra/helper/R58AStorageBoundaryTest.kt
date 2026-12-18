@@ -265,12 +265,17 @@ class R58AStorageBoundaryTest {
             second is PassJournal.FinishResult.Duplicate)
         assertEquals("exactly one credit", 1, PassJournal.state(b).fixCount)
 
-        // Order 2 (fresh image): b starts and finishes FIRST, a replays.
+        // Order 2 (fresh image): b starts first; r60-B (G9) a FOREIGN instance may not
+        // finalize the live owner's reservation, so its attempt is refused, the owner
+        // finishes, and only then does b's replay answer as a duplicate.
         val c2 = ctx()
         val id2 = (PassJournal.startPass(c2, 1_000L) as PassJournal.StartResult.Started).id
         val b2 = android.content.Context(c2.prefs)
-        assertTrue(PassJournal.finish(b2, request(b2, id2, "winner2")) is PassJournal.FinishResult.Saved)
-        assertTrue(PassJournal.finish(c2, request(c2, id2, "winner2")) is PassJournal.FinishResult.Duplicate)
+        val foreign = PassJournal.finish(b2, request(b2, id2, "winner2"))
+        assertTrue("a live owner's pass is fenced from a foreign writer: $foreign",
+            foreign is PassJournal.FinishResult.NotStarted)
+        assertTrue(PassJournal.finish(c2, request(c2, id2, "winner2")) is PassJournal.FinishResult.Saved)
+        assertTrue(PassJournal.finish(b2, request(b2, id2, "winner2")) is PassJournal.FinishResult.Duplicate)
         assertEquals(1, PassJournal.state(c2).fixCount)
     }
 

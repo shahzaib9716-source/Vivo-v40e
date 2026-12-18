@@ -9,6 +9,14 @@ import java.util.*;
 
 /** Per-case Android boundary. Nothing here can start an activity or change a device. */
 public class Context {
+    /** Resolve the dashboard banner in the resource-free JVM fixture. */
+    public String getString(int id, Object... args) {
+        if (id != com.sentra.helper.R.string.current_tier || args.length != 1) {
+            throw new AssertionError("Unexpected dashboard resource " + id);
+        }
+        return "Current tier: " + args[0];
+    }
+
     public final DevicePolicyManager policy = new DevicePolicyManager();
     public final ContentResolver rows = new ContentResolver();
     public final PackageManager packages = new PackageManager();

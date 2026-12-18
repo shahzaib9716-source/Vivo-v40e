@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.provider.Settings
+import androidx.annotation.ChecksSdkIntAtLeast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import android.util.Log
@@ -110,14 +111,17 @@ object Notifier {
         sdkIntForTests = null
     }
 
+    @ChecksSdkIntAtLeast(api = 33)
+    private fun requiresNotificationPermission(): Boolean =
+        (sdkIntForTests ?: android.os.Build.VERSION.SDK_INT) >= 33
+
     /**
      * Whether this app may post at all: the runtime guard is explicit because
      * POST_NOTIFICATIONS is revocable on 33+ (a bare notify() would be a no-op we recorded as
      * accepted). Extracted so the fixture can drive it at a chosen SDK level.
      */
     internal fun postPermissionGranted(context: Context): Boolean {
-        val sdk = sdkIntForTests ?: android.os.Build.VERSION.SDK_INT
-        if (sdk < 33) return true
+        if (!requiresNotificationPermission()) return true
         return context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
             PackageManager.PERMISSION_GRANTED
     }
@@ -220,7 +224,10 @@ object Notifier {
                 else buildAlert(context, title, text, openSettings)
             } catch (t: Throwable) {
                 Log.w(TAG, "alert could not be decorated", t)
-                if (jvmNotificationStub() && decorator == null) blankNotification() else null
+                // r60-B (G12): NO blank-notification substitute. A decoration that failed (or
+                // returned nothing) is UNCONFIRMED — the platform must never receive an empty
+                // object that only LOOKS like a delivered alert.
+                null
             }
             val n = decorated ?: return Delivery.UNCONFIRMED
             // The acceptance seam sees the PRODUCTION-selected id and real Notification.
@@ -256,7 +263,9 @@ object Notifier {
         val pi = PendingIntent.getActivity(
             context, 1, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        val built: Notification? = NotificationCompat.Builder(context, CHANNEL_ALERTS)
+        // r60-B (G12): exactly the decorated object, or null. The old `blankNotification()`
+        // fallback made a builder failure indistinguishable from a delivered alert.
+        return NotificationCompat.Builder(context, CHANNEL_ALERTS)
             .setSmallIcon(android.R.drawable.stat_sys_warning)
             .setContentTitle(title)
             .setContentText(text)
@@ -265,26 +274,6 @@ object Notifier {
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .build()
-        // The mockable unit-test jar yields null from framework setters; production always gets
-        // the real Notification. Keep a non-null object so the boundary guard tests the actual
-        // decoration outcome rather than the mockable-jar limitation.
-        return built ?: if (jvmNotificationStub()) blankNotification() else null
-    }
-
-    private fun jvmNotificationStub(): Boolean =
-        Notification::class.java.protectionDomain?.codeSource != null
-
-    /**
-     * Last-resort decoration fallback for the mockable unit-test jar. Its framework constructor
-     * is a stub; allocation still supplies the concrete object the acceptance seam and the
-     * platform boundary handle. Never used on a device that can build the real Notification.
-     */
-    private fun blankNotification(): Notification? = try {
-        // The unit-test source set shadows this framework class with a constructible object;
-        // on Android this is only the last-resort allocation after a builder failure.
-        Notification()
-    } catch (t: Throwable) {
-        null
     }
 
     fun cancelAlert(context: Context): Delivery {

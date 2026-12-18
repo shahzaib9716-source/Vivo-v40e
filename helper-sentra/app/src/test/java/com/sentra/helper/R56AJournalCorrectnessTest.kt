@@ -452,6 +452,9 @@ class R56AJournalCorrectnessTest {
                 when {
                     it.startsWith("pending=") -> "pending="
                     it.startsWith("res=") -> "res="
+                    // r60-B (G8/G9): the owner row belongs to the reservation; clearing the
+                    // reservation while keeping its lease would be contradictory evidence.
+                    it.startsWith("owners=") -> "owners="
                     else -> it
                 }
             }

@@ -3,10 +3,10 @@ package com.sentra.helper
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
+import androidx.core.net.toUri
 
 /**
  * Glue around [OemScreens]: resolve → launch → remember which candidate worked on THIS model.
@@ -76,9 +76,9 @@ object OemLauncher {
     private fun genericFor(screenId: String): Intent? = when (screenId) {
         OemScreens.VIVO_AUTOSTART.id,
         OemScreens.VIVO_BACKGROUND.id -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-            .setData(Uri.parse("package:${Pinardin.PACKAGE}"))
+            .setData("package:${Pinardin.PACKAGE}".toUri())
         OemScreens.VIVO_FLOAT.id -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-            .setData(Uri.parse("package:${Pinardin.PACKAGE}"))
+            .setData("package:${Pinardin.PACKAGE}".toUri())
         ScreenIds.ACCESSIBILITY -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
         ScreenIds.NOTIF_LISTENER -> Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
         ScreenIds.BATTERY -> Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)

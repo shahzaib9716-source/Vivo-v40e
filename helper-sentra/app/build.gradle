@@ -5,7 +5,7 @@ android {
   defaultConfig {
     applicationId 'com.sentra.helper'
     minSdk 26
-    targetSdk 35
+    targetSdk 37
     versionCode 2
     versionName '2.0'
   }
@@ -13,9 +13,9 @@ android {
   testOptions { unitTests.returnDefaultValues = true }
 }
 dependencies {
-  implementation 'androidx.core:core-ktx:1.16.0'
+  implementation 'androidx.core:core-ktx:1.20.0'
   implementation 'androidx.work:work-runtime:2.10.1'
-  implementation 'androidx.appcompat:appcompat:1.7.0'
+  implementation 'androidx.appcompat:appcompat:1.8.0'
   // pure-JVM tests: ledger merge, ring log, OEM knowledge map, tier policy
   testImplementation 'junit:junit:4.13.2'
 }

@@ -292,6 +292,16 @@ class R59BProcessDurabilityTest {
             handedNotification, nm.postedPayloads.single())
         assertSame("the notification at the platform boundary is the decorated one",
             handedNotification, Notifier.lastPosted!!.notification)
+        // r60-B (G12): the CONTENT of that exact object, not just its identity — swapping the
+        // title/body setters, dropping the expanded text or posting an empty object fails here.
+        val posted = nm.postedPayloads.single()!!
+        assertEquals("the posted title is the frozen stored title", req.report.title, posted.contentTitle)
+        assertTrue("the posted body carries the frozen stored body",
+            posted.contentText.toString().contains(req.report.body))
+        assertTrue("the EXPANDED body carries the frozen stored body",
+            posted.bigText.toString().contains(req.report.body))
+        assertTrue(posted.bigTextStyled)
+        assertNotNull("the tap destination is attached", posted.contentIntent)
     }
 
     @Test

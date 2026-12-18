@@ -19,7 +19,7 @@ class AuditReplayTest {
     companion object {
         @ClassRule @JvmField val tmp = TemporaryFolder(File(System.getenv("TMPDIR") ?: "build"))
         private val libraries = listOf(
-            Remediation::class.java, android.util.Log::class.java, Pair::class.java,
+            Remediation::class.java, R.string::class.java, android.util.Log::class.java, Pair::class.java,
             Assert::class.java, org.hamcrest.Matcher::class.java
         ).map { checkNotNull(it.protectionDomain?.codeSource?.location) { it.name } }
 

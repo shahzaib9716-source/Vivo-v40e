@@ -143,9 +143,12 @@ class FakePrefs : android.content.SharedPreferences {
 }
 
 class Intent {
+    /** r60-B (G12): the tap destination is inspectable (settings action vs. activity class). */
+    var action: String? = null
+    var targetClass: Class<*>? = null
     constructor()
-    constructor(pkgContext: Context?, cls: Class<*>)
-    constructor(action: String)
+    constructor(pkgContext: Context?, cls: Class<*>) { targetClass = cls }
+    constructor(action: String) { this.action = action }
     fun putExtra(name: String, value: String?): Intent = this
     fun addFlags(flags: Int): Intent = this
     companion object { const val FLAG_ACTIVITY_NEW_TASK = 0x10000000 }

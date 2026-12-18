@@ -121,7 +121,9 @@ class NotificationHealthTest {
     fun `denied POST_NOTIFICATIONS is detected through the permission probe`() {
         val c = android.content.Context()
         c.deniedPermissions = setOf(android.Manifest.permission.POST_NOTIFICATIONS)
-        assertEquals(NotificationHealth.State.PERMISSION_DENIED, NotificationHealth.snapshot(c).state)
+        atSdk(33) {
+            assertEquals(NotificationHealth.State.PERMISSION_DENIED, NotificationHealth.snapshot(c).state)
+        }
     }
 
     @Test
@@ -156,6 +158,73 @@ class NotificationHealthTest {
             val line = NotificationHealth.line(state).lowercase()
             assertFalse(line, line.contains("pinaguardian"))
             assertFalse(line, line.contains("screenshot"))
+        }
+    }
+
+    private fun atSdk(sdk: Int, test: () -> Unit) {
+        val previous = Notifier.sdkIntForTests
+        try {
+            Notifier.sdkIntForTests = sdk
+            test()
+        } finally {
+            Notifier.sdkIntForTests = previous
+        }
+    }
+
+    private val accepted = PassJournal.Delivery(7L, PassJournal.DeliveryState.ACCEPTED, 1)
+
+    @Test
+    fun `before Android 13 the dashboard never queries the notification permission`() {
+        for (sdk in listOf(26, 32)) atSdk(sdk) {
+            var reads = 0
+            val c = object : Context() {
+                override fun checkSelfPermission(permission: String): Int {
+                    reads++
+                    return -1
+                }
+            }
+            val manager = NotificationManager().apply { alertImportance = 3 }
+            c.notifications = manager
+            assertTrue(Notifier.postPermissionGranted(c))
+            assertEquals(NotificationHealth.State.OK, NotificationHealth.snapshot(c, accepted).state)
+            manager.enabled = false
+            assertEquals(NotificationHealth.State.GLOBALLY_DISABLED, NotificationHealth.snapshot(c, accepted).state)
+            assertEquals("API $sdk should not query POST_NOTIFICATIONS", 0, reads)
+        }
+    }
+
+    @Test
+    fun `an unreadable runtime permission cannot turn a past acceptance into OK`() {
+        for (sdk in listOf(33, 35, 37)) atSdk(sdk) {
+            val c = object : Context() {
+                override fun checkSelfPermission(permission: String): Int = throw SecurityException("unavailable")
+            }
+            val manager = NotificationManager().apply { alertImportance = 3 }
+            c.notifications = manager
+            val state = NotificationHealth.snapshot(c, accepted).state
+            assertEquals("PERMISSION UNKNOWN", NotificationHealth.label(state))
+            assertFalse(NotificationHealth.needsSettings(state))
+            assertFalse(NotificationHealth.line(state).contains("OK"))
+            manager.enabled = false
+            assertEquals(NotificationHealth.State.GLOBALLY_DISABLED, NotificationHealth.snapshot(c, accepted).state)
+            manager.enabled = true
+            manager.alertImportance = NotificationManager.IMPORTANCE_NONE
+            assertEquals(NotificationHealth.State.CHANNEL_BLOCKED, NotificationHealth.snapshot(c, accepted).state)
+        }
+    }
+
+    @Test
+    fun `a current denial outranks prior acceptance and a later grant clears the denial`() {
+        for (sdk in listOf(33, 35, 37)) atSdk(sdk) {
+            val c = Context().apply {
+                notifications = NotificationManager().apply { alertImportance = 3 }
+                deniedPermissions = setOf(android.Manifest.permission.POST_NOTIFICATIONS)
+            }
+            assertFalse(Notifier.postPermissionGranted(c))
+            assertEquals(NotificationHealth.State.PERMISSION_DENIED, NotificationHealth.snapshot(c, accepted).state)
+            c.deniedPermissions = emptySet()
+            assertTrue(Notifier.postPermissionGranted(c))
+            assertEquals(NotificationHealth.State.OK, NotificationHealth.snapshot(c, accepted).state)
         }
     }
 }

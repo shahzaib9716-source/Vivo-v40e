@@ -1,9 +1,9 @@
 package com.sentra.helper
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
+import androidx.core.content.edit
 
 /**
  * Every persistent preference of this app goes through here. Vivo's cleaner force-stops the
@@ -11,7 +11,6 @@ import android.util.Log
  * never take the watchdog down with it — so *every* read/write is wrapped: the app degrades to
  * defaults instead of crashing the heartbeat.
  */
-@SuppressLint("ApplySharedPref")
 object SafeStore {
 
     private const val TAG = "SentraSafeStore"
@@ -133,8 +132,8 @@ object SafeStore {
     }
 
     fun putString(context: Context, key: String, value: String?): Boolean = try {
-        val editor = prefs(context)?.edit() ?: return false.also { Log.w(TAG, "put($key): prefs unavailable") }
-        editor.putString(key, value).apply()
+        val store = prefs(context) ?: return false.also { Log.w(TAG, "put($key): prefs unavailable") }
+        store.edit { putString(key, value) }
         true
     } catch (t: Throwable) {
         Log.w(TAG, "put($key) failed", t)
@@ -160,8 +159,8 @@ object SafeStore {
     }
 
     fun putLong(context: Context, key: String, value: Long): Boolean = try {
-        val editor = prefs(context)?.edit() ?: return false.also { Log.w(TAG, "putLong($key): prefs unavailable") }
-        editor.putLong(key, value).apply()
+        val store = prefs(context) ?: return false.also { Log.w(TAG, "putLong($key): prefs unavailable") }
+        store.edit { putLong(key, value) }
         true
     } catch (t: Throwable) {
         Log.w(TAG, "putLong($key) failed", t)
@@ -203,8 +202,8 @@ object SafeStore {
     }
 
     fun putBoolean(context: Context, key: String, value: Boolean): Boolean = try {
-        val editor = prefs(context)?.edit() ?: return false.also { Log.w(TAG, "putBoolean($key): prefs unavailable") }
-        editor.putBoolean(key, value).apply()
+        val store = prefs(context) ?: return false.also { Log.w(TAG, "putBoolean($key): prefs unavailable") }
+        store.edit { putBoolean(key, value) }
         true
     } catch (t: Throwable) {
         Log.w(TAG, "putBoolean($key) failed", t)
@@ -216,7 +215,11 @@ object SafeStore {
      * force-stopped the instant after a remediation fires and `apply()` would lose the entry.
      */
     fun putStringBlocking(context: Context, key: String, value: String?): Boolean = try {
-        prefs(context)?.edit()?.putString(key, value)?.commit() ?: false
+        val store = prefs(context) ?: return false
+        // The KTX edit block returns Unit. This caller needs the actual commit result.
+        val committed = store.edit().putString(key, value).commit()
+        if (!committed) Log.w(TAG, "commit($key) rejected")
+        committed
     } catch (t: Throwable) {
         Log.w(TAG, "commit($key) failed", t)
         false

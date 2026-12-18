@@ -1860,12 +1860,17 @@ public class Replay {
 
     /** The dashboard opens with notifications fully denied and still renders everything else. */
     public static void dashboardRendersWithNotificationsDenied() throws Exception {
+        // Each replay owns its classloader. Android 13 introduced this runtime permission.
+        Notifier.INSTANCE.setSdkIntForTests$app(33);
         var c = new MainActivity();
         c.deniedPermissions.add("android.permission.POST_NOTIFICATIONS");
 
         var notes = rendered(c);
 
         assertFalse("the dashboard must render", notes.isEmpty());
+        // The banner goes directly to a TextView. The diagnostic notes exclude it.
+        assertTrue("the formatted tier banner renders", ((android.content.Context) c).notes.stream()
+            .anyMatch(s -> s.startsWith("Current tier: ") && s.length() > "Current tier: ".length()));
         assertTrue("the denial is shown as its own state: " + notes, notes.stream()
             .anyMatch(s -> s.contains("PERMISSION DENIED")));
         // reaching the screen must not depend on notifications, a watchdog or dev tooling

@@ -2,7 +2,6 @@ package com.sentra.helper
 
 import android.app.NotificationManager
 import android.content.Context
-import android.content.pm.PackageManager
 import android.util.Log
 
 /**
@@ -23,13 +22,14 @@ object NotificationHealth {
 
     private const val TAG = "SentraNotifHealth"
 
-    enum class State { OK, PERMISSION_DENIED, GLOBALLY_DISABLED, CHANNEL_BLOCKED, POST_FAILED, UNKNOWN_DELIVERY }
+    enum class State { OK, PERMISSION_DENIED, GLOBALLY_DISABLED, CHANNEL_BLOCKED, POST_FAILED, UNKNOWN_DELIVERY, PERMISSION_UNKNOWN }
 
     data class Snapshot(val state: State)
 
     fun label(state: State): String = when (state) {
         State.OK -> "OK"
         State.PERMISSION_DENIED -> "PERMISSION DENIED"
+        State.PERMISSION_UNKNOWN -> "PERMISSION UNKNOWN"
         State.GLOBALLY_DISABLED -> "NOTIFICATIONS OFF"
         State.CHANNEL_BLOCKED -> "CHANNEL BLOCKED"
         State.POST_FAILED -> "POSTING FAILED"
@@ -40,6 +40,8 @@ object NotificationHealth {
         State.OK ->
             "Notification health: OK — Android accepted the last alert. Accepted is not proof " +
                 "it was seen; check the phone's notification shade."
+        State.PERMISSION_UNKNOWN ->
+            "Notification health: PERMISSION UNKNOWN — Android could not report the current notification permission."
         State.PERMISSION_DENIED ->
             "Notification health: PERMISSION DENIED — Android has not allowed notifications for " +
                 "this app, so alerts cannot arrive. Checks and repairs still run; results stay " +
@@ -60,18 +62,20 @@ object NotificationHealth {
 
     /**
      * Pure precedence, so the ordering is testable without a device.
-     * permission denied > globally disabled > channel blocked > delivery outcome.
+     * Denial, system and channel blocks and an actual post failure take precedence over an unreadable permission.
      */
     fun classify(
-        permissionGranted: Boolean,
+        permissionGranted: Boolean?,
         globallyEnabled: Boolean?,
         channelBlocked: Boolean?,
         delivery: PassJournal.DeliveryState
     ): State = when {
-        !permissionGranted -> State.PERMISSION_DENIED
+        permissionGranted == false -> State.PERMISSION_DENIED
         globallyEnabled == false -> State.GLOBALLY_DISABLED
         channelBlocked == true -> State.CHANNEL_BLOCKED
         delivery == PassJournal.DeliveryState.FAILED -> State.POST_FAILED
+        // A past acceptance cannot confirm a permission that we cannot read now.
+        permissionGranted == null -> State.PERMISSION_UNKNOWN
         delivery == PassJournal.DeliveryState.ACCEPTED -> State.OK
         // UNCONFIRMED / ATTEMPTED / NONE, and anything unreadable: never claim OK.
         else -> State.UNKNOWN_DELIVERY
@@ -96,13 +100,12 @@ object NotificationHealth {
      * longer render "accepted" health beside "not confirmed" in one screen.
      */
     fun snapshot(context: Context, delivery: PassJournal.Delivery): Snapshot {
+        // Use the same API boundary as the sender. Before API 33 there is no runtime
+        // permission to query. On newer versions a failed read is not a grant.
         val permissionGranted = try {
-            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
-                PackageManager.PERMISSION_GRANTED
-        } catch (t: Throwable) {
-            // Pre-33 platforms report the (unused) permission as granted; an unreadable probe
-            // is treated as granted so the remaining, more actionable causes still surface.
-            true
+            Notifier.postPermissionGranted(context)
+        } catch (_: RuntimeException) {
+            null
         }
 
         var globallyEnabled: Boolean? = null

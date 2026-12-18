@@ -66,7 +66,10 @@ object JournalFiles {
         if (!root.isDirectory) return emptyMap()
         val out = HashMap<String, String>()
         root.walkTopDown().forEach { f ->
-            if (f.isFile && f.name != FileJournal.LOCK_NAME) {
+            // r60-B (G9): owners/ holds OS liveness locks, not journal evidence — a token
+            // file may legitimately appear between two snapshots of identical evidence.
+            if (f.isDirectory && f.name == "owners" && f.parentFile == root) return@forEach
+            if (f.isFile && f.name != FileJournal.LOCK_NAME && f.parentFile?.name != "owners") {
                 out[f.relativeTo(root).path] = f.readText()
             } else if (f.isDirectory && f != root) {
                 out[f.relativeTo(root).path + "/"] = ""

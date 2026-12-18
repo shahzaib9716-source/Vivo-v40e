@@ -131,11 +131,18 @@ class R58BFinCostTest {
         PassJournal.resetProcessForTests()
         val cold = c.coldRestart()
         assertEquals(4099, PassJournal.state(cold).fixCount)
-        assertEquals("the strict reload parses each persisted entry once",
-            4099L, PassJournal.Work.entriesParsed.get())
+        // r60-B (G13): the reload is a BOUNDED verified lookup, not a history-wide scan — only
+        // the pages this operation names are parsed. The full integrity scan is a separate,
+        // explicit step (R60BWorkBudgetTest proves it still catches a corrupted page).
+        assertTrue("the reload parses only the pages it names, not all 4,099: " +
+            PassJournal.Work.entriesParsed.get(),
+            PassJournal.Work.entriesParsed.get() in 1L..PassJournal.FIN_PAGE_MAX.toLong())
         assertEquals("canonical pages are not re-sorted", 0L, PassJournal.Work.entriesSorted.get())
-        assertTrue(PassJournal.Work.bytesRead.get() > 0L)
-        assertTrue(PassJournal.Work.digests.get() > 0L)
+        assertTrue("bounded reload reads bytes", PassJournal.Work.bytesRead.get() > 0L)
+        assertTrue("bounded reload stays inside its byte budget: " + PassJournal.Work.bytesRead.get(),
+            PassJournal.Work.bytesRead.get() <= 256_000L)
+        assertTrue("bounded reload hashes only what it touches: " + PassJournal.Work.digests.get(),
+            PassJournal.Work.digests.get() in 1L..8L)
         assertEquals("the first id is still a duplicate after restart", true,
             PassJournal.finish(cold, request(cold, firstId, "p$firstId")) is
                 PassJournal.FinishResult.Duplicate)

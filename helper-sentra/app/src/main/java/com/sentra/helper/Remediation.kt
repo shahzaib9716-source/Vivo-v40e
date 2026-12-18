@@ -42,6 +42,12 @@ object Remediation {
 
     val lastPassUnsaved: Boolean get() = lastUnsavedPassId != 0L
 
+    // Keep the id of an indeterminate write without declaring it lost. Only a
+    // readable dashboard snapshot can settle this id against the journal.
+    private var awaitingReadId = 0L
+    internal val statusPassId: Long
+        get() = synchronized(lock) { if (awaitingReadId > 0L) awaitingReadId else lastUnsavedPassId }
+
     /**
      * r57-B (D10): the console's ONE locked durability reconcile. Reads the pass-scoped
      * uncertainty and — only when THIS observation proves the very same pass recorded
@@ -50,21 +56,17 @@ object Remediation {
      * Returns the (still-unsaved?, pass id) pair the console renders.
      */
     fun unsavedFor(matchingCompletedId: Long?): Pair<Boolean, Long> = synchronized(lock) {
-        val id = lastUnsavedPassId
-        when {
-            id == 0L -> false to 0L
-            id > 0L && matchingCompletedId == id -> {
-                lastUnsavedPassId = 0L
-                false to id
-            }
-            else -> true to id
-        }
+        val id = statusPassId
+        awaitingReadId = 0L
+        lastUnsavedPassId = if (id > 0L && matchingCompletedId == id) 0L else id
+        (lastUnsavedPassId != 0L) to id
     }
 
     /** r56-B (RM8): clear the unsaved mark once the same pass is provably recorded. */
     fun clearUnsavedIfPass(id: Long) {
         synchronized(lock) {
             if (id > 0L && lastUnsavedPassId == id) lastUnsavedPassId = 0L
+            if (id > 0L && awaitingReadId == id) awaitingReadId = 0L
         }
     }
 
@@ -75,7 +77,10 @@ object Remediation {
      * single pass queue, so this orders against the reader only — it never serializes writers.
      */
     private fun markUnsaved(id: Long) {
-        synchronized(lock) { lastUnsavedPassId = id }
+        synchronized(lock) {
+            awaitingReadId = 0L
+            lastUnsavedPassId = id
+        }
     }
 
     /**
@@ -91,6 +96,7 @@ object Remediation {
         synchronized(lock) {
             lastPassReport = null
             lastUnsavedPassId = 0L
+            awaitingReadId = 0L
         }
         passGate = null
         lastRunMono = 0L
@@ -100,7 +106,7 @@ object Remediation {
 
     /** r57-B (D10) test seam: plant a pass-scoped unsaved mark directly. */
     fun markUnsavedForTests(id: Long) {
-        synchronized(lock) { lastUnsavedPassId = id }
+        markUnsaved(id)
     }
 
     /**
@@ -169,6 +175,12 @@ object Remediation {
         data class Interrupted(val source: String) : PassResult()
         /** The pass never got a confirmed START (zero mutations) or the call died. */
         data class Failed(val reason: String, override val report: Reporter.PassReport?) : PassResult()
+        /**
+         * r60-B (G11): the durable record could not be READ, so no saved/unsaved verdict
+         * exists. Structurally distinct from [Completed] — incoming outcome claims are never
+         * re-labelled "not saved" on an unreadable store.
+         */
+        data class Unavailable(val reason: String, override val report: Reporter.PassReport?) : PassResult()
 
         open val report: Reporter.PassReport? get() = null
     }
@@ -680,15 +692,12 @@ object Remediation {
             is PassJournal.FinishResult.Indeterminate -> {
                 // r59-B (F10): reconcile against STORED identity AND comparable payload.
                 val reconcile = PassJournal.reconcileRecorded(app, passId, report)
-                val recorded = reconcile is PassJournal.StoredReconcile.Match ||
-                    reconcile is PassJournal.StoredReconcile.Stored ||
-                    reconcile is PassJournal.StoredReconcile.EvidenceOnly
                 val log = when (reconcile) {
                     is PassJournal.StoredReconcile.Match -> "found durable (stored payload matches)"
                     is PassJournal.StoredReconcile.Stored -> "found durable (stored payload differs)"
                     is PassJournal.StoredReconcile.EvidenceOnly -> "found durable (payload unavailable)"
                     is PassJournal.StoredReconcile.Absent -> "still unrecorded (no matching id)"
-                    PassJournal.StoredReconcile.Unavailable -> "still unrecorded (unreadable)"
+                    PassJournal.StoredReconcile.Unavailable -> "save status unknown (unreadable)"
                 }
                 Log.w(TAG, "result unconfirmed (${(result as PassJournal.FinishResult.Indeterminate).reason}); reconcile by id: $log")
                 val outReport = when (reconcile) {
@@ -698,16 +707,23 @@ object Remediation {
                         reportFromStored(reconcile.completion, report, saved = true)
                     is PassJournal.StoredReconcile.EvidenceOnly ->
                         reportFromStored(null, report, saved = true)
-                    else -> report.copy(saved = false)
+                    is PassJournal.StoredReconcile.Absent -> report.copy(saved = false)
+                    PassJournal.StoredReconcile.Unavailable -> {
+                        synchronized(lock) {
+                            lastUnsavedPassId = 0L
+                            awaitingReadId = passId
+                            lastPassReport = null
+                        }
+                        PassJournal.breakStableStreak(app)
+                        return PassResult.Unavailable(
+                            "pass #$passId: its durable record could not be read", null
+                        )
+                    }
                 }
-                if (recorded) {
-                    markUnsaved(0L)
-                } else {
-                    markUnsaved(passId)
-                    PassJournal.breakStableStreak(app)
-                }
+                markUnsaved(if (outReport.saved) 0L else passId)
+                if (!outReport.saved) PassJournal.breakStableStreak(app)
                 lastPassReport = outReport
-                PassResult.Completed(finalized, outReport)
+                PassResult.Completed(if (outReport.saved) null else finalized, outReport)
             }
         }
     }

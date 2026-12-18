@@ -127,19 +127,37 @@ class MainActivity : Activity() {
                 if (deliveryPendingMatching) {
                     add("⚠ Notification not confirmed ($stateTxt) — the result is still recorded.")
                 } else if (deliveryPendingNewer) {
-                    add("⚠ Notification not confirmed ($stateTxt) · Result not saved — check #" +
-                        "${dash.delivery.id} never recorded its result.")
+                    // r60-B (G10): verdict by the delivery pass's OWN classified evidence, never
+                    // by ordering or by the absence of a completion payload in the display slot.
+                    when (dash.deliveryEvidence) {
+                        PassJournal.DeliveryEvidence.CONFIRMED_COMPLETION ->
+                            add("⚠ Notification not confirmed ($stateTxt) — the result is still recorded.")
+                        PassJournal.DeliveryEvidence.FINALIZED_WITHOUT_PAYLOAD ->
+                            add("⚠ Notification not confirmed ($stateTxt) · check #${dash.delivery.id} " +
+                                "IS on record (finalized); its report text is unavailable.")
+                        PassJournal.DeliveryEvidence.UNREADABLE ->
+                            add("⚠ Notification not confirmed ($stateTxt) · the durable record of check " +
+                                "#${dash.delivery.id} could not be read.")
+                        else ->
+                            add("⚠ Notification not confirmed ($stateTxt) · Result not saved — check #" +
+                                "${dash.delivery.id} never recorded its result.")
+                    }
                 } else if (deliveryOlder) {
                     // r59-B (F9): derive "recorded" from the delivery pass's OWN durable
                     // evidence, never from the absence of an unsaved mark. A superseded recorded
                     // completion gets neutral wording (its text is no longer shown).
-                    val verdict = when {
-                        dash.unsavedPassId == dash.delivery.id ->
-                            "its result is NOT recorded (that check never saved)"
-                        dash.deliveryRecorded ->
+                    val verdict = when (dash.deliveryEvidence) {
+                        PassJournal.DeliveryEvidence.CONFIRMED_COMPLETION ->
                             "its result was recorded; its completion is no longer the one shown"
-                        else ->
+                        PassJournal.DeliveryEvidence.FINALIZED_WITHOUT_PAYLOAD ->
+                            "its result IS on record (finalized); its report text is unavailable"
+                        PassJournal.DeliveryEvidence.UNREADABLE ->
+                            "its durable record could not be read"
+                        else -> if (dash.unsavedPassId == dash.delivery.id) {
+                            "its result is NOT recorded (that check never saved)"
+                        } else {
                             "its result is NOT recorded (no durable completion for that check)"
+                        }
                     }
                     add("⚠ Notification not confirmed ($stateTxt) for the EARLIER check #" +
                         "${dash.delivery.id} — $verdict.")
@@ -244,7 +262,20 @@ class MainActivity : Activity() {
             return try {
                 // r58-B (E11): even a queued callback re-checks its life at RUN time — destroy
                 // may have happened while it sat in the queue.
-                exec.execute { if (isCurrent(gen)) block() else staleCallbacksDiscarded.incrementAndGet() }
+                exec.execute {
+                    if (!isCurrent(gen)) {
+                        staleCallbacksDiscarded.incrementAndGet()
+                        return@execute
+                    }
+                    try {
+                        block()
+                    } catch (interrupted: InterruptedException) {
+                        // shutdownNow interrupts a wait during destroy. A live worker's
+                        // unexpected interruption must still reach its error handler.
+                        if (isCurrent(gen)) throw interrupted
+                        Thread.currentThread().interrupt()
+                    }
+                }
                 true
             } catch (t: java.util.concurrent.RejectedExecutionException) {
                 staleCallbacksDiscarded.incrementAndGet()
@@ -252,10 +283,11 @@ class MainActivity : Activity() {
             }
         }
 
-        /** Shuts the worker down; running work finishes, queued callbacks are dropped. */
+        /** Cancel interruptible work and discard callbacks waiting in the queue. */
         fun destroy() {
             val exec: ExecutorService?
             synchronized(lock) {
+                if (shutdown) return
                 shutdown = true
                 epoch++
                 renderEpoch++
@@ -419,6 +451,9 @@ class MainActivity : Activity() {
                 (result.report?.takeIf { !it.saved }?.let { " · result not saved" } ?: "")
         // r15: render OUR OWN PASS's frozen report — the result returned to us.
         is Remediation.PassResult.Completed -> toastFor(result.report)
+        // r60-B (G11): an unreadable durable record is not a completed pass and not a verdict.
+        is Remediation.PassResult.Unavailable ->
+            "Check result unavailable: ${result.reason} · storage could not be read"
     }
 
     private fun applyModel(m: ConsoleModel, stamp: ConsoleWorkers.Stamp) {
@@ -687,7 +722,7 @@ class MainActivity : Activity() {
 
     private fun addBanner(tier: Tier) {
         val tv = TextView(this)
-        tv.text = "Current tier: ${tier.label}"
+        tv.text = getString(R.string.current_tier, tier.label)
         tv.textSize = 17f
         tv.setTextColor(-1)
         tv.setBackgroundColor(

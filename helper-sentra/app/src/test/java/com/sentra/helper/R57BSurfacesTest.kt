@@ -371,14 +371,19 @@ class R57BSurfacesTest {
         val dash = PassJournal.dashboard(c)
         assertEquals(newer, dash.completed?.id)
         assertEquals(older, dash.delivery.id)
-        assertEquals(older, dash.unsavedPassId)
+        // r60-B (G10): durable evidence beats the stale process-local mark. The older pass IS
+        // finalized (digest evidence), so it is neither "unsaved" nor "never recorded" — only
+        // its payload text is unavailable after the newer record superseded it.
+        assertFalse("a finalized pass is not 'unsaved'", dash.unsaved)
+        assertEquals(PassJournal.DeliveryEvidence.FINALIZED_WITHOUT_PAYLOAD, dash.deliveryEvidence)
 
         val lines = MainActivity.ConsoleDurability.of(dash).warnLines(dash)
-        assertEquals(2, lines.size)
-        assertTrue("the older delivery is NOT recorded: $lines",
-            lines[0].contains("EARLIER check #$older") && lines[0].contains("NOT recorded"))
-        assertFalse("it may not claim the stored result", lines[0].contains("is recorded below"))
-        assertTrue(lines[1].contains("Result not saved"))
+        assertEquals(1, lines.size)
+        assertTrue("the older delivery names its finalized evidence: $lines",
+            lines[0].contains("EARLIER check #$older") && lines[0].contains("on record"))
+        assertFalse("it may not claim the payload is still displayed",
+            lines[0].contains("is recorded below"))
+        assertFalse("it may not say the result was never recorded", lines[0].contains("NOT recorded"))
     }
 
     /* ========================================================================= D11 */
@@ -771,5 +776,39 @@ class R57BSurfacesTest {
         PassJournal.resetProcessForTests()
         assertEquals("cold decode agrees", 6, PassJournal.state(c).fixCount)
         assertTrue(PassJournal.finish(c, req6) is PassJournal.FinishResult.Duplicate)
+    }
+
+    @Test
+    fun `destroy cancels a waiting callback without an uncaught thread failure`() {
+        val workers = MainActivity.ConsoleWorkers("sentra-console-interrupt-test")
+        val started = CountDownLatch(1)
+        val wait = CountDownLatch(1)
+        val failure = java.util.concurrent.atomic.AtomicReference<Throwable?>()
+        val interrupted = AtomicBoolean(false)
+        lateinit var thread: Thread
+        try {
+            assertTrue(workers.post {
+                thread = Thread.currentThread()
+                thread.uncaughtExceptionHandler = Thread.UncaughtExceptionHandler { _, error -> failure.set(error) }
+                started.countDown()
+                try {
+                    wait.await(10, TimeUnit.SECONDS)
+                } catch (e: InterruptedException) {
+                    interrupted.set(true)
+                    throw e
+                }
+            })
+            assertTrue(started.await(10, TimeUnit.SECONDS))
+            workers.destroy()
+            assertTrue(workers.awaitTerminationForTests())
+            // The pool can report termination before the uncaught-exception handler returns.
+            thread.join(10_000)
+            assertFalse(thread.isAlive)
+            assertTrue("destroy interrupted the pending wait", interrupted.get())
+            assertNull("cancellation is normal on destroy", failure.get())
+        } finally {
+            wait.countDown()
+            workers.destroy()
+        }
     }
 }

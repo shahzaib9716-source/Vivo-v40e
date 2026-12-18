@@ -154,6 +154,14 @@ internal object FileJournal {
         /** One-shot read fault: the NEXT read throws. */
         @Volatile var failNextImageReadOnce: Boolean = false
 
+        /**
+         * r60-B (G11): read faults ARMED by commit attempt index — a START can succeed and
+         * the finish's own read (and its retry, and the reconcile) fail deterministically.
+         * [imageReadFailureBudget] bounds how many reads fail once armed.
+         */
+        @Volatile var failImageReadsFromAttempt: Int = Int.MAX_VALUE
+        @Volatile var imageReadFailureBudget: Int = 0
+
         /** A single low-level rename fails once (torn staging state → must refuse, never salvage). */
         @Volatile var failRenameOnce: Boolean = false
 
@@ -204,6 +212,8 @@ internal object FileJournal {
             failVerifyFromCommit = Int.MAX_VALUE
             failImageRead = false
             failNextImageReadOnce = false
+            failImageReadsFromAttempt = Int.MAX_VALUE
+            imageReadFailureBudget = 0
             failRenameOnce = false
             failLockOnce = false
             failListingOnce = false
@@ -279,7 +289,13 @@ internal object FileJournal {
                 val lock = acquire(raf.channel)
                     ?: return SessionResult.Unavailable("journal lock not acquired")
                 lock.use {
-                    SessionResult.Locked(body(Session(dir)))
+                    val result = try {
+                        SessionResult.Locked(body(Session(dir)))
+                    } finally {
+                        // r60-B (G13): releasing the session is instrumented work too.
+                        PassJournal.Work.timed("release") { lock.release() }
+                    }
+                    result
                 }
             }
         } catch (t: Throwable) {
@@ -436,6 +452,12 @@ internal object FileJournal {
 
         private inline fun guarded(body: () -> Read): Read {
             if (FileJournal.faults.failImageRead) return Read.Unreadable("image read fault")
+            if (stats.commitAttempts.get() >= FileJournal.faults.failImageReadsFromAttempt &&
+                FileJournal.faults.imageReadFailureBudget > 0
+            ) {
+                FileJournal.faults.imageReadFailureBudget--
+                return Read.Unreadable("commit-armed image read fault")
+            }
             if (FileJournal.faults.failNextImageReadOnce) {
                 FileJournal.faults.failNextImageReadOnce = false
                 return Read.Unreadable("one-shot image read fault")
@@ -498,12 +520,14 @@ internal object FileJournal {
                 if (staging.exists()) staging.deleteRecursively()
                 if (!staging.mkdirs()) return Write.Rejected
                 // 1. The changed pages.
-                for ((page, payload) in pageWrites) {
-                    if (f.failStagingPageOnce) {
-                        f.failStagingPageOnce = false
-                        throw IOException("injected page write failure")
+                PassJournal.Work.timed("append") {
+                    for ((page, payload) in pageWrites) {
+                        if (f.failStagingPageOnce) {
+                            f.failStagingPageOnce = false
+                            throw IOException("injected page write failure")
+                        }
+                        writeDurably(File(staging, pageName(page)), payload)
                     }
-                    writeDurably(File(staging, pageName(page)), payload)
                 }
                 // 2. Every UNCHANGED page the new image still references is carried forward —
                 //    a hard link where the platform allows it, a byte copy otherwise.
@@ -520,9 +544,16 @@ internal object FileJournal {
                         throw IOException("injected link failure")
                     }
                     try {
-                        Files.createLink(to.toPath(), from.toPath())
+                        PassJournal.Work.timed("link") { Files.createLink(to.toPath(), from.toPath()) }
                     } catch (t: Throwable) {
-                        Files.copy(from.toPath(), to.toPath())
+                        // r60-B (G13): the fallback copies REAL bytes — count all of them,
+                        // not just the link path's bookkeeping.
+                        PassJournal.Work.timed("copy") {
+                            Files.copy(from.toPath(), to.toPath())
+                            val copied = Files.size(from.toPath())
+                            PassJournal.Work.bytesRead.addAndGet(copied)
+                            PassJournal.Work.bytesWritten.addAndGet(copied)
+                        }
                     }
                     durable(to)
                 }
