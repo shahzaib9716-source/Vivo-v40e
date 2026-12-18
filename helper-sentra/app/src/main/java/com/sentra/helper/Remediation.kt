@@ -691,15 +691,18 @@ object Remediation {
             // claimed while the matching completion is genuinely absent.
             is PassJournal.FinishResult.Indeterminate -> {
                 // r59-B (F10): reconcile against STORED identity AND comparable payload.
-                val reconcile = PassJournal.reconcileRecorded(app, passId, report)
+                // r61-A (H2): the typed cause rides the reconcile — an unconfirmed durability
+                // barrier never becomes a saved verdict merely because the bytes are readable.
+                val reconcile = PassJournal.reconcileRecorded(app, passId, report, result.cause)
                 val log = when (reconcile) {
                     is PassJournal.StoredReconcile.Match -> "found durable (stored payload matches)"
                     is PassJournal.StoredReconcile.Stored -> "found durable (stored payload differs)"
                     is PassJournal.StoredReconcile.EvidenceOnly -> "found durable (payload unavailable)"
                     is PassJournal.StoredReconcile.Absent -> "still unrecorded (no matching id)"
+                    is PassJournal.StoredReconcile.Unconfirmed -> "durability unconfirmed (${reconcile.reason})"
                     PassJournal.StoredReconcile.Unavailable -> "save status unknown (unreadable)"
                 }
-                Log.w(TAG, "result unconfirmed (${(result as PassJournal.FinishResult.Indeterminate).reason}); reconcile by id: $log")
+                Log.w(TAG, "result unconfirmed (${result.reason}, ${result.cause}); reconcile by id: $log")
                 val outReport = when (reconcile) {
                     is PassJournal.StoredReconcile.Match ->
                         reportFromStored(reconcile.completion, report, saved = true)
@@ -708,6 +711,8 @@ object Remediation {
                     is PassJournal.StoredReconcile.EvidenceOnly ->
                         reportFromStored(null, report, saved = true)
                     is PassJournal.StoredReconcile.Absent -> report.copy(saved = false)
+                    is PassJournal.StoredReconcile.Unconfirmed ->
+                        reportFromStored(reconcile.completion, report, saved = false)
                     PassJournal.StoredReconcile.Unavailable -> {
                         synchronized(lock) {
                             lastUnsavedPassId = 0L
@@ -719,6 +724,13 @@ object Remediation {
                             "pass #$passId: its durable record could not be read", null
                         )
                     }
+                }
+                if (reconcile is PassJournal.StoredReconcile.Unconfirmed) {
+                    markUnsaved(passId)
+                    PassJournal.breakStableStreak(app)
+                    lastPassReport = outReport
+                    publish(app, passId, source, outReport, unsaved = true)
+                    return PassResult.Completed(null, outReport)
                 }
                 markUnsaved(if (outReport.saved) 0L else passId)
                 if (!outReport.saved) PassJournal.breakStableStreak(app)

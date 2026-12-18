@@ -10,7 +10,9 @@ import java.io.RandomAccessFile
 import java.nio.channels.FileChannel
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -103,7 +105,20 @@ internal object FileJournal {
     sealed class Write {
         object Saved : Write()
         object Rejected : Write()
-        data class Indeterminate(val reason: String) : Write()
+        data class Indeterminate(
+            val reason: String,
+            val cause: IndeterminateCause = IndeterminateCause.OTHER
+        ) : Write()
+    }
+
+    /** r61-A (H2): typed cause so finish/reconcile never collapses a barrier/verify failure. */
+    enum class IndeterminateCause {
+        SWITCH_FAILED,
+        SWITCH_NOT_LANDED,
+        POST_SWITCH_STAT,
+        DURABILITY_BARRIER,
+        PUBLISHED_UNVERIFIED,
+        OTHER
     }
 
     /** Outcome of acquiring the session lock: [Unavailable] refuses the operation, fail closed. */
@@ -185,6 +200,17 @@ internal object FileJournal {
         /** The post-switch stat of the freshly published generation throws once. */
         @Volatile var failPostSwitchStatOnce: Boolean = false
 
+        /* ---- r61-A (review 58 H1): exception-reporting metadata faults ---- */
+
+        /** One directory-entry metadata stat (by exact entry name) fails once. */
+        @Volatile var failStatOnceFor: String? = null
+
+        /** The generation listing's directory metadata throws once (no false "no generations"). */
+        @Volatile var failGenerationStatOnce: Boolean = false
+
+        /** A page-name listing's file metadata throws once. */
+        @Volatile var failPageStatOnce: Boolean = false
+
         /** fsync of the STAGING directory fails once. */
         @Volatile var failStagingDirFsyncOnce: Boolean = false
 
@@ -221,6 +247,9 @@ internal object FileJournal {
             onStagingForTests = null
             onPublishedForTests = null
             failPostSwitchStatOnce = false
+            failStatOnceFor = null
+            failGenerationStatOnce = false
+            failPageStatOnce = false
             failStagingDirFsyncOnce = false
             failParentDirFsyncOnce = false
             failCarriedPageSyncOnce = false
@@ -318,6 +347,32 @@ internal object FileJournal {
     }
 
     /**
+     * r61-A (H1): exception-reporting metadata. A boolean File.isDirectory() folds every
+     * stat failure into "false"; [Meta] separates confirmed absence from an inaccessible or
+     * contradictory entry so a listing can never mistake a storage fault for "no generations".
+     */
+    private sealed class Meta {
+        data class Present(val attrs: BasicFileAttributes) : Meta()
+        object Absent : Meta()
+        data class Unreadable(val reason: String) : Meta()
+    }
+
+    private fun meta(file: File): Meta {
+        val f = FileJournal.faults
+        if (f.failStatOnceFor == file.name || f.failStatOnceFor == file.absolutePath) {
+            f.failStatOnceFor = null
+            return Meta.Unreadable("injected metadata failure for ${file.name}")
+        }
+        return try {
+            Meta.Present(Files.readAttributes(file.toPath(), BasicFileAttributes::class.java))
+        } catch (e: NoSuchFileException) {
+            Meta.Absent
+        } catch (t: Throwable) {
+            Meta.Unreadable("${t.javaClass.simpleName}: ${t.message ?: "metadata unavailable"}")
+        }
+    }
+
+    /**
      * Everything a writer does against the durable directory, under the session lock. Reading
      * ALWAYS reflects the live files — there is no memory authority to be stale.
      */
@@ -347,6 +402,10 @@ internal object FileJournal {
                 FileJournal.faults.failListingOnce = false
                 return Listing.Unreadable("injected generation listing failure")
             }
+            if (FileJournal.faults.failGenerationStatOnce) {
+                FileJournal.faults.failGenerationStatOnce = false
+                return Listing.Unreadable("injected generation metadata failure")
+            }
             val entries = try {
                 dir.listFiles()
             } catch (t: Throwable) {
@@ -354,9 +413,44 @@ internal object FileJournal {
             } ?: return Listing.Unreadable("journal directory could not be listed")
             val generations = ArrayList<Long>()
             for (entry in entries) {
-                if (!entry.isDirectory || !GEN_PATTERN.matches(entry.name)) continue
-                val number = entry.name.removePrefix(GEN_PREFIX).toLongOrNull()
-                    ?: return Listing.Unreadable("unparseable generation name ${entry.name}")
+                val name = entry.name
+                if (!name.startsWith(GEN_PREFIX)) continue
+                if (name.endsWith(STAGING_SUFFIX)) {
+                    val match = STAGING_PATTERN.matchEntire(name)
+                        ?: return Listing.Unreadable("non-canonical staging name $name")
+                    val number = match.groupValues[1].toLongOrNull()
+                        ?: return Listing.Unreadable("unparseable staging name $name")
+                    if (name != generationName(number) + STAGING_SUFFIX) {
+                        return Listing.Unreadable("non-canonical staging name $name")
+                    }
+                    when (val m = meta(entry)) {
+                        is Meta.Present -> if (!m.attrs.isDirectory) {
+                            return Listing.Unreadable("staging entry $name is not a directory")
+                        }
+                        Meta.Absent -> return Listing.Unreadable("staging entry $name disappeared")
+                        is Meta.Unreadable -> return Listing.Unreadable(
+                            "staging entry $name metadata: ${m.reason}"
+                        )
+                    }
+                    continue
+                }
+                if (!GEN_PATTERN.matches(name)) {
+                    return Listing.Unreadable("non-canonical generation name $name")
+                }
+                val number = name.removePrefix(GEN_PREFIX).toLongOrNull()
+                    ?: return Listing.Unreadable("unparseable generation name $name")
+                if (name != generationName(number)) {
+                    return Listing.Unreadable("non-canonical generation name $name")
+                }
+                when (val m = meta(entry)) {
+                    is Meta.Present -> if (!m.attrs.isDirectory) {
+                        return Listing.Unreadable("generation entry $name is not a directory")
+                    }
+                    Meta.Absent -> return Listing.Unreadable("generation entry $name disappeared")
+                    is Meta.Unreadable -> return Listing.Unreadable(
+                        "generation entry $name metadata: ${m.reason}"
+                    )
+                }
                 generations.add(number)
             }
             generations.sortDescending()
@@ -382,14 +476,21 @@ internal object FileJournal {
                 is Listing.Unreadable -> return null
             }
             val staged = try {
-                dir.listFiles { f -> STAGING_PATTERN.matches(f.name) }
+                dir.listFiles()
             } catch (t: Throwable) {
                 null
             } ?: return null
             var highestStaged = 0L
             for (entry in staged) {
-                val number = STAGING_PATTERN.matchEntire(entry.name)?.groupValues?.get(1)?.toLongOrNull()
+                val name = entry.name
+                if (!name.startsWith(GEN_PREFIX) || !name.endsWith(STAGING_SUFFIX)) continue
+                val number = STAGING_PATTERN.matchEntire(name)?.groupValues?.get(1)?.toLongOrNull()
                     ?: return null
+                if (name != generationName(number) + STAGING_SUFFIX) return null
+                when (val m = meta(entry)) {
+                    is Meta.Present -> if (!m.attrs.isDirectory) return null
+                    else -> return null
+                }
                 if (number > highestStaged) highestStaged = number
             }
             val highest = maxOf(published, highestStaged)
@@ -435,6 +536,10 @@ internal object FileJournal {
                 FileJournal.faults.failPageListingOnce = false
                 return PageNames.Unreadable("injected page listing failure")
             }
+            if (FileJournal.faults.failPageStatOnce) {
+                FileJournal.faults.failPageStatOnce = false
+                return PageNames.Unreadable("injected page metadata failure")
+            }
             val entries = try {
                 where.listFiles()
             } catch (t: Throwable) {
@@ -442,9 +547,24 @@ internal object FileJournal {
             } ?: return PageNames.Unreadable("page directory could not be listed")
             val pages = HashSet<Int>()
             for (entry in entries) {
-                if (!PAGE_PATTERN.matches(entry.name)) continue
-                val page = entry.name.substringAfter("fin_").toIntOrNull()
-                    ?: return PageNames.Unreadable("unparseable page name ${entry.name}")
+                val name = entry.name
+                if (!name.startsWith("fin_")) continue
+                val page = if (PAGE_PATTERN.matches(name)) {
+                    name.substringAfter("fin_").toIntOrNull()
+                        ?: return PageNames.Unreadable("unparseable page name $name")
+                } else return PageNames.Unreadable("non-canonical page name $name")
+                if (name != pageName(page)) {
+                    return PageNames.Unreadable("non-canonical page name $name")
+                }
+                when (val m = meta(entry)) {
+                    is Meta.Present -> if (!m.attrs.isRegularFile) {
+                        return PageNames.Unreadable("page entry $name is not a regular file")
+                    }
+                    Meta.Absent -> return PageNames.Unreadable("page entry $name disappeared")
+                    is Meta.Unreadable -> return PageNames.Unreadable(
+                        "page entry $name metadata: ${m.reason}"
+                    )
+                }
                 pages.add(page)
             }
             return PageNames.Ok(pages)
@@ -536,24 +656,22 @@ internal object FileJournal {
                     if (page in pageWrites) continue
                     val from = source?.let { File(it, pageName(page)) }
                     val to = File(staging, pageName(page))
-                    if (from == null || !from.isFile) {
+                    val fromMeta = from?.let { meta(it) }
+                    if (from == null || fromMeta !is Meta.Present || !fromMeta.attrs.isRegularFile) {
                         throw IOException("vouched page $page missing from the source generation")
                     }
                     if (f.failRenameOnce) {
                         f.failRenameOnce = false
-                        throw IOException("injected link failure")
+                        throw IOException("injected staging copy failure")
                     }
-                    try {
-                        PassJournal.Work.timed("link") { Files.createLink(to.toPath(), from.toPath()) }
-                    } catch (t: Throwable) {
-                        // r60-B (G13): the fallback copies REAL bytes — count all of them,
-                        // not just the link path's bookkeeping.
-                        PassJournal.Work.timed("copy") {
-                            Files.copy(from.toPath(), to.toPath())
-                            val copied = Files.size(from.toPath())
-                            PassJournal.Work.bytesRead.addAndGet(copied)
-                            PassJournal.Work.bytesWritten.addAndGet(copied)
-                        }
+                    // r61-A (H2): staging is ISOLATED writable content — never a hard-link alias
+                    // of published evidence. An in-place corruption of a staged carried page
+                    // can no longer rewrite a previously committed generation's bytes.
+                    PassJournal.Work.timed("copy") {
+                        Files.copy(from.toPath(), to.toPath())
+                        val copied = Files.size(from.toPath())
+                        PassJournal.Work.bytesRead.addAndGet(copied)
+                        PassJournal.Work.bytesWritten.addAndGet(copied)
                     }
                     durable(to)
                 }
@@ -578,6 +696,19 @@ internal object FileJournal {
                 writeDurably(File(staging, WITNESS_NAME), witness)
                 fsyncDir(staging)
 
+                // r61-A (H1): the SOURCE FENCE — re-enumerate the published generations right
+                // before the switch. The candidate was derived from `sourceGeneration`; if the
+                // actual newest generation is no longer that source (a stat glitch during the
+                // load, or an unexpected concurrent generation) the stale candidate must not
+                // publish over live authority.
+                val newestNow = when (val l = generationListing()) {
+                    is Listing.Ok -> l.generations.firstOrNull()
+                    is Listing.Unreadable -> throw IOException("fresh generation listing failed: ${l.reason}")
+                }
+                if (newestNow != sourceGeneration) {
+                    throw IOException("publication source fence: newest=$newestNow source=$sourceGeneration")
+                }
+
                 // 5. THE switch — one rename. From here on the old generation is history.
                 val published = File(dir, generationName(generation))
                 try {
@@ -589,27 +720,44 @@ internal object FileJournal {
                 } catch (t: Throwable) {
                     Log.w(TAG, "generation $generation not published", t)
                     staging.deleteRecursively()
-                    return Write.Indeterminate("generation switch failed")
+                    return Write.Indeterminate("generation switch failed", IndeterminateCause.SWITCH_FAILED)
                 }
                 switched = true
-                if (!published.isDirectory) {
-                    return Write.Indeterminate("generation switch did not land")
-                }
                 if (f.failPostSwitchStatOnce) {
                     f.failPostSwitchStatOnce = false
-                    throw IOException("injected post-switch stat failure")
+                    throw PostSwitchStatFailure()
+                }
+                when (val m = meta(published)) {
+                    is Meta.Present -> if (!m.attrs.isDirectory) {
+                        return Write.Indeterminate(
+                            "generation switch did not land", IndeterminateCause.SWITCH_NOT_LANDED
+                        )
+                    }
+                    else -> return Write.Indeterminate(
+                        "generation switch did not land", IndeterminateCause.SWITCH_NOT_LANDED
+                    )
                 }
                 f.onPublishedForTests?.invoke(published)
                 // r60-A (G3): the parent DIRECTORY barrier is required — the rename is only
                 // authoritative once the directory entry itself is synced.
-                fsyncDir(dir)
+                try {
+                    fsyncDir(dir)
+                } catch (t: Throwable) {
+                    throw DurabilityBarrierFailure(t)
+                }
                 // 5b. READ-BACK: the WHOLE published generation must verify from its bytes
                 //     (image, witness, page set, every page digest) before anyone may call it
                 //     Saved. A post-switch surprise is Indeterminate, never Rejected.
                 if (attempts >= f.failVerifyFromCommit) {
-                    return Write.Indeterminate("published generation unreadable")
+                    return Write.Indeterminate(
+                        "published generation unreadable", IndeterminateCause.PUBLISHED_UNVERIFIED
+                    )
                 }
-                verifyGenerationBytes(published, imageText, witness, pageShas)
+                try {
+                    verifyGenerationBytes(published, imageText, witness, pageShas)
+                } catch (t: Throwable) {
+                    throw PublishVerifyFailure(t)
+                }
                 FileJournal.stats.commits.incrementAndGet()
                 // 6. Only now: obsolete generations, abandoned staging dirs and the flat
                 //    predecessor files. Debris on failure, never authority.
@@ -620,7 +768,25 @@ internal object FileJournal {
                     // The rename happened: the generation may well be the durable outcome, so a
                     // caller must reconcile instead of believing the old state is still current.
                     Log.w(TAG, "journal published but could not be verified", t)
-                    return Write.Indeterminate("published generation unverified: ${t.javaClass.simpleName}")
+                    val cause: IndeterminateCause
+                    val reason: String
+                    when (t) {
+                        is DurabilityBarrierFailure -> {
+                            cause = IndeterminateCause.DURABILITY_BARRIER
+                            reason = "parent directory durability barrier failed: " +
+                                (t.cause?.javaClass?.simpleName ?: "IOException")
+                        }
+                        is PostSwitchStatFailure -> {
+                            cause = IndeterminateCause.POST_SWITCH_STAT
+                            reason = "post-switch generation stat failed"
+                        }
+                        else -> {
+                            cause = IndeterminateCause.PUBLISHED_UNVERIFIED
+                            reason = "published generation verification failed: " +
+                                (t.cause?.javaClass?.simpleName ?: t.javaClass.simpleName)
+                        }
+                    }
+                    return Write.Indeterminate(reason, cause)
                 }
                 Log.w(TAG, "journal commit failed — the committed generation is untouched", t)
                 try {
@@ -638,6 +804,14 @@ internal object FileJournal {
          * manifest. Throws on any disagreement; used for the staged copy before the switch and
          * for the published copy before Saved.
          */
+        private class DurabilityBarrierFailure(cause: Throwable) : IOException(
+            "parent directory durability barrier failed", cause
+        )
+        private class PostSwitchStatFailure : IOException("injected post-switch stat failure")
+        private class PublishVerifyFailure(cause: Throwable) : IOException(
+            "published generation verification failed", cause
+        )
+
         private fun verifyGenerationBytes(
             where: File,
             imageText: String,
@@ -654,6 +828,12 @@ internal object FileJournal {
                     throw IOException("staged witness does not read back")
                 }
             }
+            when (val wm = meta(where)) {
+                is Meta.Present -> if (!wm.attrs.isDirectory) {
+                    throw IOException("generation is not a directory")
+                }
+                else -> throw IOException("generation metadata unavailable")
+            }
             val names = try {
                 where.listFiles()
             } catch (t: Throwable) {
@@ -661,9 +841,19 @@ internal object FileJournal {
             } ?: throw IOException("staged generation could not be listed")
             val present = HashSet<Int>()
             for (entry in names) {
-                if (!PAGE_PATTERN.matches(entry.name)) continue
-                present.add(entry.name.substringAfter("fin_").toIntOrNull()
-                    ?: throw IOException("unparseable staged page ${entry.name}"))
+                val name = entry.name
+                if (!name.startsWith("fin_")) continue
+                if (!PAGE_PATTERN.matches(name)) throw IOException("non-canonical page name $name")
+                val page = name.substringAfter("fin_").toIntOrNull()
+                    ?: throw IOException("unparseable page name $name")
+                if (name != pageName(page)) throw IOException("non-canonical page name $name")
+                when (val em = meta(entry)) {
+                    is Meta.Present -> if (!em.attrs.isRegularFile) {
+                        throw IOException("page entry $name is not a regular file")
+                    }
+                    else -> throw IOException("page entry $name metadata unavailable")
+                }
+                present.add(page)
             }
             if (present != pageShas.keys) throw IOException("staged page set does not match the manifest")
             for ((page, sha) in pageShas) {
@@ -741,11 +931,16 @@ internal object FileJournal {
     }
 
     private fun readUtf8(file: File): Read = try {
-        if (!file.isFile) Read.Absent
-        else {
-            val bytes = Files.readAllBytes(file.toPath())
-            PassJournal.Work.bytesRead.addAndGet(bytes.size.toLong())
-            Read.Ok(String(bytes, StandardCharsets.UTF_8))
+        when (val m = meta(file)) {
+            Meta.Absent -> Read.Absent
+            is Meta.Unreadable -> Read.Unreadable(m.reason)
+            is Meta.Present -> if (!m.attrs.isRegularFile) {
+                Read.Unreadable("not a regular file: ${file.name}")
+            } else {
+                val bytes = Files.readAllBytes(file.toPath())
+                PassJournal.Work.bytesRead.addAndGet(bytes.size.toLong())
+                Read.Ok(String(bytes, StandardCharsets.UTF_8))
+            }
         }
     } catch (t: Throwable) {
         Read.Unreadable(t.javaClass.simpleName)
