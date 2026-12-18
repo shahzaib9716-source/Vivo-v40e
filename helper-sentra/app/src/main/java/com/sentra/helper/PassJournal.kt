@@ -3827,7 +3827,12 @@ object PassJournal {
                         // r57-A (D6): a legacy EMPTY digest is known-finalized evidence with an
                         // unknowable payload — it never blocks allocation and never conflicts.
                         digest.isEmpty() -> finLegacy.add(id)
-                        else -> fin[id] = digest
+                        else -> {
+                            val previous = fin.put(id, digest)
+                            if (previous != null && previous != digest) {
+                                return bad("contradictory duplicate fin entry")
+                            }
+                        }
                     }
                 }
                 // A predecessor whose finalized set is already unreadable (dedupKnown=false)

@@ -97,4 +97,32 @@ class R61CPredecessorGrammarTest : R60AHarness() {
         }
         assertTrue(PassJournal.startPass(c, 5_000L) is PassJournal.StartResult.Started)
     }
+
+    @Test
+    fun `h7 - contradictory duplicate inline predecessor fin entries are refused`() {
+        fun record(fin: String): String {
+            val lines = listOf(
+                "boot=1", "seq=0", "last=1000001", "schema=1", "legacy=", "legacyKnown=1",
+                "count=", "countEver=0", "dedup=1", "fin=$fin", "res=", "retired=", "pending=",
+                "history=", "noted=0", "alertState=0", "alertPosted=0", "delivery=0:NONE:0",
+                "health=", "lastRunMs=0", "creditId=0", "logMono=0"
+            )
+            return (listOf(PassJournal.MAGIC_V2) + lines).joinToString("\n")
+        }
+        val a = "v3:" + "a".repeat(64)
+        val b = "v3:" + "b".repeat(64)
+        val c = ctx()
+        JournalFiles.seedPredecessor(c, record("1:$a,1:$b"))
+        PassJournal.resetProcessForTests()
+        val before = JournalFiles.snapshot(c)
+        assertTrue("contradictory duplicates must not be adopted",
+            PassJournal.startPass(c, 5_000L) is PassJournal.StartResult.Refused)
+        assertEquals(before, JournalFiles.snapshot(c))
+
+        val control = ctx()
+        JournalFiles.seedPredecessor(control, record("1:$a"))
+        PassJournal.resetProcessForTests()
+        assertTrue("the unique inline entry remains a positive control",
+            PassJournal.startPass(control, 5_000L) is PassJournal.StartResult.Started)
+    }
 }
