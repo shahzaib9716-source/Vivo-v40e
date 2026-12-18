@@ -1841,10 +1841,12 @@ object PassJournal {
         val deliveryEvidence = when {
             st == null -> DeliveryEvidence.UNREADABLE
             deliveryId <= 0L -> if (st.delivery.pending) {
-                DeliveryEvidence.UNREADABLE          // a claim whose target cannot be read
+                DeliveryEvidence.UNREADABLE          // a claim whose targetcannot be read
             } else {
                 DeliveryEvidence.CONFIRMED_ABSENT    // no delivery target at all
             }
+            st.delivery.pending && (!st.dedupKnown || !st.historyKnown) ->
+                DeliveryEvidence.UNREADABLE          // incomplete evidence proves neither side
             st.completed?.id == deliveryId -> DeliveryEvidence.CONFIRMED_COMPLETION
             st.fin.get(deliveryId) != null || deliveryId in st.finLegacy ->
                 DeliveryEvidence.FINALIZED_WITHOUT_PAYLOAD

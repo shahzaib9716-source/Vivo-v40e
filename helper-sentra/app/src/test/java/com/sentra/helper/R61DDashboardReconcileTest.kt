@@ -172,7 +172,7 @@ class R61DDashboardReconcileTest : R60AHarness() {
         assertEquals("an unresolved read has no definite unsaved identity", 0L, dash.unsavedPassId)
         assertFalse("incomplete evidence stays neutral instead of declaring loss", dash.unsaved)
         assertFalse(MainActivity.ConsoleDurability.of(dash).warnLines(dash)
-            .any { it.contains("Result not saved") })
+            .any { it.contains("Result not saved") || it.contains("never recorded its result") })
         assertFalse("never claims an incoming outcome", run.result is Remediation.PassResult.Completed)
     }
 
@@ -187,7 +187,7 @@ class R61DDashboardReconcileTest : R60AHarness() {
         assertEquals("an unresolved read has no definite unsaved identity", 0L, dash.unsavedPassId)
         assertFalse("incomplete evidence stays neutral instead of declaring loss", dash.unsaved)
         assertFalse(MainActivity.ConsoleDurability.of(dash).warnLines(dash)
-            .any { it.contains("Result not saved") })
+            .any { it.contains("Result not saved") || it.contains("never recorded its result") })
         assertFalse(run.result is Remediation.PassResult.Completed)
     }
 
