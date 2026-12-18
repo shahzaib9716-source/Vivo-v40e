@@ -649,8 +649,50 @@ internal object FileJournal {
             val backupDir = File(dir, BACKUP_DIR)
             val newBackups = ArrayList<File>()
             val expectedStats = LinkedHashMap<Int, PageStat>()
+            val stagedExtra = LinkedHashMap<String, String>(extraFiles)
+            var expectedStat: String? = null
             var switched = false
             try {
+                // 0. Packed metadata (r62-B): whenever the image carries an authenticated
+                // packed marker, this generation MUST publish the exact matching finmeta.
+                // A modified tree supplies its new bytes; a loaded/unchanged tree carries
+                // the source generation's authenticated bytes; anything missing, unreadable
+                // or mismatched refuses the commit before a single byte is published.
+                if (indexMarker != null) {
+                    val rootCount = FinTree.parseMarker(indexMarker)
+                        ?: throw IOException("packed index marker malformed")
+                    val supplied = stagedExtra[PassJournal.FIN_TREE_FILE]
+                    val metaBytes: ByteArray
+                    val metaText: String
+                    if (supplied != null) {
+                        metaText = supplied
+                        metaBytes = supplied.toByteArray(StandardCharsets.US_ASCII)
+                        if (!FinTree.bytesMatch(metaBytes, rootCount.first, rootCount.second)) {
+                            throw IOException("staged finmeta does not match the index marker")
+                        }
+                    } else {
+                        val sourceDir = sourceGeneration?.let { generationDir(it) }
+                            ?: throw IOException("packed generation has no source finmeta")
+                        val sourceMeta = File(sourceDir, PassJournal.FIN_TREE_FILE)
+                        val r = readUtf8(sourceMeta)
+                        if (r !is Read.Ok) {
+                            throw IOException("source finmeta is missing or unreadable")
+                        }
+                        if (!FinTree.bytesMatch(r.bytes, rootCount.first, rootCount.second)) {
+                            throw IOException("source finmeta does not match the index marker")
+                        }
+                        metaBytes = r.bytes
+                        metaText = r.text
+                        stagedExtra[PassJournal.FIN_TREE_FILE] = metaText
+                        // Keep the exact authenticated ASCII bytes, never a decoded re-encoding.
+                        if (!metaBytes.contentEquals(metaText.toByteArray(StandardCharsets.US_ASCII))) {
+                            throw IOException("source finmeta is not canonical ASCII")
+                        }
+                    }
+                    stagedExtra[PassJournal.FIN_TREE_FILE] = metaText
+                } else if (stagedExtra.containsKey(PassJournal.FIN_TREE_FILE)) {
+                    throw IOException("packed metadata supplied without an index marker")
+                }
                 if (staging.exists()) staging.deleteRecursively()
                 if (!staging.mkdirs()) return Write.Rejected
                 // 1. The changed pages (each also leaves a durable clean backup object).
@@ -718,23 +760,25 @@ internal object FileJournal {
                     expectedStats[page] = statOf(to)
                         ?: throw IOException("staged carried page $page metadata unavailable")
                 }
-                // 2b. Extra metadata files (the packed authenticated tree for a large index).
+                // 2b. Extra metadata files (the packed authenticated tree for a large index,
+                // including the carried finmeta of an unchanged loaded tree).
                 PassJournal.Work.timed("stage-extra") {
-                    for ((name, content) in extraFiles) writeDurably(File(staging, name), content)
+                    for ((name, content) in stagedExtra) writeDurably(File(staging, name), content)
                 }
                 // 2c. The bounded authentication sidecar for page-stat trust checks.
-                PassJournal.Work.timed("stage-finstat") {
-                    val stat = buildString {
-                        for (page in expectedStats.keys.sorted()) {
-                            val s = expectedStats.getValue(page)
-                            val count = pageCounts[page]
-                                ?: throw IOException("staged page $page has no declared count")
-                            val sha = pageShas[page] ?: throw IOException("staged page $page has no sha")
-                            append(page).append(':').append(count).append(':')
-                                .append(s.size).append(':').append(s.mtime).append(':')
-                                .append(sha).append('\n')
-                        }
+                val stat = buildString {
+                    for (page in expectedStats.keys.sorted()) {
+                        val s = expectedStats.getValue(page)
+                        val count = pageCounts[page]
+                            ?: throw IOException("staged page $page has no declared count")
+                        val sha = pageShas[page] ?: throw IOException("staged page $page has no sha")
+                        append(page).append(':').append(count).append(':')
+                            .append(s.size).append(':').append(s.mtime).append(':')
+                            .append(sha).append('\n')
                     }
+                }
+                expectedStat = stat
+                PassJournal.Work.timed("stage-finstat") {
                     writeDurably(File(staging, PageTrust.STAT_NAME), stat)
                 }
                 // 3. The image — last data file, so the witness can describe the whole set.
@@ -751,8 +795,8 @@ internal object FileJournal {
                 // switch — a page lost at this point must never reach a published generation.
                 PassJournal.Work.timed("verify-stage") {
                     verifyGenerationBytes(
-                        staging, imageText, null, pageShas, extraFiles,
-                        expectedStats, backupDir
+                        staging, imageText, null, pageShas, stagedExtra,
+                        expectedStats, backupDir, indexMarker, expectedStat
                     )
                 }
                 if (f.failStagingWitnessOnce || attempts >= f.failWitnessFromCommit) {
@@ -836,8 +880,8 @@ internal object FileJournal {
                 try {
                     PassJournal.Work.timed("verify-published") {
                         verifyGenerationBytes(
-                            published, imageText, witness, pageShas, extraFiles,
-                            expectedStats, backupDir
+                            published, imageText, witness, pageShas, stagedExtra,
+                            expectedStats, backupDir, indexMarker, expectedStat
                         )
                     }
                 } catch (t: Throwable) {
@@ -938,6 +982,8 @@ internal object FileJournal {
             extraFiles: Map<String, String> = emptyMap(),
             expectedStats: Map<Int, PageStat> = emptyMap(),
             backupDir: File? = null,
+            indexMarker: String? = null,
+            expectedStat: String? = null,
         ) {
             val image = readUtf8(File(where, IMAGE_NAME))
             if (image !is Read.Ok ||
@@ -953,12 +999,38 @@ internal object FileJournal {
                     throw IOException("staged witness does not read back")
                 }
             }
+            val imageMarker = imageText.lineSequence()
+                .firstOrNull { it.startsWith("finPages=@") }
+                ?.removePrefix("finPages=")
+            if (imageMarker != null || indexMarker != null) {
+                if (imageMarker == null || indexMarker == null || imageMarker != indexMarker) {
+                    throw IOException("packed marker does not match the index metadata")
+                }
+                val rootCount = FinTree.parseMarker(indexMarker)
+                    ?: throw IOException("packed index marker malformed")
+                val meta = extraFiles[PassJournal.FIN_TREE_FILE]
+                    ?: throw IOException("packed generation metadata finmeta missing")
+                val metaBytes = meta.toByteArray(StandardCharsets.US_ASCII)
+                if (!FinTree.bytesMatch(metaBytes, rootCount.first, rootCount.second)) {
+                    throw IOException("packed generation metadata finmeta mismatch")
+                }
+            } else if (extraFiles.containsKey(PassJournal.FIN_TREE_FILE)) {
+                throw IOException("packed metadata supplied without an image marker")
+            }
             for ((name, content) in extraFiles) {
                 val r = readUtf8(File(where, name))
                 if (r !is Read.Ok ||
                     !r.bytes.contentEquals(content.toByteArray(StandardCharsets.US_ASCII))
                 ) {
                     throw IOException("staged metadata $name does not read back")
+                }
+            }
+            if (expectedStat != null) {
+                val statRead = readUtf8(File(where, PageTrust.STAT_NAME))
+                if (statRead !is Read.Ok ||
+                    !statRead.bytes.contentEquals(expectedStat.toByteArray(StandardCharsets.UTF_8))
+                ) {
+                    throw IOException("staged page authentication sidecar does not read back")
                 }
             }
             when (val wm = meta(where)) {
@@ -999,13 +1071,8 @@ internal object FileJournal {
                     if (failure == null) failure = "staged page $page metadata unavailable"
                     continue
                 }
-                val expected = expectedStats[page]
-                if (expected != null && stat == expected) continue
-                // Changed metadata: verify the bytes against the authenticated digest. A clean
-                // backup restores an in-place staging corruption before refusing the commit.
-                // Carried pages are hard links, so writing through the staging path also
-                // repairs every aliased published generation sharing the inode. Restore ALL
-                // damaged pages before failing, never just the first one examined.
+                // r62-B: size/mtime are NEVER content proof — every staged/published page byte
+                // is hashed against the authenticated digest on every verification.
                 val r = readUtf8(file)
                 if (r !is Read.Ok || sha256Hex(r.bytes) != sha) {
                     if (backupDir != null) {
@@ -1013,8 +1080,11 @@ internal object FileJournal {
                         if (backup.isFile) {
                             try {
                                 val clean = backup.readBytes()
+                                PassJournal.Work.bytesRead.addAndGet(clean.size.toLong())
+                                PassJournal.Work.reads.incrementAndGet()
                                 if (sha256Hex(clean) == sha) {
                                     Files.write(file.toPath(), clean)
+                                    PassJournal.Work.bytesWritten.addAndGet(clean.size.toLong())
                                 }
                             } catch (_: Throwable) {}
                         }
