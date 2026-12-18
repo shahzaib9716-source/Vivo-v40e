@@ -2453,8 +2453,11 @@ object PassJournal {
             // r60-B (G8): EXACT arity — page:entries:sha256 and nothing else.
             if (parts.size != 3) return Load.Invalid("fin manifest arity")
             val page = canonicalUnsignedInt(parts.getOrNull(0))
+            // r61-C: legacy modulo-32 shards predate the block-page cap and may carry more
+            // than FIN_PAGE_MAX entries; only the new block pages are bounded by it.
+            val countLimit = if (predecessorOwnership) Int.MAX_VALUE else FIN_PAGE_MAX
             val count = canonicalUnsignedInt(parts.getOrNull(1))
-                ?.takeIf { it in 0..FIN_PAGE_MAX }
+                ?.takeIf { it in 0..countLimit }
             val sha = parts.getOrNull(2)
             if (page == null || count == null ||
                 sha.isNullOrEmpty() || !SHA256_HEX.matches(sha)

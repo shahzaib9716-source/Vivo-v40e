@@ -67,4 +67,34 @@ class R61CPredecessorGrammarTest : R60AHarness() {
         assertEquals(4, PassJournal.state(c).fixCount)
         assertTrue(PassJournal.startPass(c, 5_000L) is PassJournal.StartResult.Started)
     }
+
+    @Test
+    fun `h7 - a legacy modulo shard larger than the block page limit still loads`() {
+        val c = predecessor("flat-page-compatible")
+        val dir = JournalFiles.dir(c)
+        // 129 entries all belong to modulo page 0 (id % 32 == 0). The predecessor placed
+        // them in fin_0 without any per-shard cap; the block-page cap (128) must not reject it.
+        val ids = (1..129).map { it * 32L }
+        val payload = ids.joinToString("\n") { "$it:v3:" + "c".repeat(64) }
+        File(dir, "fin_0").writeText(payload)
+        val image = File(dir, "image.v3").readText()
+        val edited = image
+            .replace(Regex("finPages=0:1:[0-9a-f]{64}"),
+                "finPages=0:${ids.size}:${sha(payload)}")
+            .replace(Regex("(?m)^last=32$"), "last=${ids.last()}")
+            .replace(Regex("(?m)^count=1$"), "count=${ids.size}")
+        File(dir, "image.v3").writeText(edited)
+        File(dir, "witness.txt").writeText("witness v1\nrev=13\nsha=${sha(edited)}")
+
+        val started = PassJournal.startPass(c, 5_000L)
+        assertTrue("the over-limit legacy shard loads: $started", started is PassJournal.StartResult.Started)
+        assertEquals("the over-limit legacy shard loads", ids.size, PassJournal.state(c).fixCount)
+        for (id in ids) {
+            val replay = PassJournal.finish(c, request(c, id, "legacy-large"))
+            assertTrue("#$id is preserved finalized evidence: $replay",
+                replay is PassJournal.FinishResult.Duplicate ||
+                    replay is PassJournal.FinishResult.Conflict)
+        }
+        assertTrue(PassJournal.startPass(c, 5_000L) is PassJournal.StartResult.Started)
+    }
 }
