@@ -125,6 +125,34 @@ class R61CReservationOwnershipTest : R60AHarness() {
     }
 
     @Test
+    fun `h8 - a transient filesDir failure still closes the reservation owner`() {
+        val base = ctx()
+        val c = object : Context(base.prefs) {
+            var failDirectory = false
+            override val filesDir: File
+                get() {
+                    if (failDirectory) {
+                        failDirectory = false
+                        throw RuntimeException("temporary filesDir failure")
+                    }
+                    return super.filesDir
+                }
+        }
+        c.grantedPermissions = setOf("android.permission.WRITE_SECURE_SETTINGS")
+        val id = PassJournal.nextId(c)
+        c.failDirectory = true
+
+        PassJournal.clearInFlight(c, id)
+
+        assertEquals("a directory lookup failure does not retain the live owner",
+            0, ownerFiles(base).size)
+        assertTrue(PassJournal.reconcile(base, Long.MAX_VALUE))
+        val next = PassJournal.startPass(base, 2_000L)
+        assertTrue(next is PassJournal.StartResult.Started)
+        assertEquals("res=${(next as PassJournal.StartResult.Started).id}", resLine(base))
+    }
+
+    @Test
     fun `h8 - same owner begin is an idempotent no-op`() {
         val c = ctx()
         val started = PassJournal.startPass(c, 1_000L) as PassJournal.StartResult.Started

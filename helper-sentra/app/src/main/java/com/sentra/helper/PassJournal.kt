@@ -517,15 +517,20 @@ object PassJournal {
             existing.token
         }
 
-    /** Close the local handle for [id] (if any) and return its token. */
-    private fun closeOwnerHandle(context: Context, dir: File, id: Long): String? =
+    /** Close the local handle for [id] (if any), even when its directory lookup failed. */
+    private fun closeOwnerHandle(context: Context, dir: File?, id: Long): String? =
         synchronized(ownerLock) {
-            val key = dirKey(dir)
-            val hkey = "${key}#$id"
             val map = contextReservations[context] ?: return null
+            val hkey = if (dir != null) {
+                "${dirKey(dir)}#$id"
+            } else {
+                map.entries.firstOrNull { it.value.id == id }?.key ?: return null
+            }
             val existing = map.remove(hkey) ?: return null
             releaseOwnerLock(existing.token)
-            if (existing.epoch == processEpoch && existing.dirKey == key) existing.token else null
+            if (existing.epoch == processEpoch &&
+                (dir == null || existing.dirKey == dirKey(dir))
+            ) existing.token else null
         }
 
     private fun clearPendingRelease(context: Context, key: String) {
@@ -662,21 +667,26 @@ object PassJournal {
         val dir = FileJournal.dir(context)
         var handleToken: String? = null
         var pendingToken: String? = null
-        if (dir != null) {
-            val key = handleKey(dir, id)
-            synchronized(ownerLock) {
-                handleToken = contextReservations[context]?.get(key)
-                    ?.takeIf { it.epoch == processEpoch && it.dirKey == dirKey(dir) }
-                    ?.token
-                pendingToken = pendingReleaseTokens[context]?.get(key)
+        var releaseKey: String? = dir?.let { handleKey(it, id) }
+        synchronized(ownerLock) {
+            val reservations = contextReservations[context]
+            val pendings = pendingReleaseTokens[context]
+            if (releaseKey == null) {
+                releaseKey = reservations?.entries?.firstOrNull { it.value.id == id }?.key
+                    ?: pendings?.keys?.firstOrNull { it.endsWith("#$id") }
             }
-            // Abandon execution BEFORE acquiring the journal session: a lock failure must not
-            // leave a live owner behind. A retry uses the remembered token for durable cleanup.
-            closeOwnerHandle(context, dir, id)
-            if (handleToken != null) {
-                synchronized(ownerLock) {
-                    pendingReleaseTokens.getOrPut(context) { HashMap() }[key] = handleToken!!
-                }
+            handleToken = releaseKey?.let { key -> reservations?.get(key) }
+                ?.takeIf { it.epoch == processEpoch &&
+                    (dir == null || it.dirKey == dirKey(dir)) }
+                ?.token
+            pendingToken = releaseKey?.let { key -> pendings?.get(key) }
+        }
+        // Abandon execution BEFORE acquiring the journal session: a lock OR directory failure
+        // must not leave a live owner behind. A retry uses the remembered token for cleanup.
+        closeOwnerHandle(context, dir, id)
+        if (handleToken != null && releaseKey != null) {
+            synchronized(ownerLock) {
+                pendingReleaseTokens.getOrPut(context) { HashMap() }[releaseKey!!] = handleToken!!
             }
         }
         val token = handleToken ?: pendingToken
