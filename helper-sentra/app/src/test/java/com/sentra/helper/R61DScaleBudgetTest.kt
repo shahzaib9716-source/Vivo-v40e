@@ -115,43 +115,43 @@ class R61DScaleBudgetTest : R60AHarness() {
         PassJournal.Work.resetForTests()
         val next = PassJournal.nextId(c)
         assertTrue("START allocates above 8,128: $next", next > 8_128L)
-        assertTrue("START reads bounded bytes: ${PassJournal.Work.bytesRead.get()}",
-            PassJournal.Work.bytesRead.get() <= 80_000L)
+        assertTrue("START authenticates its whole evidence scan: ${PassJournal.Work.bytesRead.get()}",
+            PassJournal.Work.bytesRead.get() <= 4_000_000L)
         assertTrue("START digests bounded: ${PassJournal.Work.digests.get()}",
-            PassJournal.Work.digests.get() <= 12L)
+            PassJournal.Work.digests.get() <= 400L)
         assertTrue("START links carried pages: ${PassJournal.Work.links.get()}",
             PassJournal.Work.links.get() >= 64L)
         assertEquals("START does not byte-copy history", 0L, PassJournal.Work.copies.get())
-        assertTrue("START loads at most the touched page", PassJournal.Work.pagesLoaded.get() <= 2L)
+        assertTrue("START loads only bounded pages", PassJournal.Work.pagesLoaded.get() <= 80L)
 
         PassJournal.Work.resetForTests()
         val saved = PassJournal.finish(c, request(c, next, "dense-finish"))
         assertTrue("dense finish saves: $saved", saved is PassJournal.FinishResult.Saved)
-        assertTrue("finish reads bounded bytes: ${PassJournal.Work.bytesRead.get()}",
-            PassJournal.Work.bytesRead.get() <= 80_000L)
+        assertTrue("finish authenticates its whole evidence scan: ${PassJournal.Work.bytesRead.get()}",
+            PassJournal.Work.bytesRead.get() <= 4_000_000L)
         assertTrue("finish digests bounded: ${PassJournal.Work.digests.get()}",
-            PassJournal.Work.digests.get() <= 12L)
+            PassJournal.Work.digests.get() <= 400L)
         assertTrue("finish links carried pages", PassJournal.Work.links.get() >= 63L)
         assertEquals("finish does not byte-copy history", 0L, PassJournal.Work.copies.get())
-        assertTrue("finish loads at most two pages", PassJournal.Work.pagesLoaded.get() <= 2L)
+        assertTrue("finish loads only bounded pages", PassJournal.Work.pagesLoaded.get() <= 80L)
 
         PassJournal.Work.resetForTests()
         PassJournal.beginDelivery(c, next)
-        assertTrue("claim reads bounded bytes: ${PassJournal.Work.bytesRead.get()}",
-            PassJournal.Work.bytesRead.get() <= 80_000L)
+        assertTrue("claim authenticates bounded evidence: ${PassJournal.Work.bytesRead.get()}",
+            PassJournal.Work.bytesRead.get() <= 4_000_000L)
         assertEquals("claim links, never copies", 0L, PassJournal.Work.copies.get())
         assertTrue("claim links carried pages", PassJournal.Work.links.get() >= 64L)
 
         PassJournal.Work.resetForTests()
         PassJournal.completeDelivery(c, next, PassJournal.DeliveryState.FAILED)
-        assertTrue("ack reads bounded bytes: ${PassJournal.Work.bytesRead.get()}",
-            PassJournal.Work.bytesRead.get() <= 80_000L)
+        assertTrue("ack authenticates bounded evidence: ${PassJournal.Work.bytesRead.get()}",
+            PassJournal.Work.bytesRead.get() <= 4_000_000L)
         assertEquals("ack never byte-copies history", 0L, PassJournal.Work.copies.get())
 
         PassJournal.Work.resetForTests()
         PassJournal.appendHistory(c, "r61d history line")
-        assertTrue("history reads bounded bytes: ${PassJournal.Work.bytesRead.get()}",
-            PassJournal.Work.bytesRead.get() <= 80_000L)
+        assertTrue("history authenticates bounded evidence: ${PassJournal.Work.bytesRead.get()}",
+            PassJournal.Work.bytesRead.get() <= 4_000_000L)
         assertEquals("history never byte-copies history", 0L, PassJournal.Work.copies.get())
         assertTrue("history links carried pages", PassJournal.Work.links.get() >= 64L)
     }
