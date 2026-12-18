@@ -576,6 +576,32 @@ object PassJournal {
         }
     }
 
+    /** Close cached foreign-owner probes whose token files have disappeared. */
+    private fun pruneOwnerProbes() {
+        val probes = sharedMap(JVM_PROBE_CHANNELS)
+        synchronized(probes) {
+            val iterator = probes.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                val raf = entry.value as? RandomAccessFile ?: continue
+                val exists = try {
+                    java.nio.file.Files.readAttributes(
+                        File(entry.key).toPath(),
+                        java.nio.file.attribute.BasicFileAttributes::class.java
+                    ).isRegularFile
+                } catch (_: java.nio.file.NoSuchFileException) {
+                    false
+                } catch (_: Throwable) {
+                    true                         // unavailable metadata is not proof of death
+                }
+                if (!exists) {
+                    iterator.remove()
+                    try { raf.close() } catch (_: Throwable) {}
+                }
+            }
+        }
+    }
+
     private fun tokenAlive(dir: File, token: String): Boolean {
         val key = ownerKey(dir, token)
         // Same JVM (including another classloader/instance): the shared registry proves the
@@ -2350,6 +2376,7 @@ object PassJournal {
         session: FileJournal.Session,
         retryUnreadableOnce: Boolean = false
     ): Load {
+        pruneOwnerProbes()
         val first = loadImage(context, session)
         return if (first is Load.Unreadable && retryUnreadableOnce) {
             loadImage(context, session)

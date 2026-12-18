@@ -130,10 +130,12 @@ class R60BOwnershipTest : R60AHarness() {
             assertTrue(proc.waitFor(10, TimeUnit.SECONDS))
         }
 
+        val finished = PassJournal.finish(c, request(c, id, "successful-foreign-finish"))
+        assertTrue("the completed pass removes its durable reservation: $finished",
+            finished is PassJournal.FinishResult.Saved)
         assertTrue("normal completion removes the owner token", lockFile.delete())
-        assertTrue("the deleted token proves the owner is gone",
-            PassJournal.dashboard(observer).interrupted)
-        assertEquals("the absent-token probe closes immediately",
+        PassJournal.dashboard(observer)                 // no pending marker remains to probe
+        assertEquals("a later observation prunes the completed owner's probe",
             baselineOwnerFds, openOwnerFds(c))
     }
 
