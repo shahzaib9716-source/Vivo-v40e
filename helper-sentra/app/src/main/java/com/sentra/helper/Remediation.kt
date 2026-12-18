@@ -40,6 +40,9 @@ object Remediation {
     var lastUnsavedPassId: Long = 0L
         private set
 
+    /** r62-B (I6): the pass whose readable record has UNCONFIRMED durability (distinct from absent). */
+    private var lastDurabilityUnconfirmedPassId: Long = 0L
+
     val lastPassUnsaved: Boolean get() = lastUnsavedPassId != 0L
 
     // Keep the id of an indeterminate write without declaring it lost. Only a
@@ -55,17 +58,38 @@ object Remediation {
      * landing in between can neither lose its own fresh mark nor inherit the cleared one.
      * Returns the (still-unsaved?, pass id) pair the console renders.
      */
-    fun unsavedFor(matchingCompletedId: Long?): Pair<Boolean, Long> = synchronized(lock) {
+    fun unsavedFor(matchingCompletedId: Long?): Pair<Boolean, Long> {
+        val r = unsavedStateFor(matchingCompletedId)
+        return r.unsaved to r.id
+    }
+
+    /** r62-B (I6): the atomic unsaved + durability-unconfirmed resolution of ONE observation. */
+    data class UnsavedResolution(
+        val unsaved: Boolean,
+        val id: Long,
+        val durabilityUnconfirmed: Boolean
+    )
+
+    fun unsavedStateFor(matchingCompletedId: Long?): UnsavedResolution = synchronized(lock) {
         val id = statusPassId
         awaitingReadId = 0L
-        lastUnsavedPassId = if (id > 0L && matchingCompletedId == id) 0L else id
-        (lastUnsavedPassId != 0L) to id
+        val unconfirmed = id > 0L && lastDurabilityUnconfirmedPassId == id
+        // A readable completion clears a certain-absence mark, never an unconfirmed durability
+        // verdict: readability is not proof the durability barrier was confirmed.
+        lastUnsavedPassId = if (id > 0L && matchingCompletedId == id && !unconfirmed) 0L else id
+        if (lastUnsavedPassId == 0L) lastDurabilityUnconfirmedPassId = 0L
+        UnsavedResolution(
+            unsaved = lastUnsavedPassId != 0L,
+            id = id,
+            durabilityUnconfirmed = lastUnsavedPassId != 0L && lastDurabilityUnconfirmedPassId == id
+        )
     }
 
     /** r56-B (RM8): clear the unsaved mark once the same pass is provably recorded. */
     fun clearUnsavedIfPass(id: Long) {
         synchronized(lock) {
             if (id > 0L && lastUnsavedPassId == id) lastUnsavedPassId = 0L
+            if (id > 0L && lastDurabilityUnconfirmedPassId == id) lastDurabilityUnconfirmedPassId = 0L
             if (id > 0L && awaitingReadId == id) awaitingReadId = 0L
         }
     }
@@ -80,6 +104,16 @@ object Remediation {
         synchronized(lock) {
             awaitingReadId = 0L
             lastUnsavedPassId = id
+            if (id != lastDurabilityUnconfirmedPassId) lastDurabilityUnconfirmedPassId = 0L
+        }
+    }
+
+    /** r62-B (I6): mark a readable outcome whose durability barrier stayed unconfirmed. */
+    private fun markDurabilityUnconfirmed(id: Long) {
+        synchronized(lock) {
+            awaitingReadId = 0L
+            lastUnsavedPassId = id
+            lastDurabilityUnconfirmedPassId = id
         }
     }
 
@@ -100,6 +134,7 @@ object Remediation {
         synchronized(lock) {
             lastPassReport = null
             lastUnsavedPassId = 0L
+            lastDurabilityUnconfirmedPassId = 0L
             awaitingReadId = 0L
         }
         passGate = null
@@ -718,11 +753,13 @@ object Remediation {
                     is PassJournal.StoredReconcile.EvidenceOnly ->
                         reportFromStored(null, report, saved = true)
                     is PassJournal.StoredReconcile.Absent -> report.copy(saved = false)
-                    is PassJournal.StoredReconcile.Unconfirmed ->
-                        reportFromStored(reconcile.completion, report, saved = false)
+                    is PassJournal.StoredReconcile.Unconfirmed -> reportFromStored(
+                        reconcile.completion, report, saved = false
+                    ).copy(durabilityUnconfirmed = true)
                     PassJournal.StoredReconcile.Unavailable -> {
                         synchronized(lock) {
                             lastUnsavedPassId = 0L
+                            lastDurabilityUnconfirmedPassId = 0L
                             awaitingReadId = passId
                             lastPassReport = null
                         }
@@ -733,10 +770,11 @@ object Remediation {
                     }
                 }
                 if (reconcile is PassJournal.StoredReconcile.Unconfirmed) {
-                    markUnsaved(passId)
+                    markDurabilityUnconfirmed(passId)
                     PassJournal.breakStableStreak(app)
                     lastPassReport = outReport
-                    publish(app, passId, source, outReport, unsaved = true)
+                    publish(app, passId, source, outReport, unsaved = true,
+                        durabilityUnconfirmed = true)
                     return PassResult.Completed(null, outReport)
                 }
                 markUnsaved(if (outReport.saved) 0L else passId)
@@ -815,50 +853,70 @@ object Remediation {
     /** r61-B (H6): the publication fence serializes claim/handoff/ack across publishers. */
     private val handoffFence = Any()
 
-    internal fun publish(app: Context, passId: Long, source: String, report: Reporter.PassReport, unsaved: Boolean) {
-        val claim = synchronized(handoffFence) { PassJournal.beginDelivery(app, passId) }
-        when (claim) {
-            is PassJournal.DeliveryClaim.Publish -> Unit
-            is PassJournal.DeliveryClaim.Skip -> {
-                Log.i(TAG, "publication skipped (#$passId ${claim.reason})")
+    internal fun publish(
+        app: Context,
+        passId: Long,
+        source: String,
+        report: Reporter.PassReport,
+        unsaved: Boolean,
+        durabilityUnconfirmed: Boolean = false
+    ) {
+        val ticket = synchronized(handoffFence) {
+            PassJournal.beginDeliveryTicket(app, passId, unsaved, durabilityUnconfirmed)
+        }
+        val attempt: Int
+        val diagnostic: PassJournal.DiagnosticStamp?
+        when (ticket) {
+            is PassJournal.DeliveryTicket.Publish -> {
+                attempt = ticket.attempt
+                diagnostic = ticket.diagnostic
+            }
+            is PassJournal.DeliveryTicket.Skip -> {
+                Log.i(TAG, "publication skipped (#$passId ${ticket.reason})")
                 return
             }
             // No durable claim ⇒ no dispatch and no state rewrite; say so and stand down.
-            is PassJournal.DeliveryClaim.Indeterminate -> {
-                Log.w(TAG, "publication unconfirmed (#$passId ${claim.reason}) — not dispatched")
+            is PassJournal.DeliveryTicket.Indeterminate -> {
+                Log.w(TAG, "publication unconfirmed (#$passId ${ticket.reason}) — not dispatched")
                 return
             }
-            is PassJournal.DeliveryClaim.Unreadable -> {
-                Log.w(TAG, "publication unverified (#$passId ${claim.reason}) — not dispatched")
+            is PassJournal.DeliveryTicket.Unreadable -> {
+                Log.w(TAG, "publication unverified (#$passId ${ticket.reason}) — not dispatched")
                 return
             }
         }
         val body = buildString {
             append(report.body)
-            if (unsaved) append(" · Result not saved (storage unavailable)")
+            if (durabilityUnconfirmed) {
+                append(" · Result durability unconfirmed (storage durability barrier failed)")
+            } else if (unsaved) {
+                append(" · Result not saved (storage unavailable)")
+            }
             append(" · ").append(source)
         }
         // r54-b/M11: a quiet pass with no accepted submission does not CANCEL anything — the
         // cancel call itself can fail and would hide the failure behind a quiet action.
-        val cancels = report.action == Reporter.Action.CANCEL_AND_QUIET && !unsaved
+        val cancels = report.action == Reporter.Action.CANCEL_AND_QUIET &&
+            !unsaved && !durabilityUnconfirmed
         if (!cancels) {
             Notifier.alertFenced(app, report.title, body, openSettings = false) { handoff ->
                 synchronized(handoffFence) {
-                    // Revalidate the ordering AFTER the claim and BEFORE the platform handoff:
-                    // a newer publisher that completed while this one was paused owns the slot.
-                    if (!PassJournal.deliveryStillAuthorized(app, passId)) null
+                    // Revalidate the exact attempt AFTER the claim and BEFORE the platform
+                    // handoff: a newer claim/attempt that completed while this publisher was
+                    // paused owns the slot, and a stale diagnostic cannot overwrite it.
+                    if (!PassJournal.deliveryStillAuthorized(app, passId, attempt, diagnostic)) null
                     else {
                         val state = handoff()
-                        PassJournal.completeDelivery(app, passId, journalState(state))
+                        PassJournal.completeDelivery(app, passId, journalState(state), attempt)
                         state
                     }
                 }
             }
         } else {
             synchronized(handoffFence) {
-                if (PassJournal.deliveryStillAuthorized(app, passId)) {
+                if (PassJournal.deliveryStillAuthorized(app, passId, attempt, diagnostic)) {
                     val state = Notifier.cancelAlert(app)
-                    PassJournal.completeDelivery(app, passId, journalState(state))
+                    PassJournal.completeDelivery(app, passId, journalState(state), attempt)
                 }
             }
         }

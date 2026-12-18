@@ -112,7 +112,8 @@ class MainActivity : Activity() {
                     bothPositive && deliveryId < completedId,
                 // r59-B (F9): no duplicate tail flag — the dashboard's own matching-evidence fact is
                 // authoritative and is read directly by warnLines.
-                unsaved = dash.unsaved
+                unsaved = dash.unsaved,
+                durabilityUnconfirmed = dash.durabilityUnconfirmed
             )
         }
 
@@ -121,7 +122,8 @@ class MainActivity : Activity() {
             val deliveryPendingMatching: Boolean,
             val deliveryPendingNewer: Boolean,
             val deliveryOlder: Boolean,
-            val unsaved: Boolean
+            val unsaved: Boolean,
+            val durabilityUnconfirmed: Boolean = false
         ) {
             /**
              * The warning notes for THIS decomposition — each fact its own line, so a pending
@@ -176,7 +178,12 @@ class MainActivity : Activity() {
                     add("⚠ Notification not confirmed (${diagnosticState ?: stateTxt}) — " +
                         "the check identity is unavailable.")
                 }
-                if (unsaved) {
+                if (durabilityUnconfirmed) {
+                    val subject = if (dash.unsavedPassId > 0L)
+                        "check #${dash.unsavedPassId}" else "the last check"
+                    add("⚠ Result durability unconfirmed (storage durability barrier failed) — " +
+                        "$subject may or may not have persisted; storage did not confirm it.")
+                } else if (unsaved) {
                     // No sentinel in the UI: -1 means "no durable identity", rendered as words.
                     val subject = if (dash.unsavedPassId > 0L)
                         "check #${dash.unsavedPassId}" else "the last check"

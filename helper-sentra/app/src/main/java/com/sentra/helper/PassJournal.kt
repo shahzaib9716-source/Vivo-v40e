@@ -226,7 +226,9 @@ object PassJournal {
         val state: DeliveryState = DeliveryState.NONE,
         val attempts: Int = 0,
         /** r61-B (H5): this delivery belongs to an unsaved (reserved) diagnostic, not a completion. */
-        val unsaved: Boolean = false
+        val unsaved: Boolean = false,
+        /** r62-B (I6): the outcome was posted, but its durable persistence stayed unconfirmed. */
+        val durabilityUnconfirmed: Boolean = false
     ) {
         val pending: Boolean get() = state == DeliveryState.ATTEMPTED ||
             state == DeliveryState.FAILED || state == DeliveryState.UNCONFIRMED
@@ -545,6 +547,32 @@ object PassJournal {
     private fun clearPendingRelease(context: Context, key: String) {
         synchronized(ownerLock) {
             pendingReleaseTokens[context]?.remove(key)
+        }
+    }
+
+    /** r62-B (I7): authoritative evidence says [id]'s active reservation has concluded. */
+    private fun reservationConcluded(st: Snap, id: Long): Boolean =
+        id > 0L && id !in st.reserved && st.pending?.id != id && st.ownership[id] == null &&
+            (st.completed?.id == id || st.fin.get(id) != null || id in st.finLegacy ||
+                id in st.retired)
+
+    /**
+     * r62-B (I7): close local owner handles whose reservation [reservationConcluded] proves
+     * concluded, even when the concluding commit's acknowledgement was indeterminate or the
+     * conclusion was observed by reconcile/duplicate replay. Unrelated live handles stay open.
+     */
+    private fun releaseConcludedLocalHandles(context: Context, dir: File, st: Snap) {
+        val key = dirKey(dir)
+        synchronized(ownerLock) {
+            val map = contextReservations[context] ?: return
+            for ((hkey, handle) in map.toList()) {
+                if (handle.epoch != processEpoch || handle.dirKey != key) continue
+                if (!reservationConcluded(st, handle.id)) continue
+                map.remove(hkey)
+                releaseOwnerLock(handle.token)
+                flightContexts.remove(handle.id)
+                if (inFlightId == handle.id) inFlightId = 0L
+            }
         }
     }
 
@@ -1134,10 +1162,12 @@ object PassJournal {
                         )
                     }
                 }
+                releaseConcludedLocalHandles(context, session.dir, st)
                 return@withSession FinishResult.Duplicate(st.completed?.takeIf { it.id == req.id })
             }
             if (req.id in st.finLegacy) {
                 // Adopted legacy credit evidence: the id IS finalized, the payload unknowable.
+                releaseConcludedLocalHandles(context, session.dir, st)
                 return@withSession FinishResult.Duplicate(st.completed?.takeIf { it.id == req.id })
             }
             // r58-A (E2): a RETIRED id never completes — its acknowledgement was irreversible.
@@ -1243,7 +1273,15 @@ object PassJournal {
                     FinishResult.Saved(completion.credited, credit.next, credit.saturated)
                 }
                 Tx.Rejected -> FinishResult.Rejected("commit rejected")
-                is Tx.Indeterminate -> FinishResult.Indeterminate(c.reason, c.cause)
+                is Tx.Indeterminate -> {
+                    // r62-B (I7): the acknowledgement was uncertain; if the published image
+                    // proves this reservation concluded, close its local owner handle now.
+                    val after = loadState(context, session)
+                    if (after is Load.Ok && trustPages(after.state)) {
+                        releaseConcludedLocalHandles(context, session.dir, after.state)
+                    }
+                    FinishResult.Indeterminate(c.reason, c.cause)
+                }
             }
         }
         return when (outer) {
@@ -1381,11 +1419,18 @@ object PassJournal {
             when (val load = loadState(context, session)) {
                 is Load.Ok -> {
                     val now = nowMs
+                    // r62-B (I7): close any local handle whose reservation is already concluded
+                    // in the authoritative image (e.g. after an indeterminate finish).
+                    releaseConcludedLocalHandles(context, session.dir, load.state)
                     if (!needsNotice(load.state, session.dir)) return@withSession true
                     val next = notice(load.state, now, session.dir)
                     // r56-A (RM5): nothing was acknowledged (unreadable history) — unreconciled.
                     if (next === load.state) return@withSession false
-                    commit(context, session, load, next) == Tx.Saved
+                    val tx = commit(context, session, load, next)
+                    if (tx == Tx.Saved) {
+                        releaseConcludedLocalHandles(context, session.dir, next)
+                    }
+                    tx == Tx.Saved
                 }
                 else -> false
             }
@@ -1707,7 +1752,9 @@ object PassJournal {
          */
         val deliveryEvidence: DeliveryEvidence = DeliveryEvidence.CONFIRMED_ABSENT,
         /** r61-B (H5): identity-less / invalid historical delivery evidence, separate from state. */
-        val deliveryDiagnostic: DeliveryDiagnostic? = null
+        val deliveryDiagnostic: DeliveryDiagnostic? = null,
+        /** r62-B (I6): the shown pass is readable but its durable persistence is unconfirmed. */
+        val durabilityUnconfirmed: Boolean = false
     ) {
         val freshInstall: Boolean
             get() = historyState == EventLog.FieldState.ABSENT &&
@@ -1825,12 +1872,23 @@ object PassJournal {
         // r60-B (G10): the unsaved MARK is resolved against the same complete evidence set —
         // a pass another context finalized (payload OR permanent digest) is recorded, so its
         // stale mark clears instead of rendering "recorded AND unsaved" at once.
-        val (unsaved, unsavedId) = if (st == null || !st.dedupKnown || !st.historyKnown) {
-            // Incomplete evidence proves neither presence nor absence. Preserve the awaiting
-            // id for a later complete read instead of converting it into a definite loss.
-            false to 0L
-        } else {
-            Remediation.unsavedFor(if (observed.markRecorded) mark else st.completed?.id)
+        // r62-B (I6): a durability-unconfirmed mark survives a readable completion — the
+        // readable bytes do not prove the barrier. The durable delivery flag also preserves
+        // that distinction across a process reset.
+        var unsaved = false
+        var unsavedId = 0L
+        var durabilityUnconfirmed = false
+        if (st != null && st.dedupKnown && st.historyKnown) {
+            val res = Remediation.unsavedStateFor(if (observed.markRecorded) mark else st.completed?.id)
+            unsaved = res.unsaved
+            unsavedId = res.id
+            durabilityUnconfirmed = res.durabilityUnconfirmed
+            val coldUnconfirmed = st.delivery.durabilityUnconfirmed
+            if (coldUnconfirmed && (!unsaved || unsavedId == st.delivery.id)) {
+                unsaved = true
+                unsavedId = st.delivery.id
+                durabilityUnconfirmed = true
+            }
         }
         val deliveryId = st?.delivery?.id ?: 0L
         val deliveryRecorded = st != null && deliveryId > 0L && (
@@ -1873,7 +1931,8 @@ object PassJournal {
             unsaved = unsaved,
             deliveryRecorded = deliveryRecorded,
             deliveryEvidence = deliveryEvidence,
-            deliveryDiagnostic = st?.deliveryDiagnostic
+            deliveryDiagnostic = st?.deliveryDiagnostic,
+            durabilityUnconfirmed = durabilityUnconfirmed
         )
     }
 
@@ -1999,6 +2058,39 @@ object PassJournal {
         data class Indeterminate(val reason: String) : DeliveryClaim()
     }
 
+    /** r62-B (I5): the exact recorded ordering the identity-less diagnostic claimed over. */
+    internal data class DiagnosticStamp(
+        val alertState: Long,
+        val alertPosted: Long,
+        val deliveryId: Long,
+        val deliveryState: DeliveryState,
+        val deliveryAttempts: Int,
+        val deliveryUnsaved: Boolean,
+        val deliveryUnconfirmed: Boolean,
+        val diagnostic: DeliveryDiagnostic?,
+        val completedId: Long
+    )
+
+    internal sealed class DeliveryTicket {
+        /** attempt = exact durable attempt this publication owns (0 for a diagnostic). */
+        data class Publish(val attempt: Int, val diagnostic: DiagnosticStamp? = null) : DeliveryTicket()
+        data class Skip(val reason: String) : DeliveryTicket()
+        data class Unreadable(val reason: String) : DeliveryTicket()
+        data class Indeterminate(val reason: String) : DeliveryTicket()
+    }
+
+    private fun diagnosticStamp(st: Snap): DiagnosticStamp = DiagnosticStamp(
+        alertState = st.alertState,
+        alertPosted = st.alertPosted,
+        deliveryId = st.delivery.id,
+        deliveryState = st.delivery.state,
+        deliveryAttempts = st.delivery.attempts,
+        deliveryUnsaved = st.delivery.unsaved,
+        deliveryUnconfirmed = st.delivery.durabilityUnconfirmed,
+        diagnostic = st.deliveryDiagnostic,
+        completedId = st.completed?.id ?: 0L
+    )
+
     /**
      * r54-b: claim the publication slot INSIDE the journal session, so an older pass
      * (recovery, duplicate, unsaved replay) can never relabel the state a newer pass already
@@ -2015,63 +2107,154 @@ object PassJournal {
      * image — exactly [MAX_DELIVERY_ATTEMPTS] claims authorize against the cap, from any mix
      * of writers, without test-side serialization.
      */
-    fun beginDelivery(context: Context, id: Long): DeliveryClaim =
-        Work.timed("claim") { beginDeliveryImpl(context, id) }
+    fun beginDelivery(context: Context, id: Long): DeliveryClaim = when (
+        val t = beginDeliveryTicket(context, id)
+    ) {
+        is DeliveryTicket.Publish -> DeliveryClaim.Publish
+        is DeliveryTicket.Skip -> DeliveryClaim.Skip(t.reason)
+        is DeliveryTicket.Unreadable -> DeliveryClaim.Unreadable(t.reason)
+        is DeliveryTicket.Indeterminate -> DeliveryClaim.Indeterminate(t.reason)
+    }
 
-    private fun beginDeliveryImpl(context: Context, id: Long): DeliveryClaim =
+    /**
+     * r62-B (I4/I5/I6): the production claim carries the exact attempt it owns (and the
+     * ordering snapshot for an identity-less diagnostic), so authorization and acknowledgement
+     * can never match a later claim on the same pass id.
+     */
+    internal fun beginDeliveryTicket(
+        context: Context,
+        id: Long,
+        declaredUnsaved: Boolean = false,
+        declaredUnconfirmed: Boolean = false
+    ): DeliveryTicket = Work.timed("claim") {
+        beginDeliveryTicketImpl(context, id, declaredUnsaved, declaredUnconfirmed)
+    }
+
+    private fun beginDeliveryTicketImpl(
+        context: Context,
+        id: Long,
+        declaredUnsaved: Boolean,
+        declaredUnconfirmed: Boolean
+    ): DeliveryTicket =
         when (val outer = FileJournal.withSession(context) { session ->
             // One retry for a single lost read: a transient fault must not lose the guard.
             val load = when (val l = loadState(context, session, retryUnreadableOnce = true)) {
                 is Load.Ok -> l
-                else -> return@withSession DeliveryClaim.Unreadable("ordering state unreadable")
+                else -> return@withSession DeliveryTicket.Unreadable("ordering state unreadable")
             }
             val st = load.state
             if (!trustPages(st)) {
-                return@withSession DeliveryClaim.Unreadable("fin evidence invalid")
+                return@withSession DeliveryTicket.Unreadable("fin evidence invalid")
             }
-            if (id <= 0L) return@withSession DeliveryClaim.Publish   // identity-less diagnostic
+            if (id <= 0L) {
+                // r62-B (I5): identity-less diagnostics still carry the ordering they claimed
+                // over; the handoff revalidates that exact stamp, so a paused diagnostic can
+                // never overwrite a newer recorded outcome.
+                return@withSession DeliveryTicket.Publish(0, diagnosticStamp(st))
+            }
             // r59-A (F6): authorization needs COMPLETE evidence. An unreadable finalized-id
             // set (dedup=0) or an id this store never issued cannot authorize a claim: the
             // alert would either duplicate a published pass or invent an identity.
-            if (!st.dedupKnown) return@withSession DeliveryClaim.Unreadable("dedup evidence unreadable")
+            if (!st.dedupKnown) return@withSession DeliveryTicket.Unreadable("dedup evidence unreadable")
             // r60-A (G7): a claim is a RECOVERY boundary too — an incomplete ring cannot
             // authorize a publication, because the completion it would alert is not evidence.
             if (!st.historyKnown) {
-                return@withSession DeliveryClaim.Unreadable("history evidence incomplete")
+                return@withSession DeliveryTicket.Unreadable("history evidence incomplete")
             }
             if (!deliveryIdentityKnown(st, id)) {
-                return@withSession DeliveryClaim.Unreadable("pass #$id not known to this store")
+                return@withSession DeliveryTicket.Unreadable("pass #$id not known to this store")
             }
-            if (id <= st.alertPosted) return@withSession DeliveryClaim.Skip("already delivered")
-            val newest = maxOf(st.delivery.id, st.alertState)
-            if (newest > id) return@withSession DeliveryClaim.Skip("superseded by #$newest")
-            if (st.delivery.id == id && st.delivery.attempts >= MAX_DELIVERY_ATTEMPTS) {
-                return@withSession DeliveryClaim.Skip("delivery attempt cap reached")
-            }
-            val attempts = if (st.delivery.id == id) st.delivery.attempts + 1 else 1
-            val unsaved = deliveryRole(st, id) != DeliveryRole.COMPLETED ||
-                (st.delivery.id == id && st.delivery.unsaved)
+            val ev = deliveryEval(st, id, declaredUnsaved, declaredUnconfirmed)
+            if (ev.blocked != null) return@withSession DeliveryTicket.Skip(ev.blocked)
+            if (ev.capReached) return@withSession DeliveryTicket.Skip("delivery attempt cap reached")
             val next = st.copy(
                 alertState = maxOf(st.alertState, id),
-                delivery = Delivery(id, DeliveryState.ATTEMPTED, attempts, unsaved),
+                delivery = Delivery(
+                    id, DeliveryState.ATTEMPTED, ev.nextAttempt,
+                    ev.nextUnsaved, ev.nextUnconfirmed
+                ),
                 // A real new claim supersedes an old invalid legacy diagnostic.
                 deliveryDiagnostic = null
             )
             if (validateCandidate(next, next.fin) != null) {
-                return@withSession DeliveryClaim.Unreadable("delivery evidence invalid")
+                return@withSession DeliveryTicket.Unreadable("delivery evidence invalid")
             }
             when (val c = commit(context, session, load, next)) {
-                Tx.Saved -> DeliveryClaim.Publish
-                Tx.Rejected -> DeliveryClaim.Indeterminate("attempt not durable")
-                is Tx.Indeterminate -> DeliveryClaim.Indeterminate("attempt unconfirmed")
+                Tx.Saved -> DeliveryTicket.Publish(ev.nextAttempt)
+                Tx.Rejected -> DeliveryTicket.Indeterminate("attempt not durable")
+                is Tx.Indeterminate -> DeliveryTicket.Indeterminate("attempt unconfirmed")
             }
         }) {
             is FileJournal.SessionResult.Locked -> outer.value
-            is FileJournal.SessionResult.Unavailable -> DeliveryClaim.Indeterminate(outer.reason)
+            is FileJournal.SessionResult.Unavailable -> DeliveryTicket.Indeterminate(outer.reason)
         }
 
     /** r59-A (F6) → r61-B (H5): role of an issued identity in this journal image. */
     private enum class DeliveryRole { COMPLETED, ACTIVE, RETIRED }
+
+    /**
+     * r62-B (I4): the ONE delivery transition predicate. Claim eligibility, pending selection,
+     * handoff authorization and acknowledgement all read this evaluation from the same image.
+     */
+    private data class DeliveryEval(
+        val role: DeliveryRole?,
+        val currentAttempt: Int,
+        val currentState: DeliveryState,
+        val currentUnsaved: Boolean,
+        val currentUnconfirmed: Boolean,
+        val outstanding: Boolean,
+        val nextAttempt: Int,
+        val nextUnsaved: Boolean,
+        val nextUnconfirmed: Boolean,
+        val capReached: Boolean,
+        val blocked: String?
+    )
+
+    private fun deliveryEval(
+        st: Snap,
+        id: Long,
+        declaredUnsaved: Boolean = false,
+        declaredUnconfirmed: Boolean = false
+    ): DeliveryEval {
+        val role = deliveryRole(st, id)
+        val d = st.delivery
+        val same = d.id == id && d.state != DeliveryState.NONE
+        val curAttempt = if (same) d.attempts else 0
+        val curState = if (same) d.state else DeliveryState.NONE
+        val curUnsaved = same && d.unsaved
+        val curUnconfirmed = same && d.durabilityUnconfirmed
+        val outstanding = same && d.state == DeliveryState.ATTEMPTED &&
+            d.attempts in 1..MAX_DELIVERY_ATTEMPTS
+        val nextAttempt = if (same) d.attempts + 1 else 1
+        val nextUnsaved = role != DeliveryRole.COMPLETED || curUnsaved || declaredUnsaved
+        val nextUnconfirmed = curUnconfirmed || declaredUnconfirmed
+        val newest = maxOf(d.id, st.alertState)
+        val capReached = same && d.attempts >= MAX_DELIVERY_ATTEMPTS
+        val blocked = when {
+            role == null -> "pass #$id not known to this store"
+            id <= st.alertPosted -> "already delivered"
+            newest > id -> "superseded by #$newest"
+            same && curState == DeliveryState.ACCEPTED -> "already delivered"
+            else -> null
+        }
+        return DeliveryEval(
+            role, curAttempt, curState, curUnsaved, curUnconfirmed, outstanding,
+            nextAttempt, nextUnsaved, nextUnconfirmed, capReached, blocked
+        )
+    }
+
+    /** The current ours-to-consume attempt, or null when the attempt is already consumed/stale. */
+    private fun currentAttemptEval(st: Snap, id: Long, attempt: Int): DeliveryEval? {
+        if (id <= 0L) return null
+        val ev = deliveryEval(st, id)
+        if (ev.blocked != null) return null
+        if (st.alertState != id) return null
+        if (ev.currentState != DeliveryState.ATTEMPTED || !ev.outstanding) return null
+        if (attempt > 0 && ev.currentAttempt != attempt) return null
+        if (ev.role != DeliveryRole.COMPLETED && !ev.currentUnsaved) return null
+        if (ev.currentUnconfirmed && !ev.currentUnsaved) return null
+        return ev
+    }
 
     private fun deliveryRole(st: Snap, id: Long): DeliveryRole? {
         if (id <= 0L || id > st.lastId || id > MAX_FIN_ID) return null
@@ -2098,10 +2281,14 @@ object PassJournal {
      * and writing it would replace the live pass delivery record.
      */
     fun completeDelivery(context: Context, id: Long, state: DeliveryState) {
-        Work.timed("ack") { completeDeliveryImpl(context, id, state) }
+        completeDelivery(context, id, state, 0)
     }
 
-    private fun completeDeliveryImpl(context: Context, id: Long, state: DeliveryState) {
+    internal fun completeDelivery(context: Context, id: Long, state: DeliveryState, attempt: Int) {
+        Work.timed("ack") { completeDeliveryImpl(context, id, state, attempt) }
+    }
+
+    private fun completeDeliveryImpl(context: Context, id: Long, state: DeliveryState, attempt: Int) {
         if (id <= 0L) return
         FileJournal.withSession(context) { session ->
             val load = loadState(context, session)
@@ -2114,33 +2301,21 @@ object PassJournal {
             // manufactured. A FAILED outcome of an issued-but-unsaved pass still records its
             // attempt (the start survived even when the completion did not).
             if (!st.dedupKnown || !st.historyKnown) return@withSession
-            val role = deliveryRole(st, id) ?: return@withSession
-            // r61-B (H5): an acknowledgement must reference an ACTUAL durable claim, and it
-            // never synthesizes an attempt. An unsolicited ACK (delivery NONE / another id)
-            // is ignored byte-preservingly.
-            val d = st.delivery
-            if (d.id != id || d.state == DeliveryState.NONE ||
-                d.attempts !in 1..MAX_DELIVERY_ATTEMPTS
-            ) return@withSession
+            // r62-B (I4): only the OUTSTANDING ATTEMPTED attempt (and the exact attempt token
+            // the claim authorized) may be consumed. A consumed FAILED/ACCEPTED/UNCONFIRMED
+            // attempt is immutable — an unsolicited ACK cannot relabel or re-open it.
+            val ev = currentAttemptEval(st, id, attempt) ?: return@withSession
             if (state == DeliveryState.NONE) return@withSession
-            val accepted = state == DeliveryState.ACCEPTED
-            val next = if (d.state == DeliveryState.ACCEPTED) {
-                // Accepted is MONOTONIC: a late failure cannot relabel proven posting, and a
-                // posted watermark is never reduced.
-                st.copy(
-                    delivery = d.copy(attempts = maxOf(d.attempts, 1),
-                        unsaved = d.unsaved || role != DeliveryRole.COMPLETED),
-                    alertPosted = maxOf(st.alertPosted, id)
-                )
-            } else {
-                st.copy(
-                    delivery = Delivery(
-                        id, state, d.attempts,
-                        d.unsaved || role != DeliveryRole.COMPLETED
-                    ),
-                    alertPosted = if (accepted) maxOf(st.alertPosted, id) else st.alertPosted
-                )
-            }
+            val role = ev.role ?: return@withSession
+            val unsaved = ev.currentUnsaved || role != DeliveryRole.COMPLETED ||
+                ev.currentUnconfirmed
+            val next = st.copy(
+                delivery = Delivery(
+                    id, state, ev.currentAttempt, unsaved, ev.currentUnconfirmed
+                ),
+                alertPosted = if (state == DeliveryState.ACCEPTED) maxOf(st.alertPosted, id)
+                else st.alertPosted
+            )
             if (next != st && validateCandidate(next, next.fin) == null) commit(context, session, load, next)
         }
     }
@@ -2164,18 +2339,14 @@ object PassJournal {
         if (c.id <= st.alertPosted) return@timed null
         if (st.alertState <= 0L || deliveryRole(st, st.alertState) == null) return@timed null
         if (st.delivery.state != DeliveryState.NONE && st.delivery.id <= 0L) return@timed null
-        val d = st.delivery
-        if (d.state != DeliveryState.NONE) {
-            if (deliveryRole(st, d.id) == null) return@timed null
-            if (d.id > c.id) return@timed null          // a newer delivery owns the publication slot
-            if (d.id == c.id) {
-                if (!d.pending) return@timed null
-                return@timed if (d.attempts >= MAX_DELIVERY_ATTEMPTS) null else c
-            }
-        }
-        // No delivery state for this completion (or an older pending one): the persisted alert
-        // intent still has to be posted, as long as the claim agrees it is not superseded.
-        return@timed if (st.alertState > st.alertPosted) c else null
+        // r62-B (I4): recovery selection uses the SAME transition predicate as the claim. If a
+        // claim would be skipped as superseded/capped/non-recoverable, recovery offers nothing.
+        val ev = deliveryEval(st, c.id)
+        if (ev.blocked != null || ev.capReached) return@timed null
+        if (st.delivery.state != DeliveryState.NONE && st.delivery.id == c.id &&
+            !st.delivery.pending
+        ) return@timed null
+        return@timed c
     }
 
     /**
@@ -2185,22 +2356,37 @@ object PassJournal {
      * the notification to the platform.
      */
     internal fun deliveryStillAuthorized(context: Context, id: Long): Boolean =
-        Work.timed("delivery-auth") { deliveryStillAuthorizedImpl(context, id) }
+        Work.timed("delivery-auth") { deliveryStillAuthorizedImpl(context, id, 0, null) }
 
-    private fun deliveryStillAuthorizedImpl(context: Context, id: Long): Boolean {
-        if (id <= 0L) return true                     // identity-less diagnostic: no state
+    internal fun deliveryStillAuthorized(
+        context: Context,
+        id: Long,
+        attempt: Int,
+        diagnostic: DiagnosticStamp?
+    ): Boolean = Work.timed("delivery-auth") {
+        deliveryStillAuthorizedImpl(context, id, attempt, diagnostic)
+    }
+
+    private fun deliveryStillAuthorizedImpl(
+        context: Context,
+        id: Long,
+        attempt: Int,
+        diagnostic: DiagnosticStamp?
+    ): Boolean {
+        if (id <= 0L) {
+            // r62-B (I5): an identity-less diagnostic is authorized only while the ordering it
+            // claimed over is unchanged — a newer recorded outcome wins.
+            if (diagnostic == null) return true
+            val st = trustedSnapshotOf(context) ?: return false
+            return diagnosticStamp(st) == diagnostic
+        }
         val st = trustedSnapshotOf(context) ?: return false
         if (!st.historyKnown || !st.dedupKnown) return false
         if (st.deliveryDiagnostic != null) return false
-        val role = deliveryRole(st, id) ?: return false
-        if (id <= st.alertPosted) return false
-        val d = st.delivery
-        if (d.id != id || d.state == DeliveryState.NONE || !d.pending) return false
-        if (d.attempts !in 1..MAX_DELIVERY_ATTEMPTS) return false
-        if (st.alertState <= 0L || deliveryRole(st, st.alertState) == null) return false
-        if (st.alertState < id) return false
-        if (maxOf(d.id, st.alertState) > id) return false
-        if (role != DeliveryRole.COMPLETED && !d.unsaved) return false
+        val ev = currentAttemptEval(st, id, attempt) ?: return false
+        if (ev.blocked != null) return false
+        if (ev.role != DeliveryRole.COMPLETED && !ev.currentUnsaved) return false
+        if (ev.currentUnconfirmed && !ev.currentUnsaved) return false
         return true
     }
 
@@ -2283,6 +2469,7 @@ object PassJournal {
             is FileJournal.Write.Saved -> {
                 mirrorLegacyCopies(context, next)
                 releaseConcludedHandles(context, session.dir, load.state, next)
+                releaseConcludedLocalHandles(context, session.dir, next)
                 Tx.Saved
             }
             is FileJournal.Write.Rejected -> {
@@ -2949,6 +3136,10 @@ object PassJournal {
         val d = st.delivery
         if (d.id < 0L || d.attempts < 0) return "delivery range"
         if (d.id > st.lastId) return "delivery above the ordering floor"
+        if (d.durabilityUnconfirmed && !d.unsaved) return "delivery unconfirmed without uncertainty"
+        if (d.durabilityUnconfirmed && d.state == DeliveryState.NONE) {
+            return "delivery unconfirmed without state"
+        }
         val diag = st.deliveryDiagnostic
         if (diag != null) {
             if (diag.id < 0L || diag.id > st.lastId || diag.id > MAX_FIN_ID) return "delivery diagnostic range"
@@ -3706,6 +3897,7 @@ object PassJournal {
         append("delivery=").append(s.delivery.id).append(':')
             .append(s.delivery.state.name).append(':').append(s.delivery.attempts).append('\n')
         if (s.delivery.unsaved) append("deliveryUnsaved=1\n")
+        if (s.delivery.durabilityUnconfirmed) append("deliveryUnconfirmed=1\n")
         s.deliveryDiagnostic?.let {
             append("deliveryDiag=").append(it.id).append(':')
                 .append(it.state.name).append(':').append(it.attempts).append('\n')
@@ -4081,6 +4273,14 @@ object PassJournal {
             "1" -> true
             else -> return bad("deliveryUnsaved")
         }
+        val deliveryUnconfirmed = when (f["deliveryUnconfirmed"]) {
+            null, "0" -> false
+            "1" -> true
+            else -> return bad("deliveryUnconfirmed")
+        }
+        if (strict && deliveryUnconfirmed && !deliveryUnsaved) {
+            return bad("delivery unconfirmed without uncertainty")
+        }
         if (strict && deliveryState == DeliveryState.NONE) {
             // E6/F6: no attempt counter and no identity without a state.
             if (deliveryAttempts != 0) return bad("delivery tuple")
@@ -4093,6 +4293,9 @@ object PassJournal {
         }
         if (strict && deliveryState != DeliveryState.NONE && deliveryAttempts < 1) {
             return bad("delivery tuple")
+        }
+        if (strict && deliveryUnconfirmed && deliveryState == DeliveryState.NONE) {
+            return bad("delivery unconfirmed without state")
         }
         if (strict && deliveryState == DeliveryState.ACCEPTED && deliveryId <= 0L) {
             return bad("delivery accepted without identity")
@@ -4170,7 +4373,8 @@ object PassJournal {
             interruptNoted = interruptNoted,
             alertState = alertState,
             alertPosted = alertPosted,
-            delivery = Delivery(deliveryId, deliveryState, deliveryAttempts, deliveryUnsaved),
+            delivery = Delivery(deliveryId, deliveryState, deliveryAttempts, deliveryUnsaved,
+                deliveryUnconfirmed),
             deliveryDiagnostic = deliveryDiagnostic,
             lastHealth = lastHealth,
             lastLogMono = logMono,
@@ -4193,7 +4397,7 @@ object PassJournal {
 
     private val OPTIONAL_KEYS = listOf(
         "finL", "startMalformed", "doneMalformed", "historyKnown", "streakBreak", "owners",
-        "deliveryUnsaved", "deliveryDiag",
+        "deliveryUnsaved", "deliveryUnconfirmed", "deliveryDiag",
         // the completion group (present only when a record exists — group-checked above)
         "doneId", "doneMs", "doneSource", "doneKind", "doneAction", "doneTitle", "doneBody",
         "doneLine", "doneClass", "doneCredit"

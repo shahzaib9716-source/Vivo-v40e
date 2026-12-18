@@ -509,7 +509,9 @@ object Reporter {
         /** P0-04: the pass identity this report belongs to (0 = not pass-bound). */
         val passId: Long = 0L,
         /** P0-04: the outcome record could not be committed — never claim it was saved. */
-        val saved: Boolean = true
+        val saved: Boolean = true,
+        /** r62-B (I6): persistence was readable but the durability barrier stayed unconfirmed. */
+        val durabilityUnconfirmed: Boolean = false
     )
 
     fun freeze(finalized: EnforceOutcome, after: Health?, passId: Long = 0L): PassReport {
