@@ -91,6 +91,10 @@ object Remediation {
     @Volatile
     var passGate: java.util.concurrent.CountDownLatch? = null
 
+    /** r61-D test seam: runs immediately after a durable START, before the pass body. */
+    @Volatile
+    var afterStartForTests: ((Context, Long) -> Unit)? = null
+
     /** Test seam: a new process starts with no in-memory report and no debounce carry-over. */
     fun resetForTests() {
         synchronized(lock) {
@@ -99,6 +103,7 @@ object Remediation {
             awaitingReadId = 0L
         }
         passGate = null
+        afterStartForTests = null
         lastRunMono = 0L
         hasRun = false
         PassJournal.resetIdentityForTests()
@@ -285,6 +290,8 @@ object Remediation {
         val passId = started.id
         PassJournal.markInFlight(app, passId)
         try {
+            // r61-D test seam: inside the protected block so callback failure still cleans up.
+            afterStartForTests?.invoke(app, passId)
             return pass(app, source, passId, boot)
         } finally {
             PassJournal.clearInFlight(app, passId)

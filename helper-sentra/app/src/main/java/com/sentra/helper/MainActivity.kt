@@ -96,17 +96,25 @@ class MainActivity : Activity() {
      */
     object ConsoleDurability {
         /** Decompose [dash]'s delivery against its own completion (see [ConsoleModel]). */
-        fun of(dash: PassJournal.Dashboard): Tail = Tail(
-            deliveryPendingMatching = dash.delivery.pending &&
-                dash.completed != null && dash.delivery.id == dash.completed.id,
-            deliveryPendingNewer = dash.delivery.pending &&
-                dash.delivery.id > (dash.completed?.id ?: 0L),
-            deliveryOlder = dash.delivery.pending &&
-                dash.completed != null && dash.delivery.id < dash.completed.id,
-            // r59-B (F9): no duplicate tail flag — the dashboard's own matching-evidence fact is
-            // authoritative and is read directly by warnLines.
-            unsaved = dash.unsaved
-        )
+        fun of(dash: PassJournal.Dashboard): Tail {
+            // r61-D (H11): chronology is decided ONLY between two actual positive identities in
+            // the SAME snapshot. An unavailable identity is neutral, never check #0 and never
+            // ordered against another pass.
+            val deliveryId = dash.delivery.id
+            val completedId = dash.completed?.id ?: 0L
+            val bothPositive = deliveryId > 0L && completedId > 0L
+            return Tail(
+                deliveryPendingMatching = dash.delivery.pending &&
+                    bothPositive && deliveryId == completedId,
+                deliveryPendingNewer = dash.delivery.pending && deliveryId > 0L &&
+                    (completedId <= 0L || deliveryId > completedId),
+                deliveryOlder = dash.delivery.pending &&
+                    bothPositive && deliveryId < completedId,
+                // r59-B (F9): no duplicate tail flag — the dashboard's own matching-evidence fact is
+                // authoritative and is read directly by warnLines.
+                unsaved = dash.unsaved
+            )
+        }
 
         /** The pass-scoped durability decomposition of ONE journal observation. */
         data class Tail(
@@ -161,18 +169,35 @@ class MainActivity : Activity() {
                     }
                     add("⚠ Notification not confirmed ($stateTxt) for the EARLIER check #" +
                         "${dash.delivery.id} — $verdict.")
+                } else if (dash.delivery.pending || dash.deliveryDiagnostic != null) {
+                    // r61-D (H11): pending live claims and separated historical diagnostics
+                    // with no comparable positive identity get neutral wording — never #0.
+                    val diagnosticState = dash.deliveryDiagnostic?.state?.name?.lowercase()
+                    add("⚠ Notification not confirmed (${diagnosticState ?: stateTxt}) — " +
+                        "the check identity is unavailable.")
                 }
                 if (unsaved) {
                     // No sentinel in the UI: -1 means "no durable identity", rendered as words.
                     val subject = if (dash.unsavedPassId > 0L)
                         "check #${dash.unsavedPassId}" else "the last check"
+                    val completedId = dash.completed?.id ?: 0L
+                    val chronology = when {
+                        completedId <= 0L || dash.unsavedPassId <= 0L ->
+                            "a completed check is shown below."
+                        completedId > dash.unsavedPassId ->
+                            "a newer completed check is shown below."
+                        completedId < dash.unsavedPassId ->
+                            "the last completed check below is older."
+                        else ->
+                            "a completed check is shown below."
+                    }
                     add(
                         if (dash.completed == null) {
                             "⚠ Result not saved (storage unavailable) — $subject has no durable " +
                                 "record and no completed check is on record."
                         } else {
                             "⚠ Result not saved (storage unavailable) — $subject is not recorded; " +
-                                "the last completed check below is older."
+                                chronology
                         }
                     )
                 }

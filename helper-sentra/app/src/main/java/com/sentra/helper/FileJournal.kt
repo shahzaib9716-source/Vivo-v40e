@@ -88,6 +88,9 @@ internal object FileJournal {
     /** Finalized-evidence page name (r57-B sharding kept: fixed pages, linked per generation). */
     internal fun pageName(page: Int): String = "fin_$page"
 
+    /** r61-D (H13): durable clean-page backup objects (source for staged-corruption restore). */
+    private const val BACKUP_DIR = "pagebackup"
+
     internal fun generationName(generation: Long): String = "$GEN_PREFIX$generation"
 
     private val PAGE_PATTERN = Regex("^fin_(\\d+)$")
@@ -220,6 +223,9 @@ internal object FileJournal {
         /** Re-syncing a carried-forward (linked/copied) page fails once. */
         @Volatile var failCarriedPageSyncOnce: Boolean = false
 
+        /** r61-D: force the byte-copy carry fallback (platforms without hard links). */
+        @Volatile var forcePageCopyForTests: Boolean = false
+
         /** Reclaiming abandoned staging directories fails once. */
         @Volatile var failStagingCleanupOnce: Boolean = false
 
@@ -253,6 +259,7 @@ internal object FileJournal {
             failStagingDirFsyncOnce = false
             failParentDirFsyncOnce = false
             failCarriedPageSyncOnce = false
+            forcePageCopyForTests = false
             failStagingCleanupOnce = false
         }
     }
@@ -603,6 +610,9 @@ internal object FileJournal {
             pageWrites: Map<Int, String>,
             pageShas: Map<Int, String>,
             sourceGeneration: Long?,
+            indexMarker: String? = null,
+            extraFiles: Map<String, String> = emptyMap(),
+            pageCounts: Map<Int, Int> = emptyMap(),
         ): Write {
             val f = FileJournal.faults
             val attempts = FileJournal.stats.commitAttempts.incrementAndGet()
@@ -635,22 +645,33 @@ internal object FileJournal {
                 return Write.Rejected
             }
             val staging = File(dir, generationName(generation) + STAGING_SUFFIX)
+            val backupDir = File(dir, BACKUP_DIR)
+            val newBackups = ArrayList<File>()
+            val expectedStats = LinkedHashMap<Int, PageStat>()
             var switched = false
             try {
                 if (staging.exists()) staging.deleteRecursively()
                 if (!staging.mkdirs()) return Write.Rejected
-                // 1. The changed pages.
-                PassJournal.Work.timed("append") {
+                // 1. The changed pages (each also leaves a durable clean backup object).
+                PassJournal.Work.timed("stage-pages") {
                     for ((page, payload) in pageWrites) {
                         if (f.failStagingPageOnce) {
                             f.failStagingPageOnce = false
                             throw IOException("injected page write failure")
                         }
-                        writeDurably(File(staging, pageName(page)), payload)
+                        val target = File(staging, pageName(page))
+                        writeDurably(target, payload)
+                        expectedStats[page] = statOf(target)
+                            ?: throw IOException("staged page $page metadata unavailable")
+                        val sha = pageShas[page]
+                            ?: throw IOException("staged page $page has no authenticated sha")
+                        PassJournal.Work.timed("backup-write") {
+                            ensureBackup(backupDir, sha, payload.toByteArray(StandardCharsets.UTF_8), newBackups)
+                        }
                     }
                 }
-                // 2. Every UNCHANGED page the new image still references is carried forward —
-                //    a hard link where the platform allows it, a byte copy otherwise.
+                // 2. Every UNCHANGED page the new image still references is carried forward as
+                //    an immutable hard link (bounded bytes), with a byte-copy fallback.
                 val source = sourceGeneration?.let { generationDir(it) }
                 for ((page, sha) in pageShas) {
                     if (page in pageWrites) continue
@@ -664,46 +685,99 @@ internal object FileJournal {
                         f.failRenameOnce = false
                         throw IOException("injected staging copy failure")
                     }
-                    // r61-A (H2): staging is ISOLATED writable content — never a hard-link alias
-                    // of published evidence. An in-place corruption of a staged carried page
-                    // can no longer rewrite a previously committed generation's bytes.
-                    PassJournal.Work.timed("copy") {
-                        Files.copy(from.toPath(), to.toPath())
-                        val copied = Files.size(from.toPath())
-                        PassJournal.Work.bytesRead.addAndGet(copied)
-                        PassJournal.Work.bytesWritten.addAndGet(copied)
+                    // r61-D (H13): once-only clean backup of the immutable page, used to restore
+                    // an in-place staging corruption without touching the backup itself.
+                    val backup = File(backupDir, sha)
+                    if (!backup.isFile) {
+                        PassJournal.Work.timed("backup-read") {
+                            val bytes = Files.readAllBytes(from.toPath())
+                            PassJournal.Work.bytesRead.addAndGet(bytes.size.toLong())
+                            PassJournal.Work.reads.incrementAndGet()
+                            FileJournal.sha256Hex(bytes) // instrumented integrity digest
+                            ensureBackup(backupDir, sha, bytes, newBackups)
+                        }
                     }
-                    durable(to)
+                    PassJournal.Work.timed("carry-link") {
+                        try {
+                            if (f.forcePageCopyForTests) throw UnsupportedOperationException("copy forced")
+                            Files.createLink(to.toPath(), from.toPath())
+                            PassJournal.Work.links.incrementAndGet()
+                        } catch (_: Throwable) {
+                            // Platform without hard links: isolate by copying (instrumented).
+                            PassJournal.Work.timed("carry-copy") {
+                                PassJournal.Work.copies.incrementAndGet()
+                                Files.copy(from.toPath(), to.toPath())
+                                val copied = Files.size(from.toPath())
+                                PassJournal.Work.bytesRead.addAndGet(copied)
+                                PassJournal.Work.bytesWritten.addAndGet(copied)
+                            }
+                        }
+                    }
+                    PassJournal.Work.timed("carry-sync") { durable(to) }
+                    expectedStats[page] = statOf(to)
+                        ?: throw IOException("staged carried page $page metadata unavailable")
+                }
+                // 2b. Extra metadata files (the packed authenticated tree for a large index).
+                PassJournal.Work.timed("stage-extra") {
+                    for ((name, content) in extraFiles) writeDurably(File(staging, name), content)
+                }
+                // 2c. The bounded authentication sidecar for page-stat trust checks.
+                PassJournal.Work.timed("stage-finstat") {
+                    val stat = buildString {
+                        for (page in expectedStats.keys.sorted()) {
+                            val s = expectedStats.getValue(page)
+                            val count = pageCounts[page]
+                                ?: throw IOException("staged page $page has no declared count")
+                            val sha = pageShas[page] ?: throw IOException("staged page $page has no sha")
+                            append(page).append(':').append(count).append(':')
+                                .append(s.size).append(':').append(s.mtime).append(':')
+                                .append(sha).append('\n')
+                        }
+                    }
+                    writeDurably(File(staging, PageTrust.STAT_NAME), stat)
                 }
                 // 3. The image — last data file, so the witness can describe the whole set.
                 if (f.failStagingImageOnce) {
                     f.failStagingImageOnce = false
                     throw IOException("injected image write failure")
                 }
-                writeDurably(File(staging, IMAGE_NAME), imageText)
+                PassJournal.Work.timed("stage-image") {
+                    writeDurably(File(staging, IMAGE_NAME), imageText)
+                }
                 // 4. The witness: generation + full integrity of the generation still staged.
                 f.onStagingForTests?.invoke(staging)
                 // r60-A (G3): the STAGED bytes are verified against the manifest BEFORE the
                 // switch — a page lost at this point must never reach a published generation.
-                verifyGenerationBytes(staging, imageText, null, pageShas)
+                PassJournal.Work.timed("verify-stage") {
+                    verifyGenerationBytes(
+                        staging, imageText, null, pageShas, extraFiles,
+                        expectedStats, backupDir
+                    )
+                }
                 if (f.failStagingWitnessOnce || attempts >= f.failWitnessFromCommit) {
                     f.failStagingWitnessOnce = false
                     // The generation is complete but unvouched: publishing it would be an
                     // unverifiable generation, so the switch is not even attempted.
                     throw IOException("injected witness write failure")
                 }
-                val witness = witnessFor(generation, imageText, pageShas)
-                writeDurably(File(staging, WITNESS_NAME), witness)
-                fsyncDir(staging)
+                val witness = witnessFor(generation, imageText, pageShas, indexMarker)
+                PassJournal.Work.timed("stage-witness") {
+                    writeDurably(File(staging, WITNESS_NAME), witness)
+                }
+                PassJournal.Work.timed("fsync-staging") { fsyncDir(staging) }
 
                 // r61-A (H1): the SOURCE FENCE — re-enumerate the published generations right
                 // before the switch. The candidate was derived from `sourceGeneration`; if the
                 // actual newest generation is no longer that source (a stat glitch during the
                 // load, or an unexpected concurrent generation) the stale candidate must not
                 // publish over live authority.
-                val newestNow = when (val l = generationListing()) {
-                    is Listing.Ok -> l.generations.firstOrNull()
-                    is Listing.Unreadable -> throw IOException("fresh generation listing failed: ${l.reason}")
+                val newestNow = PassJournal.Work.timed("source-fence") {
+                    when (val l = generationListing()) {
+                        is Listing.Ok -> l.generations.firstOrNull()
+                        is Listing.Unreadable -> throw IOException(
+                            "fresh generation listing failed: ${l.reason}"
+                        )
+                    }
                 }
                 if (newestNow != sourceGeneration) {
                     throw IOException("publication source fence: newest=$newestNow source=$sourceGeneration")
@@ -716,10 +790,15 @@ internal object FileJournal {
                         f.failSwitchOnce = false
                         throw IOException("injected publish failure")
                     }
-                    Files.move(staging.toPath(), published.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                    PassJournal.Work.timed("publish") {
+                        Files.move(staging.toPath(), published.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                    }
                 } catch (t: Throwable) {
                     Log.w(TAG, "generation $generation not published", t)
                     staging.deleteRecursively()
+                    for (b in newBackups) {
+                        try { b.delete() } catch (_: Throwable) {}
+                    }
                     return Write.Indeterminate("generation switch failed", IndeterminateCause.SWITCH_FAILED)
                 }
                 switched = true
@@ -741,7 +820,7 @@ internal object FileJournal {
                 // r60-A (G3): the parent DIRECTORY barrier is required — the rename is only
                 // authoritative once the directory entry itself is synced.
                 try {
-                    fsyncDir(dir)
+                    PassJournal.Work.timed("fsync-parent") { fsyncDir(dir) }
                 } catch (t: Throwable) {
                     throw DurabilityBarrierFailure(t)
                 }
@@ -754,14 +833,21 @@ internal object FileJournal {
                     )
                 }
                 try {
-                    verifyGenerationBytes(published, imageText, witness, pageShas)
+                    PassJournal.Work.timed("verify-published") {
+                        verifyGenerationBytes(
+                            published, imageText, witness, pageShas, extraFiles,
+                            expectedStats, backupDir
+                        )
+                    }
                 } catch (t: Throwable) {
                     throw PublishVerifyFailure(t)
                 }
                 FileJournal.stats.commits.incrementAndGet()
                 // 6. Only now: obsolete generations, abandoned staging dirs and the flat
                 //    predecessor files. Debris on failure, never authority.
-                collect(published, generation, publishedBefore)
+                PassJournal.Work.timed("collect") {
+                    collect(published, generation, publishedBefore)
+                }
                 return Write.Saved
             } catch (t: Throwable) {
                 if (switched) {
@@ -794,6 +880,10 @@ internal object FileJournal {
                 } catch (ignored: Throwable) {
                     // Debris is invisible to the loader; only a stale directory lingers.
                 }
+                // New backup objects created by this rejected attempt are invisible debris too.
+                for (b in newBackups) {
+                    try { b.delete() } catch (_: Throwable) {}
+                }
                 return Write.Rejected
             }
         }
@@ -812,11 +902,41 @@ internal object FileJournal {
             "published generation verification failed", cause
         )
 
+        private data class PageStat(val size: Long, val mtime: Long)
+
+        private fun statOf(file: File): PageStat? = try {
+            val attrs = Files.readAttributes(file.toPath(), java.nio.file.attribute.BasicFileAttributes::class.java)
+            if (!attrs.isRegularFile) null else PageStat(
+                attrs.size(),
+                attrs.lastModifiedTime().to(TimeUnit.NANOSECONDS)
+            )
+        } catch (_: Throwable) {
+            null
+        }
+
+        private fun ensureBackup(backupDir: File, sha: String, bytes: ByteArray, created: MutableList<File>) {
+            val target = File(backupDir, sha)
+            if (target.isFile) return
+            if (!backupDir.isDirectory && !backupDir.mkdirs() && !backupDir.isDirectory) {
+                throw IOException("page backup directory unavailable")
+            }
+            FileOutputStream(target).use { fos ->
+                fos.write(bytes)
+                fos.flush()
+                fos.fd.sync()
+            }
+            PassJournal.Work.backupBytesWritten.addAndGet(bytes.size.toLong())
+            created.add(target)
+        }
+
         private fun verifyGenerationBytes(
             where: File,
             imageText: String,
             witnessText: String?,
             pageShas: Map<Int, String>,
+            extraFiles: Map<String, String> = emptyMap(),
+            expectedStats: Map<Int, PageStat> = emptyMap(),
+            backupDir: File? = null,
         ) {
             val image = readUtf8(File(where, IMAGE_NAME))
             if (image !is Read.Ok ||
@@ -830,6 +950,14 @@ internal object FileJournal {
                     !witness.bytes.contentEquals(witnessText.toByteArray(StandardCharsets.UTF_8))
                 ) {
                     throw IOException("staged witness does not read back")
+                }
+            }
+            for ((name, content) in extraFiles) {
+                val r = readUtf8(File(where, name))
+                if (r !is Read.Ok ||
+                    !r.bytes.contentEquals(content.toByteArray(StandardCharsets.US_ASCII))
+                ) {
+                    throw IOException("staged metadata $name does not read back")
                 }
             }
             when (val wm = meta(where)) {
@@ -861,8 +989,26 @@ internal object FileJournal {
             }
             if (present != pageShas.keys) throw IOException("staged page set does not match the manifest")
             for ((page, sha) in pageShas) {
-                val r = readUtf8(File(where, pageName(page)))
+                val file = File(where, pageName(page))
+                val stat = statOf(file)
+                    ?: throw IOException("staged page $page metadata unavailable")
+                val expected = expectedStats[page]
+                if (expected != null && stat == expected) continue
+                // Changed metadata: verify the bytes against the authenticated digest. A clean
+                // backup restores an in-place staging corruption before refusing the commit.
+                val r = readUtf8(file)
                 if (r !is Read.Ok || sha256Hex(r.bytes) != sha) {
+                    if (backupDir != null) {
+                        val backup = File(backupDir, sha)
+                        if (backup.isFile) {
+                            try {
+                                val clean = backup.readBytes()
+                                if (sha256Hex(clean) == sha) {
+                                    Files.write(file.toPath(), clean)
+                                }
+                            } catch (_: Throwable) {}
+                        }
+                    }
                     throw IOException("staged page $page does not match the manifest")
                 }
             }
@@ -943,6 +1089,7 @@ internal object FileJournal {
             } else {
                 val bytes = Files.readAllBytes(file.toPath())
                 PassJournal.Work.bytesRead.addAndGet(bytes.size.toLong())
+                PassJournal.Work.reads.incrementAndGet()
                 // r61-C (H10): strict UTF-8 — malformed raw bytes never decode via replacement
                 // characters into a text whose hash happens to match an old witness.
                 val decoder = StandardCharsets.UTF_8.newDecoder()
@@ -982,14 +1129,24 @@ internal object FileJournal {
      * every page this generation carries, and a checksum over the whole description, so a
      * truncated or edited witness is detectable on its own.
      */
-    private fun witnessFor(generation: Long, imageText: String, pageShas: Map<Int, String>): String {
+    private fun witnessFor(
+        generation: Long,
+        imageText: String,
+        pageShas: Map<Int, String>,
+        indexMarker: String? = null
+    ): String {
         val head = buildString {
             append("witness v2\n")
             append("gen=").append(generation).append('\n')
             append("rev=").append(generation).append('\n')
             append("image=").append(sha256Hex(imageText)).append('\n')
-            for ((page, sha) in pageShas.toSortedMap()) append("page=").append(page)
-                .append(':').append(sha).append('\n')
+            if (indexMarker != null) {
+                val marker = indexMarker.removePrefix("@")
+                append("index=").append(marker).append('\n')
+            } else {
+                for ((page, sha) in pageShas.toSortedMap()) append("page=").append(page)
+                    .append(':').append(sha).append('\n')
+            }
         }
         return head + "end=" + sha256Hex(head)
     }

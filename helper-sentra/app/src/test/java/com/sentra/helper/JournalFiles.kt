@@ -97,14 +97,19 @@ object JournalFiles {
 
     /** The witness payload for one generation, in the store's own v2 format. */
     fun witnessFor(generation: Long, image: String, pages: Map<Int, String>): String {
+        val marker = Regex("(?m)^finPages=@([0-9a-f]{64}:[0-9]+)$").find(image)
         val head = buildString {
             append("witness v2\n")
             append("gen=").append(generation).append('\n')
             append("rev=").append(generation).append('\n')
             append("image=").append(FileJournal.sha256Hex(image)).append('\n')
-            for ((page, payload) in pages.toSortedMap()) {
-                append("page=").append(page).append(':')
-                    .append(FileJournal.sha256Hex(payload)).append('\n')
+            if (marker != null) {
+                append("index=").append(marker.groupValues[1]).append('\n')
+            } else {
+                for ((page, payload) in pages.toSortedMap()) {
+                    append("page=").append(page).append(':')
+                        .append(FileJournal.sha256Hex(payload)).append('\n')
+                }
             }
         }
         return head + "end=" + FileJournal.sha256Hex(head)
@@ -112,20 +117,56 @@ object JournalFiles {
 
     /**
      * Write one complete published generation directly (hand-authored record, e.g. a semantic
-     * counterexample the codec itself would never produce).
+     * counterexample the codec itself would never produce). r61-D: a scale fixture gets the
+     * production packed metadata tree, stat sidecar and clean page backups so hot-path budgets
+     * measure the real store shape.
      */
     fun writeGeneration(
         c: android.content.Context,
         generation: Long,
         image: String,
         pages: Map<Int, String> = emptyMap(),
-        witness: String? = witnessFor(generation, image, pages)
+        witness: String? = null
     ) {
         val g = File(dir(c), "gen_$generation")
         g.mkdirs()
         for ((page, payload) in pages) File(g, "fin_$page").writeText(payload)
-        File(g, FileJournal.IMAGE_NAME).writeText(image)
-        File(g, FileJournal.WITNESS_NAME).writeText(witness ?: witnessFor(generation, image, pages))
+        val useTree = pages.size > FinTree.INLINE_PAGES_MAX
+        var finalImage = image
+        val treeBytes: ByteArray?
+        if (useTree) {
+            val descs = pages.toSortedMap().map { (page, payload) ->
+                Triple(page, payload.lines().count { it.isNotEmpty() },
+                    FileJournal.sha256Hex(payload))
+            }
+            val tree = FinTree.fromDescriptors(descs)
+            val marker = FinTree.marker(tree.root, tree.count)
+            finalImage = image.replace(Regex("(?m)^finPages=.*$"), "finPages=$marker")
+            treeBytes = tree.pendingBytes
+            File(g, PassJournal.FIN_TREE_FILE).writeBytes(treeBytes!!)
+        } else treeBytes = null
+        File(g, FileJournal.IMAGE_NAME).writeText(finalImage)
+        val finWitness = witness ?: witnessFor(generation, finalImage, pages)
+        File(g, FileJournal.WITNESS_NAME).writeText(finWitness)
+        // The bounded stat authentication sidecar, computed from the exact written files.
+        val stat = buildString {
+            for ((page, payload) in pages.toSortedMap()) {
+                val f = File(g, "fin_$page")
+                val attrs = java.nio.file.Files.readAttributes(
+                    f.toPath(), java.nio.file.attribute.BasicFileAttributes::class.java
+                )
+                val sha = FileJournal.sha256Hex(payload)
+                append(page).append(':').append(payload.lines().count { it.isNotEmpty() })
+                    .append(':').append(attrs.size()).append(':')
+                    .append(attrs.lastModifiedTime().to(java.util.concurrent.TimeUnit.NANOSECONDS))
+                    .append(':').append(sha).append('\n')
+                val backupDir = File(dir(c), "pagebackup")
+                backupDir.mkdirs()
+                val backup = File(backupDir, sha)
+                if (!backup.isFile) backup.writeText(payload)
+            }
+        }
+        File(g, PageTrust.STAT_NAME).writeText(stat)
     }
 
     /** Remove every generation/decoy generation directory and flat file (keep the lock). */

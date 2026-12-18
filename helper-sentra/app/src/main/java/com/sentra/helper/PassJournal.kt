@@ -121,16 +121,22 @@ object PassJournal {
     object Work {
         val bytesRead = java.util.concurrent.atomic.AtomicLong()
         val bytesWritten = java.util.concurrent.atomic.AtomicLong()
+        val backupBytesWritten = java.util.concurrent.atomic.AtomicLong()
         val digests = java.util.concurrent.atomic.AtomicLong()
         val entriesParsed = java.util.concurrent.atomic.AtomicLong()
         val entriesSorted = java.util.concurrent.atomic.AtomicLong()
         val pagesLoaded = java.util.concurrent.atomic.AtomicLong()
+        /** r61-D (H13): page/metadata file reads, hard-link carries and byte-copy fallbacks. */
+        val reads = java.util.concurrent.atomic.AtomicLong()
+        val links = java.util.concurrent.atomic.AtomicLong()
+        val copies = java.util.concurrent.atomic.AtomicLong()
         val calls = ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicLong>()
         val latencyNanos = ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicLong>()
 
         fun resetForTests() {
-            bytesRead.set(0); bytesWritten.set(0); digests.set(0)
+            bytesRead.set(0); bytesWritten.set(0); backupBytesWritten.set(0); digests.set(0)
             entriesParsed.set(0); entriesSorted.set(0); pagesLoaded.set(0)
+            reads.set(0); links.set(0); copies.set(0)
             calls.clear(); latencyNanos.clear()
         }
 
@@ -151,6 +157,9 @@ object PassJournal {
      * so the shard grows with subsequent ids instead of carrying the whole history forever.
      */
     internal const val FIN_PAGE_MAX = 128
+
+    /** r61-D (H13): packed authenticated fin metadata file inside a generation. */
+    internal const val FIN_TREE_FILE = "finmeta"
 
     /** Legged shard count of the predecessor's preference layout (0..FIN_SHARDS-1). */
     internal const val FIN_SHARDS = 32
@@ -900,7 +909,8 @@ object PassJournal {
      * any writer answers from the same irreversible retirement.
      */
     fun begin(context: Context, id: Long, startedMs: Long): Boolean =
-        when (val outer = FileJournal.withSession(context) { session ->
+        Work.timed("begin") {
+            when (val outer = FileJournal.withSession(context) { session ->
             when (val load = loadState(context, session)) {
                 is Load.Ok -> {
                     if (!trustPages(load.state)) return@withSession false
@@ -962,6 +972,7 @@ object PassJournal {
         }) {
             is FileJournal.SessionResult.Locked -> outer.value
             is FileJournal.SessionResult.Unavailable -> false
+        }
         }
 
     /**
@@ -1317,7 +1328,7 @@ object PassJournal {
     /* ------------------------------------------------------------------ history */
 
     /** Append a non-pass line (boot, watchdog, self-hide) inside its own session. */
-    fun appendHistory(context: Context, entry: String): List<String> =
+    fun appendHistory(context: Context, entry: String): List<String> = Work.timed("history") {
         when (val outer = FileJournal.withSession(context) { session ->
             when (val load = loadState(context, session)) {
                 is Load.Ok -> {
@@ -1331,6 +1342,7 @@ object PassJournal {
             is FileJournal.SessionResult.Locked -> outer.value
             is FileJournal.SessionResult.Unavailable -> emptyList()
         }
+    }
 
     /* ------------------------------------------------------------------ interruption */
 
@@ -1448,12 +1460,12 @@ object PassJournal {
 
     /** Unbound append for the one case with no durable pass at all (check not started). */
     fun appendUnbound(context: Context, line: String) {
-        appendHistory(context, line)
+        Work.timed("append-unbound") { appendHistory(context, line) }
     }
 
-    fun readCompletion(context: Context): Read<Completion> {
-        val st = snapshotOf(context) ?: return Read.Unreadable
-        return when {
+    fun readCompletion(context: Context): Read<Completion> = Work.timed("read-completion") {
+        val st = snapshotOf(context) ?: return@timed Read.Unreadable
+        when {
             st.completed != null -> Read.Present(st.completed)
             st.doneMalformed -> Read.Invalid
             else -> Read.Absent
@@ -1489,12 +1501,27 @@ object PassJournal {
         id: Long,
         incoming: Reporter.PassReport,
         cause: IndeterminateCause = IndeterminateCause.OTHER
+    ): StoredReconcile = Work.timed("reconcile-recorded") {
+        reconcileRecordedImpl(context, id, incoming, cause)
+    }
+
+    private fun reconcileRecordedImpl(
+        context: Context,
+        id: Long,
+        incoming: Reporter.PassReport,
+        cause: IndeterminateCause
     ): StoredReconcile {
         // A historic id may require lazy page I/O. Keep it inside the same
         // session so missing or unreadable evidence maps to Unavailable.
         val outer = FileJournal.withSession<StoredReconcile>(context) { session ->
             val load = loadState(context, session)
             if (load !is Load.Ok) return@withSession StoredReconcile.Unavailable
+            // r61-D (H12): an incomplete identity evidence set is NOT proof of absence — the
+            // matching id could be hidden in unreadable dedup/history evidence, so reconcile
+            // answers explicit Unavailable and preserves the unresolved pass.
+            if (!load.state.dedupKnown || !load.state.historyKnown) {
+                return@withSession StoredReconcile.Unavailable
+            }
             if (!trustPages(load.state)) return@withSession StoredReconcile.Unavailable
             val st = load.state
             val stored = st.completed
@@ -1532,9 +1559,9 @@ object PassJournal {
         else -> false
     }
 
-    fun readStart(context: Context): Read<StartMarker> {
-        val st = snapshotOf(context) ?: return Read.Unreadable
-        return when {
+    fun readStart(context: Context): Read<StartMarker> = Work.timed("read-start") {
+        val st = snapshotOf(context) ?: return@timed Read.Unreadable
+        when {
             st.pending != null -> Read.Present(st.pending)
             st.startMalformed -> Read.Invalid
             else -> Read.Absent
@@ -1559,7 +1586,9 @@ object PassJournal {
         }
 
     private fun trustPages(state: Snap): Boolean = try {
-        state.fin.verifyAll()
+        // r61-D (H13): bounded trust check (declarations + page-stat identity against the
+        // authenticated finstat sidecar); missing sidecar falls back to the full scan.
+        state.fin.verifyAll(full = false)
     } catch (_: Throwable) {
         false
     }
@@ -1678,12 +1707,25 @@ object PassJournal {
 
     /** Explicit, read-only integrity check. Ordinary dashboard reads stay lazy. */
     internal fun verifyAllPages(context: Context): Boolean =
-        when (val outer = FileJournal.withSession(context) { session ->
-            val load = loadState(context, session)
-            load is Load.Ok && load.state.fin.verifyAll()
-        }) {
-            is FileJournal.SessionResult.Locked -> outer.value
-            is FileJournal.SessionResult.Unavailable -> false
+        Work.timed("verify-all-pages") {
+            when (val outer = FileJournal.withSession(context) { session ->
+                val load = loadState(context, session)
+                if (load !is Load.Ok) return@withSession false
+                val ok = load.state.fin.verifyAll(full = true)
+                if (!ok) return@withSession false
+                // The tree load only checks the page count eagerly; the explicit full scan
+                // also proves the exact on-disk page set equals the tree's page keys.
+                if (load.state.fin.isTree) {
+                    val names = when (val n = session.pageNames(load.generation)) {
+                        is FileJournal.Session.PageNames.Ok -> n.pages
+                        is FileJournal.Session.PageNames.Unreadable -> return@withSession false
+                    }
+                    names == load.state.fin.pageNumbers()
+                } else true
+            }) {
+                is FileJournal.SessionResult.Locked -> outer.value
+                is FileJournal.SessionResult.Unavailable -> false
+            }
         }
 
     fun dashboard(context: Context): Dashboard = Work.timed("dashboard") {
@@ -1757,8 +1799,9 @@ object PassJournal {
         // r60-B (G10): the unsaved MARK is resolved against the same complete evidence set —
         // a pass another context finalized (payload OR permanent digest) is recorded, so its
         // stale mark clears instead of rendering "recorded AND unsaved" at once.
-        val (unsaved, unsavedId) = if (st == null) {
-            // Keep any outstanding id for a later read. The UI already reports unavailable storage.
+        val (unsaved, unsavedId) = if (st == null || !st.dedupKnown || !st.historyKnown) {
+            // Incomplete evidence proves neither presence nor absence. Preserve the awaiting
+            // id for a later complete read instead of converting it into a definite loss.
             false to 0L
         } else {
             Remediation.unsavedFor(if (observed.markRecorded) mark else st.completed?.id)
@@ -1807,9 +1850,9 @@ object PassJournal {
     }
 
     /** ONE dashboard read of the journal; never re-probes. */
-    fun state(context: Context): State {
+    fun state(context: Context): State = Work.timed("state") {
         val d = dashboard(context)
-        return State(
+        State(
             completed = d.completed,
             completionState = d.completionState,
             start = d.start,
@@ -1898,14 +1941,21 @@ object PassJournal {
 
     /* ------------------------------------------------------------------ alert delivery */
 
-    fun alertStateId(context: Context): Long = snapshotOf(context)?.alertState ?: 0L
+    fun alertStateId(context: Context): Long = Work.timed("alert-state") {
+        snapshotOf(context)?.alertState ?: 0L
+    }
 
-    fun alertPostedId(context: Context): Long = snapshotOf(context)?.alertPosted ?: 0L
+    fun alertPostedId(context: Context): Long = Work.timed("alert-posted") {
+        snapshotOf(context)?.alertPosted ?: 0L
+    }
 
-    fun delivery(context: Context): Delivery = snapshotOf(context)?.delivery ?: Delivery()
+    fun delivery(context: Context): Delivery = Work.timed("delivery") {
+        snapshotOf(context)?.delivery ?: Delivery()
+    }
 
-    fun deliveryDiagnostic(context: Context): DeliveryDiagnostic? =
+    fun deliveryDiagnostic(context: Context): DeliveryDiagnostic? = Work.timed("delivery-diagnostic") {
         snapshotOf(context)?.deliveryDiagnostic
+    }
 
     sealed class DeliveryClaim {
         /** The publication may go ahead; the attempt is durably recorded. */
@@ -2074,30 +2124,30 @@ object PassJournal {
      * Recovery: an intended alert that was never (confirmably) posted. Bounded — a store whose
      * delivered-marker write keeps failing no longer retries the same alert forever.
      */
-    fun pendingAlert(context: Context): Completion? {
-        val st = trustedSnapshotOf(context) ?: return null
+    fun pendingAlert(context: Context): Completion? = Work.timed("pending-alert") {
+        val st = trustedSnapshotOf(context) ?: return@timed null
         // r60-A (G7): recovery is a claim boundary — complete history and dedup evidence are
         // REQUIRED. Separator-only or unknown history authorizes NO platform call at all.
-        if (!st.historyKnown || !st.dedupKnown) return null
+        if (!st.historyKnown || !st.dedupKnown) return@timed null
         // r61-B (H5): ambiguous/invalid historical delivery evidence is a DIAGNOSTIC, not a
         // recoverable delivery record; it authorizes no automatic publication.
-        if (st.deliveryDiagnostic != null) return null
-        val c = st.completed ?: return null
-        if (c.id <= st.alertPosted) return null
-        if (st.alertState <= 0L || deliveryRole(st, st.alertState) == null) return null
-        if (st.delivery.state != DeliveryState.NONE && st.delivery.id <= 0L) return null
+        if (st.deliveryDiagnostic != null) return@timed null
+        val c = st.completed ?: return@timed null
+        if (c.id <= st.alertPosted) return@timed null
+        if (st.alertState <= 0L || deliveryRole(st, st.alertState) == null) return@timed null
+        if (st.delivery.state != DeliveryState.NONE && st.delivery.id <= 0L) return@timed null
         val d = st.delivery
         if (d.state != DeliveryState.NONE) {
-            if (deliveryRole(st, d.id) == null) return null
-            if (d.id > c.id) return null          // a newer delivery owns the publication slot
+            if (deliveryRole(st, d.id) == null) return@timed null
+            if (d.id > c.id) return@timed null          // a newer delivery owns the publication slot
             if (d.id == c.id) {
-                if (!d.pending) return null
-                return if (d.attempts >= MAX_DELIVERY_ATTEMPTS) null else c
+                if (!d.pending) return@timed null
+                return@timed if (d.attempts >= MAX_DELIVERY_ATTEMPTS) null else c
             }
         }
         // No delivery state for this completion (or an older pending one): the persisted alert
         // intent still has to be posted, as long as the claim agrees it is not superseded.
-        return if (st.alertState > st.alertPosted) c else null
+        return@timed if (st.alertState > st.alertPosted) c else null
     }
 
     /**
@@ -2106,7 +2156,10 @@ object PassJournal {
      * non-superseded attempt — the publication fence calls this immediately before handing
      * the notification to the platform.
      */
-    internal fun deliveryStillAuthorized(context: Context, id: Long): Boolean {
+    internal fun deliveryStillAuthorized(context: Context, id: Long): Boolean =
+        Work.timed("delivery-auth") { deliveryStillAuthorizedImpl(context, id) }
+
+    private fun deliveryStillAuthorizedImpl(context: Context, id: Long): Boolean {
         if (id <= 0L) return true                     // identity-less diagnostic: no state
         val st = trustedSnapshotOf(context) ?: return false
         if (!st.historyKnown || !st.dedupKnown) return false
@@ -2162,13 +2215,20 @@ object PassJournal {
         // r58-B (E12): which fin PAGES this transaction must (re)write — a sha256 comparison
         // against the shas the state was read from, O(number of pages). A migrated predecessor
         // record (or the flat pre-r59 layout) writes every populated page once: there is no
-        // generation to link the unchanged ones from.
+        // generation to link the unchanged ones from. A packed tree only rewrites its changed
+        // page (the metadata tree is rewritten as one bounded extra file).
         val forceAll = load.migratedFromBlob || load.generation == null
         val pageWrites = pageChanges(load.pageShas, next.fin, forceAll)
         val encoded = encode(next, next.fin.manifest())
         val shas = next.fin.shaByPage()
+        val indexMarker = if (next.fin.isTree) next.fin.manifest() else null
+        val extraFiles = LinkedHashMap<String, String>()
+        next.fin.pendingTreeBytes?.let {
+            extraFiles[FIN_TREE_FILE] = String(it, Charsets.US_ASCII)
+        }
         // r59-A (F1/F2): ONE generation is staged and published by ONE atomic rename.
-        return when (val w = session.commit(encoded, pageWrites, shas, load.generation)) {
+        return when (val w = session.commit(encoded, pageWrites, shas, load.generation,
+            indexMarker, extraFiles, next.fin.pageCounts())) {
             is FileJournal.Write.Saved -> {
                 mirrorLegacyCopies(context, next)
                 releaseConcludedHandles(context, session.dir, load.state, next)
@@ -2207,6 +2267,17 @@ object PassJournal {
         forceAll: Boolean
     ): Map<Int, String> {
         val writes = LinkedHashMap<Int, String>()
+        if (next.isTree) {
+            val candidates = if (forceAll) next.pageNumbers() else next.dirtyPages()
+            for (page in candidates.sorted()) {
+                val nextSha = next.pageSha(page)
+                val prevSha = currentShas[page]
+                if (nextSha != null && (forceAll || nextSha != prevSha)) {
+                    writes[page] = next.pagePayload(page)!!
+                }
+            }
+            return writes
+        }
         for (page in next.pageNumbers().toSortedSet()) {
             val nextSha = next.pageSha(page)
             val prevSha = currentShas[page]
@@ -2408,7 +2479,10 @@ object PassJournal {
         val generation: Long,
         val imageSha: String,
         /** page → sha256 (content hashes; the manifest inside the image carries the entries). */
-        val pageShas: Map<Int, String>
+        val pageShas: Map<Int, String>,
+        /** r61-D (H13): bounded packed-tree root/count for a large page set; null = inline. */
+        val indexRoot: String? = null,
+        val indexCount: Int = 0
     )
 
     private fun parseWitness(text: String, raw: ByteArray = text.toByteArray(Charsets.UTF_8)): Witness? {
@@ -2438,21 +2512,35 @@ object PassJournal {
         if (revision != generation) return null
         val imageSha = lines[3].removePrefix("image=")
         if (!SHA256_HEX.matches(imageSha)) return null
+        var indexRoot: String? = null
+        var indexCount = 0
         val pageShas = LinkedHashMap<Int, String>()
-        for (line in lines.subList(4, lines.size - 1)) {
-            if (!line.startsWith("page=")) return null
-            val rest = line.removePrefix("page=")
+        val bodyLines = lines.subList(4, lines.size - 1)
+        if (bodyLines.size == 1 && bodyLines[0].startsWith("index=")) {
+            val rest = bodyLines[0].removePrefix("index=")
             val j = rest.indexOf(':')
             if (j <= 0 || rest.indexOf(':', j + 1) >= 0) return null
-            val pageRaw = rest.substring(0, j)
-            val page = canonicalUnsignedInt(pageRaw)?.takeIf { it >= 0 } ?: return null
-            val sha = rest.substring(j + 1)
-            if (!SHA256_HEX.matches(sha)) return null
-            val prev = pageShas.keys.lastOrNull()
-            if (prev != null && page <= prev) return null
-            pageShas[page] = sha
+            val root = rest.substring(0, j)
+            if (!SHA256_HEX.matches(root)) return null
+            val cnt = canonicalUnsignedInt(rest.substring(j + 1))?.takeIf { it > 0 } ?: return null
+            indexRoot = root
+            indexCount = cnt
+        } else {
+            for (line in bodyLines) {
+                if (!line.startsWith("page=")) return null
+                val rest = line.removePrefix("page=")
+                val j = rest.indexOf(':')
+                if (j <= 0 || rest.indexOf(':', j + 1) >= 0) return null
+                val pageRaw = rest.substring(0, j)
+                val page = canonicalUnsignedInt(pageRaw)?.takeIf { it >= 0 } ?: return null
+                val sha = rest.substring(j + 1)
+                if (!SHA256_HEX.matches(sha)) return null
+                val prev = pageShas.keys.lastOrNull()
+                if (prev != null && page <= prev) return null
+                pageShas[page] = sha
+            }
         }
-        return Witness(generation, imageSha, pageShas)
+        return Witness(generation, imageSha, pageShas, indexRoot, indexCount)
     }
 
     /**
@@ -2473,44 +2561,60 @@ object PassJournal {
             is Parsed.Ok -> parsed.result
             is Parsed.Bad -> return Load.Invalid(parsed.reason)
         }
-        val manifests = rec.finPages                      // "page:entries:sha256" triples
+        val manifests = rec.finPages                      // "page:entries:sha256" triples or @root:count
         val manifestByPage = LinkedHashMap<Int, Pair<Int, String>>()
+        val treeMarker = if (manifests.size == 1) FinTree.parseMarker(manifests[0]) else null
+        if (manifests.size == 1 && manifests[0].startsWith("@") && treeMarker == null) {
+            return Load.Invalid("fin tree marker")
+        }
+        if (treeMarker != null && predecessorOwnership) return Load.Invalid("predecessor fin tree marker")
         var totalEntries = 0L
         var previousPage: Int? = null
-        for (m in manifests) {
-            val parts = m.split(':')
-            // r60-B (G8): EXACT arity — page:entries:sha256 and nothing else.
-            if (parts.size != 3) return Load.Invalid("fin manifest arity")
-            val page = canonicalUnsignedInt(parts.getOrNull(0))
-            // r61-C: legacy modulo-32 shards predate the block-page cap and may carry more
-            // than FIN_PAGE_MAX entries; only the new block pages are bounded by it.
-            val countLimit = if (predecessorOwnership) Int.MAX_VALUE else FIN_PAGE_MAX
-            val count = canonicalUnsignedInt(parts.getOrNull(1))
-                ?.takeIf { it in 0..countLimit }
-            val sha = parts.getOrNull(2)
-            if (page == null || count == null ||
-                sha.isNullOrEmpty() || !SHA256_HEX.matches(sha)
-            ) {
-                return Load.Invalid("fin manifest")
+        if (treeMarker == null) {
+            for (m in manifests) {
+                val parts = m.split(':')
+                // r60-B (G8): EXACT arity — page:entries:sha256 and nothing else.
+                if (parts.size != 3) return Load.Invalid("fin manifest arity")
+                val page = canonicalUnsignedInt(parts.getOrNull(0))
+                // r61-C: legacy modulo-32 shards predate the block-page cap and may carry more
+                // than FIN_PAGE_MAX entries; only the new block pages are bounded by it.
+                val countLimit = if (predecessorOwnership) Int.MAX_VALUE else FIN_PAGE_MAX
+                val count = canonicalUnsignedInt(parts.getOrNull(1))
+                    ?.takeIf { it in 0..countLimit }
+                val sha = parts.getOrNull(2)
+                if (page == null || count == null ||
+                    sha.isNullOrEmpty() || !SHA256_HEX.matches(sha)
+                ) {
+                    return Load.Invalid("fin manifest")
+                }
+                if (previousPage != null && page <= previousPage) {
+                    return Load.Invalid("fin manifest order")
+                }
+                previousPage = page
+                if (manifestByPage.containsKey(page)) return Load.Invalid("fin manifest duplicate")
+                manifestByPage[page] = count to sha
+                totalEntries += count.toLong()
+                if (totalEntries > Int.MAX_VALUE.toLong()) return Load.Invalid("fin manifest total")
             }
-            if (previousPage != null && page <= previousPage) {
-                return Load.Invalid("fin manifest order")
+            // r59-A (F2): the witness and the image manifest must vouch for the SAME pages — a
+            // completed image beside a witness that names another generation (or other bytes) is
+            // contradictory evidence, not a preference.
+            if (witness != null) {
+                if (witness.indexRoot != null) {
+                    return Load.Invalid("witness index beside inline manifest")
+                }
+                val manifestShas = manifestByPage.mapValues { it.value.second }
+                if (witness.pageShas != manifestShas) {
+                    return Load.Invalid("image manifest does not match the witness")
+                }
             }
-            previousPage = page
-            if (manifestByPage.containsKey(page)) return Load.Invalid("fin manifest duplicate")
-            manifestByPage[page] = count to sha
-            totalEntries += count.toLong()
-            if (totalEntries > Int.MAX_VALUE.toLong()) return Load.Invalid("fin manifest total")
+        } else if (witness != null) {
+            if (witness.indexRoot != treeMarker.first || witness.indexCount != treeMarker.second) {
+                return Load.Invalid("image fin tree does not match the witness")
+            }
         }
-        // r59-A (F2): the witness and the image manifest must vouch for the SAME pages — a
-        // completed image beside a witness that names another generation (or other bytes) is
-        // contradictory evidence, not a preference.
-        if (witness != null) {
-            val manifestShas = manifestByPage.mapValues { it.value.second }
-            if (witness.pageShas != manifestShas) {
-                return Load.Invalid("image manifest does not match the witness")
-            }
-        }
+        val genDir = generation?.let { session.generationDir(it) }
+        val trust = genDir?.let { PageTrust.of(it) }
         val predecessorEntries = LinkedHashMap<Long, String>()
         val pageShas = HashMap<Int, String>()
         if (!predecessorOwnership) {
@@ -2520,7 +2624,7 @@ object PassJournal {
             // uniqueness, digest grammar). The whole-generation relations stay eager: the
             // witness vouches for exactly this page set (above) and the on-disk page names must
             // equal the manifest (below). A corrupt page refuses the first op that names it.
-            pageShas.putAll(manifestByPage.mapValues { it.value.second })
+            if (treeMarker == null) pageShas.putAll(manifestByPage.mapValues { it.value.second })
         } else {
             // r61-C (H7): the known v1 predecessor format (414152b) owns pages EXCLUSIVELY by
             // modulo-32. No separate historical v1 block-ownership format exists — block pages
@@ -2572,17 +2676,33 @@ object PassJournal {
             is FileJournal.Session.PageNames.Unreadable -> return Load.Unreadable
             is FileJournal.Session.PageNames.Ok -> l.pages
         }
-        if (names != manifestByPage.keys) {
-            return Load.Invalid("fin page set does not match manifest")
+        if (treeMarker == null) {
+            if (names != manifestByPage.keys) {
+                return Load.Invalid("fin page set does not match manifest")
+            }
+        } else {
+            if (names.size != treeMarker.second) {
+                return Load.Invalid("fin page set does not match manifest size")
+            }
         }
         // r60-B (G13): the bounded index is built from the VERIFIED manifest; each page is
         // loaded and re-verified only when an operation actually names it.
         val fin = if (predecessorOwnership) {
             FinIndex.of(predecessorEntries.map { (id, digest) -> id to digest })
-        } else {
-            FinIndex.fromManifest(manifestByPage) { page ->
-                loadVerifiedFinPage(session, generation!!, page, manifestByPage.getValue(page))
+        } else if (treeMarker != null) {
+            val dir = genDir ?: return Load.Invalid("fin tree without a generation")
+            val tree = try {
+                FinTree.load(File(dir, FIN_TREE_FILE), treeMarker.first, treeMarker.second)
+            } catch (_: FinPageCorrupt) {
+                return Load.Invalid("fin tree file missing or corrupt")
             }
+            FinIndex.fromTree(tree, { page, count, sha ->
+                loadVerifiedFinPage(session, generation!!, page, count to sha)
+            }, trust = trust)
+        } else {
+            FinIndex.fromManifest(manifestByPage, { page ->
+                loadVerifiedFinPage(session, generation!!, page, manifestByPage.getValue(page))
+            }, trust = trust)
         }
         val state = rec.state.copy(fin = fin)
         // r59-A (F5): ONE validator, run here before Load.Ok and again before every commit.
@@ -4074,8 +4194,68 @@ internal class FinPageCorrupt(reason: String) : IllegalStateException(reason)
 
 internal class FinIndex private constructor(
     private val pages: Map<Int, Page>,
-    val size: Int
+    val size: Int,
+    private val tree: FinTree? = null,
+    private val treeLoader: ((Int, Int, String) -> Pair<List<Pair<Long, String>>, String>)? = null,
+    private val trust: PageTrust? = null,
+    private val dirty: Set<Int> = emptySet()
 ) {
+    val isTree: Boolean get() = tree != null
+    val pendingTreeBytes: ByteArray? get() = tree?.pendingBytes
+    fun dirtyPages(): Set<Int> = dirty
+    fun pageCounts(): Map<Int, Int> {
+        if (tree != null) {
+            val out = HashMap<Int, Int>()
+            for (d in tree.allDescriptors()) out[d.first] = d.second
+            for ((page, p) in pages) out[page] = if (p.eager) p.entries.size else p.declaredCount
+            return out
+        }
+        return pages.mapValues { it.value.declaredCount }
+    }
+    private val treePages = HashMap<Int, Page>()
+
+    private fun pageFor(shard: Int): Page? {
+        pages[shard]?.let { return it }
+        synchronized(treePages) {
+            treePages[shard]?.let { return it }
+        }
+        val t = tree ?: return null
+        val desc = t.descriptor(shard) ?: return null
+        val loader = treeLoader ?: return null
+        val page = Page(desc.first, desc.second, eager = false) {
+            loader(shard, desc.first, desc.second)
+        }
+        synchronized(treePages) { treePages[shard] = page }
+        return page
+    }
+
+    private fun verifyAllFull(): Boolean {
+        return try {
+        if (tree != null) {
+            val descs = tree.allDescriptors()
+            if (descs.size != size) return false
+            for ((shard, count, _) in descs) {
+                if (count > PassJournal.FIN_PAGE_MAX) return false
+                val page = pageFor(shard) ?: return false
+                if (page.entries.size != count) return false
+                if (page.entries.any { PassJournal.finShardOf(it.first) != shard }) return false
+            }
+            for ((shard, page) in pages) {
+                if (page.entries.size > PassJournal.FIN_PAGE_MAX) return false
+                if (page.entries.any { PassJournal.finShardOf(it.first) != shard }) return false
+            }
+            true
+        } else {
+            pages.all { (shard, page) ->
+                page.declaredCount <= PassJournal.FIN_PAGE_MAX &&
+                    page.entries.size == page.declaredCount &&
+                    page.entries.all { PassJournal.finShardOf(it.first) == shard }
+            }
+        }
+    } catch (t: Throwable) {
+        false
+    }
+    }
     /**
      * One shard: its DECLARED entry count and sha256 come from the verified manifest; the
      * entries and payload materialize on FIRST ACCESS ONLY (r60-B, G13).
@@ -4131,7 +4311,8 @@ internal class FinIndex private constructor(
     }
 
     fun get(id: Long): String? {
-        val page = pages[PassJournal.finShardOf(id)] ?: return null
+        val shard = PassJournal.finShardOf(id)
+        val page = pageFor(shard) ?: return null
         var lo = 0
         var hi = page.entries.size - 1
         while (lo <= hi) {
@@ -4150,12 +4331,44 @@ internal class FinIndex private constructor(
 
     /** Only the HIGHEST page can hold the highest id, so this reads at most one page. */
     val lastId: Long
-        get() = pages.keys.maxOrNull()?.let { pages.getValue(it).entries.last().first } ?: 0L
+        get() {
+            if (tree != null) {
+                val last = tree.lastDescriptor()
+                pages[last.first]?.let { p ->
+                    return p.entries.lastOrNull()?.first ?: 0L
+                }
+                return pageFor(last.first)?.entries?.lastOrNull()?.first ?: 0L
+            }
+            return pages.keys.maxOrNull()?.let { pages.getValue(it).entries.last().first } ?: 0L
+        }
 
-    val isEmpty: Boolean get() = pages.isEmpty()
+    val isEmpty: Boolean get() = size == 0
     fun with(id: Long, digest: String): FinIndex {
         if (get(id) == digest) return this
         val shard = PassJournal.finShardOf(id)
+        if (tree != null) {
+            val descs = tree.allDescriptors()
+            val idx = descs.indexOfFirst { it.first == shard }
+            val prevEntries = if (idx >= 0) pageFor(shard)?.entries ?: emptyList() else emptyList()
+            val next = ArrayList<Pair<Long, String>>(prevEntries.size + 1)
+            var placed = false
+            for (e in prevEntries) {
+                if (e.first == id) { next.add(id to digest); placed = true }
+                else {
+                    if (!placed && e.first > id) { next.add(id to digest); placed = true }
+                    next.add(e)
+                }
+            }
+            if (!placed) next.add(id to digest)
+            val page = Page.eager(next)
+            val nextDescs = descs.toMutableList()
+            val newDesc = Triple(shard, next.size, page.sha)
+            if (idx >= 0) nextDescs[idx] = newDesc
+            else { nextDescs.add(newDesc); nextDescs.sortBy { it.first } }
+            val newTree = FinTree.fromDescriptors(nextDescs)
+            return FinIndex(mapOf(shard to page), if (idx >= 0) size else size + 1,
+                newTree, treeLoader, trust, dirty + shard)
+        }
         val prev = pages[shard]
         val replaced = prev != null && prev.entries.any { it.first == id }
         // r60-B (G13): a NEW page is materialized (and hashed) ONCE, not twice.
@@ -4163,34 +4376,95 @@ internal class FinIndex private constructor(
         val next = HashMap<Int, Page>(pages.size + 1)
         next.putAll(pages)
         next[shard] = page
-        return FinIndex(next, if (replaced) size else size + 1)
+        return FinIndex(next, if (replaced) size else size + 1, trust = trust,
+            dirty = dirty + shard)
     }
 
-    fun pageNumbers(): Set<Int> = pages.keys
+    fun pageNumbers(): Set<Int> =
+        if (tree != null) tree.allDescriptors().mapTo(HashSet()) { it.first } + pages.keys
+        else pages.keys
 
-    fun pagePayload(page: Int): String? = pages[page]?.payload
+    fun pagePayload(page: Int): String? {
+        if (tree != null) {
+            pages[page]?.let { return it.payload }
+            return pageFor(page)?.payload ?: return null
+        }
+        return pages[page]?.payload
+    }
 
-    fun pageSha(page: Int): String? = pages[page]?.sha
+    fun pageSha(page: Int): String? {
+        if (tree != null) {
+            pages[page]?.let { return it.sha }
+            return tree.descriptor(page)?.second
+        }
+        return pages[page]?.sha
+    }
 
     /** r59-A (F1): every page's content digest — straight from the verified manifest. */
-    fun shaByPage(): Map<Int, String> = pages.mapValues { it.value.sha }
+    fun shaByPage(): Map<Int, String> {
+        if (tree != null) {
+            val out = HashMap<Int, String>()
+            for (d in tree.allDescriptors()) out[d.first] = d.third
+            for ((page, p) in pages) out[page] = p.sha
+            return out
+        }
+        return pages.mapValues { it.value.sha }
+    }
 
     /**
      * r60-B (G13): the FULL integrity scan, separated from the bounded hot-path lookups.
      * Materializing every page re-verifies its sha, count, ownership, uniqueness and digests;
      * anything less refuses the caller. Hot paths never pay for this.
+     *
+     * r61-D (H13): [full] = false is the bounded trust check — declarations and page-stat
+     * identity against the authenticated `finstat` sidecar; any disagreement materializes and
+     * hash-verifies that page. A hand-authored generation without the sidecar falls back to
+     * the full scan, so corruption detection is retained.
      */
-    fun verifyAll(): Boolean = try {
-        pages.all { (shard, page) ->
-            page.declaredCount <= PassJournal.FIN_PAGE_MAX &&
-                page.entries.all { PassJournal.finShardOf(it.first) == shard }
+    fun verifyAll(full: Boolean = true): Boolean {
+        if (full) return verifyAllFull()
+        val t = trust ?: return verifyAllFull()
+        return try {
+            val map = t.load() ?: return verifyAllFull()
+            if (tree != null) {
+                for (d in tree.allDescriptors()) {
+                    if (d.second > PassJournal.FIN_PAGE_MAX) return false
+                    if (!t.matches(d.first, d.second, d.third)) {
+                        val page = pageFor(d.first) ?: return false
+                        if (page.entries.size != d.second) return false
+                        if (page.entries.any { PassJournal.finShardOf(it.first) != d.first }) return false
+                    }
+                }
+                for ((shard, page) in pages) {
+                    if (page.entries.size > PassJournal.FIN_PAGE_MAX) return false
+                    if (page.entries.any { PassJournal.finShardOf(it.first) != shard }) return false
+                }
+                true
+            } else {
+                for ((shard, page) in pages) {
+                    if (page.declaredCount > PassJournal.FIN_PAGE_MAX) return false
+                    if (page.eager) {
+                        if (page.entries.size != page.declaredCount) return false
+                        if (page.entries.any { PassJournal.finShardOf(it.first) != shard }) return false
+                        continue
+                    }
+                    if (!t.matches(shard, page.declaredCount, page.sha)) {
+                        val entries = page.entries
+                        if (entries.size != page.declaredCount) return false
+                        if (entries.any { PassJournal.finShardOf(it.first) != shard }) return false
+                    }
+                }
+                true
+            }
+        } catch (e: Throwable) {
+            false
         }
-    } catch (t: Throwable) {
-        false
     }
 
     fun entries(): Sequence<Pair<Long, String>> =
-        pages.keys.sorted().asSequence().flatMap { pages.getValue(it).entries.asSequence() }
+        if (tree != null) tree.allDescriptors().asSequence().flatMap { d ->
+            pageFor(d.first)?.entries?.asSequence() ?: emptySequence()
+        } else pages.keys.sorted().asSequence().flatMap { pages.getValue(it).entries.asSequence() }
 
     /** r61-A (H3): entries of pages whose materializer is already in memory (migration). */
     fun eagerEntriesWithPage(): Sequence<Triple<Int, Long, String>> =
@@ -4201,9 +4475,12 @@ internal class FinIndex private constructor(
     /**
      * The integrity manifest carried INSIDE the image (E6): `page:entries:sha256` per populated
      * page, ascending. Declared counts and shas are manifest data — O(pages), ZERO page reads.
+     *
+     * r61-D (H13): a large page set serializes as the bounded `@root:count` marker.
      */
     fun manifest(): String =
-        pages.keys.sorted().joinToString(";") { k ->
+        if (tree != null) FinTree.marker(tree.root, tree.count)
+        else pages.keys.sorted().joinToString(";") { k ->
             val p = pages.getValue(k)
             "$k:${p.declaredCount}:${p.sha}"
         }
@@ -4217,7 +4494,7 @@ internal class FinIndex private constructor(
          */
         internal val pageHashes = java.util.concurrent.atomic.AtomicLong()
 
-        fun of(entries: Iterable<Pair<Long, String>>): FinIndex {
+        fun of(entries: Iterable<Pair<Long, String>>, trust: PageTrust? = null): FinIndex {
             val byShard = TreeMap<Int, MutableList<Pair<Long, String>>>()
             for ((id, digest) in entries) {
                 byShard.getOrPut(PassJournal.finShardOf(id)) { mutableListOf() }.add(id to digest)
@@ -4230,7 +4507,7 @@ internal class FinIndex private constructor(
                 pages[shard] = Page.eager(list)
                 n += list.size
             }
-            return FinIndex(pages, n)
+            return FinIndex(pages, n, trust = trust)
         }
 
         /** Build straight from verified page payloads (legacy callers). */
@@ -4251,7 +4528,8 @@ internal class FinIndex private constructor(
         fun fromParsedPages(
             parsedPages: Map<Int, List<Pair<Long, String>>>,
             payloads: Map<Int, String>,
-            shas: Map<Int, String>
+            shas: Map<Int, String>,
+            trust: PageTrust? = null
         ): FinIndex {
             val pages = HashMap<Int, Page>(parsedPages.size)
             var n = 0
@@ -4266,7 +4544,7 @@ internal class FinIndex private constructor(
                 pages[shard] = Page(list.size, sha, eager = true) { list to payload }
                 n += list.size
             }
-            return FinIndex(pages, n)
+            return FinIndex(pages, n, trust = trust)
         }
 
         /**
@@ -4276,7 +4554,8 @@ internal class FinIndex private constructor(
          */
         fun fromManifest(
             manifest: Map<Int, Pair<Int, String>>,
-            loader: (Int) -> Pair<List<Pair<Long, String>>, String>
+            loader: (Int) -> Pair<List<Pair<Long, String>>, String>,
+            trust: PageTrust? = null
         ): FinIndex {
             val pages = HashMap<Int, Page>(manifest.size)
             var n = 0
@@ -4284,7 +4563,15 @@ internal class FinIndex private constructor(
                 pages[shard] = Page(declared.first, declared.second, eager = false) { loader(shard) }
                 n += declared.first
             }
-            return FinIndex(pages, n)
+            return FinIndex(pages, n, trust = trust)
         }
+
+        /** r61-D (H13): an index backed by the authenticated packed tree, loaded lazily. */
+        fun fromTree(
+            tree: FinTree,
+            loader: (Int, Int, String) -> Pair<List<Pair<Long, String>>, String>,
+            trust: PageTrust? = null,
+            dirty: Set<Int> = emptySet()
+        ): FinIndex = FinIndex(emptyMap(), tree.count, tree, loader, trust, dirty)
     }
 }

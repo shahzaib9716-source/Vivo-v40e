@@ -400,12 +400,20 @@ class R56AJournalCorrectnessTest {
         c.prefs.data[EventLog.KEY] = garbage
         Settings.Secure.masterRow = 0                  // the pass would earn credit
 
-        val report = Remediation.run(c, "ring-junk", force = true)!!.report!!
+        // r61-D (H12): incomplete identity/history evidence is explicit Unavailable, never a
+        // Completed report carrying the incoming outcome as if absence were proven.
+        val result = Remediation.run(c, "ring-junk", force = true)
+        assertTrue("incomplete history is structurally unavailable: $result",
+            result is Remediation.PassResult.Unavailable)
+        assertNull("no incoming/saved report is invented", result.report)
+        assertNull("no frozen report is invented", Remediation.lastPassReport)
+        assertTrue("the unresolved pass identity is retained", Remediation.statusPassId > 0L)
 
-        assertEquals("uninterpretable legacy history blocks the credit: saved=${report.saved}",
-            false, report.saved)
         assertEquals("the raw blob was preserved, not overwritten", garbage, c.prefs.data[EventLog.KEY])
         assertEquals("no credit was taken", 0, PassJournal.state(c).fixCount)
+        val dash = PassJournal.dashboard(c)
+        assertFalse("incomplete evidence stays neutral instead of declaring loss", dash.unsaved)
+        assertEquals("an unresolved read has no definite unsaved identity", 0L, dash.unsavedPassId)
     }
 
     /* ================================================================== RM6 */
