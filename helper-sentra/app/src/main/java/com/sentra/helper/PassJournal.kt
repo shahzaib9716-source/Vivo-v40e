@@ -2225,11 +2225,12 @@ object PassJournal {
      */
     private fun commit(context: Context, session: FileJournal.Session, load: Load.Ok, next: Snap): Tx {
         // r61-C (H10): a known-invalid page can never be carried into a new (Saved) generation.
+        val sameFin = next.fin === load.state.fin
         if (!trustPages(load.state)) {
             Log.w(TAG, "commit refused: existing fin page evidence invalid")
             return Tx.Rejected
         }
-        if (!trustPages(next)) {
+        if (!sameFin && !trustPages(next)) {
             Log.w(TAG, "commit refused: candidate fin page evidence invalid")
             return Tx.Rejected
         }
@@ -2251,8 +2252,30 @@ object PassJournal {
         val shas = next.fin.shaByPage()
         val indexMarker = if (next.fin.isTree) next.fin.manifest() else null
         val extraFiles = LinkedHashMap<String, String>()
-        next.fin.pendingTreeBytes?.let {
-            extraFiles[FIN_TREE_FILE] = String(it, Charsets.US_ASCII)
+        if (next.fin.isTree) {
+            // r62-B: every packed transaction must publish matching finmeta — including
+            // metadata-only commits of a loaded unchanged tree (the session carries the
+            // source generation's authenticated bytes) and unrelated history/claim/ack writes.
+            val rootCount = next.fin.treeRootCount()
+            val marker = next.fin.manifest()
+            if (rootCount == null ||
+                marker != FinTree.marker(rootCount.first, rootCount.second) ||
+                FinTree.parseMarker(marker) == null
+            ) {
+                Log.w(TAG, "candidate refused: packed fin tree marker inconsistent")
+                return Tx.Rejected
+            }
+            val bytes = next.fin.pendingTreeBytes
+            if (bytes != null) {
+                if (!FinTree.bytesMatch(bytes, rootCount.first, rootCount.second)) {
+                    Log.w(TAG, "candidate refused: packed finmeta bytes inconsistent")
+                    return Tx.Rejected
+                }
+                extraFiles[FIN_TREE_FILE] = String(bytes, Charsets.US_ASCII)
+            } else if (load.generation == null) {
+                Log.w(TAG, "candidate refused: packed finmeta has no source generation")
+                return Tx.Rejected
+            }
         }
         // r59-A (F1/F2): ONE generation is staged and published by ONE atomic rename.
         return when (val w = session.commit(encoded, pageWrites, shas, load.generation,
@@ -3116,7 +3139,7 @@ object PassJournal {
     // is not a "shorter sha256", it is an unknown encoding and therefore invalid evidence.
     private val DIGEST_LEGACY = Regex("^[0-9a-f]{16}$")
 
-    private fun digestValid(digest: String): Boolean =
+    internal fun digestValid(digest: String): Boolean =
         DIGEST_CANONICAL.matches(digest) || DIGEST_LEGACY.matches(digest)
 
     /**
@@ -4228,14 +4251,26 @@ internal class FinPageCorrupt(reason: String) : IllegalStateException(reason)
 
 internal class FinIndex private constructor(
     private val pages: Map<Int, Page>,
-    val size: Int,
+    initialSize: Int,
     private val tree: FinTree? = null,
     private val treeLoader: ((Int, Int, String) -> Pair<List<Pair<Long, String>>, String>)? = null,
     private val trust: PageTrust? = null,
-    private val dirty: Set<Int> = emptySet()
+    private val dirty: Set<Int> = emptySet(),
+    private val inheritedSource: FinIndex? = null
 ) {
+    private var cachedSize: Int = initialSize
+    private var sizeResolved: Boolean = initialSize >= 0
+    val size: Int get() {
+        if (!sizeResolved) {
+            cachedSize = tree?.allDescriptors()?.sumOf { it.second } ?: 0
+            sizeResolved = true
+        }
+        return cachedSize
+    }
     val isTree: Boolean get() = tree != null
     val pendingTreeBytes: ByteArray? get() = tree?.pendingBytes
+    fun treeRootCount(): Pair<String, Int>? = tree?.let { it.root to it.count }
+    fun treeBytesForCommit(): ByteArray? = tree?.bytesForCommit()
     fun dirtyPages(): Set<Int> = dirty
     fun pageCounts(): Map<Int, Int> {
         if (tree != null) {
@@ -4247,6 +4282,9 @@ internal class FinIndex private constructor(
         return pages.mapValues { it.value.declaredCount }
     }
     private val treePages = HashMap<Int, Page>()
+
+    @Volatile
+    private var verifiedOnce: Boolean = false
 
     private fun pageFor(shard: Int): Page? {
         pages[shard]?.let { return it }
@@ -4263,43 +4301,145 @@ internal class FinIndex private constructor(
         return page
     }
 
+    private fun entriesSemanticsValid(
+        shard: Int,
+        entries: List<Pair<Long, String>>,
+        count: Int
+    ): Boolean {
+        if (count < 0 || count > PassJournal.FIN_PAGE_MAX) return false
+        if (entries.size != count) return false
+        var prev = 0L
+        for ((id, digest) in entries) {
+            if (id <= 0L || id > PassJournal.MAX_FIN_ID) return false
+            if (id <= prev) return false
+            if (PassJournal.finShardOf(id) != shard) return false
+            if (!PassJournal.digestValid(digest)) return false
+            prev = id
+        }
+        return true
+    }
+
+    private fun verifySidecar(declared: Map<Int, Pair<Int, String>>): Boolean {
+        val t = trust ?: return true
+        val map = t.load() ?: return false
+        val eagerShards = pages.filterValues { it.eager }.keys
+        val expected = declared.keys.filter { it !in eagerShards }.toSet()
+        val actual = map.keys.filter { it !in eagerShards }.toSet()
+        if (expected != actual) return false
+        for (shard in expected) {
+            val e = map.getValue(shard)
+            val d = declared.getValue(shard)
+            if (e.count != d.first || e.sha != d.second) return false
+            if (!t.statConsistent(shard, e)) return false
+        }
+        return true
+    }
+
+    internal var lastVerifyFailure: String? = null
+
     private fun verifyAllFull(): Boolean {
+        lastVerifyFailure = null
+        fun fail(why: String): Boolean { lastVerifyFailure = why; return false }
         return try {
-        if (tree != null) {
-            val descs = tree.allDescriptors()
-            if (descs.size != size) return false
-            for ((shard, count, _) in descs) {
-                if (count > PassJournal.FIN_PAGE_MAX) return false
-                val page = pageFor(shard) ?: return false
-                if (page.entries.size != count) return false
-                if (page.entries.any { PassJournal.finShardOf(it.first) != shard }) return false
+            if (tree != null) {
+                val descs = tree.allDescriptors()
+                if (descs.size != tree.count) return fail("page count ${descs.size} != ${tree.count}")
+                if (descs.sumOf { it.second } != size) return fail("entry count != $size")
+                val byShard = HashMap<Int, Pair<Int, String>>(descs.size)
+                for (d in descs) {
+                    if (d.second < 0 || d.second > PassJournal.FIN_PAGE_MAX) return fail("desc count")
+                    byShard[d.first] = d.second to d.third
+                }
+                if (!verifySidecar(byShard)) return fail("sidecar")
+                for ((shard, declared) in byShard) {
+                    val page = pageFor(shard) ?: return fail("missing page $shard")
+                    val entries = page.entries
+                    if (!entriesSemanticsValid(shard, entries, declared.first)) return fail("semantics $shard/${declared.first}")
+                    if (page.sha != declared.second) return fail("sha mismatch $shard")
+                    if (page.eager && FileJournal.sha256Hex(page.payload) != page.sha) return fail("payload $shard")
+                }
+                for ((shard, page) in pages) {
+                    if (!byShard.containsKey(shard)) return fail("extra page $shard")
+                    if (page.eager && FileJournal.sha256Hex(page.payload) != page.sha) return fail("payload extra $shard")
+                }
+                true
+            } else {
+                val declared = pages.mapValues { it.value.declaredCount to it.value.sha }
+                if (!verifySidecar(declared)) return fail("sidecar inline")
+                for ((shard, page) in pages) {
+                    val entries = page.entries
+                    if (!entriesSemanticsValid(shard, entries, page.declaredCount)) return fail("semantics inline $shard")
+                    if (FileJournal.sha256Hex(page.payload) != page.sha) return fail("payload inline $shard")
+                }
+                true
             }
-            for ((shard, page) in pages) {
-                if (page.entries.size > PassJournal.FIN_PAGE_MAX) return false
-                if (page.entries.any { PassJournal.finShardOf(it.first) != shard }) return false
+        } catch (t: Throwable) {
+            fail("exception ${t.message}")
+        }
+    }
+
+    private fun verifyOverlayOnly(): Boolean {
+        return try {
+            val t = tree
+            if (t != null) {
+                // Source descriptors were verified by the inherited source; check the new
+                // overridden descriptors against the tree's authenticated root.
+                for (d in t.allDescriptors()) {
+                    if (d.second < 0 || d.second > PassJournal.FIN_PAGE_MAX) return false
+                    if (pages.containsKey(d.first)) {
+                        val page = pages.getValue(d.first)
+                        if (!entriesSemanticsValid(d.first, page.entries, d.second)) return false
+                        if (page.sha != d.third) return false
+                        if (page.eager && FileJournal.sha256Hex(page.payload) != page.sha) {
+                            return false
+                        }
+                    }
+                }
+                for ((shard, page) in pages) {
+                    if (page.eager) {
+                        if (!entriesSemanticsValid(shard, page.entries, page.declaredCount)) {
+                            return false
+                        }
+                        if (FileJournal.sha256Hex(page.payload) != page.sha) return false
+                    }
+                }
+            } else {
+                for ((shard, page) in pages) {
+                    if (!page.eager) continue
+                    if (!entriesSemanticsValid(shard, page.entries, page.declaredCount)) {
+                        return false
+                    }
+                    if (FileJournal.sha256Hex(page.payload) != page.sha) return false
+                }
             }
             true
-        } else {
-            pages.all { (shard, page) ->
-                page.declaredCount <= PassJournal.FIN_PAGE_MAX &&
-                    page.entries.size == page.declaredCount &&
-                    page.entries.all { PassJournal.finShardOf(it.first) == shard }
-            }
+        } catch (_: Throwable) {
+            false
         }
-    } catch (t: Throwable) {
-        false
     }
+
+    /**
+     * r60-B (G13) → r62-B: the FULL integrity scan, separated from the bounded hot-path
+     * lookups. Materializing every page re-verifies its bytes/sha, count, ownership,
+     * uniqueness, ordering and digests; a present sidecar must be canonical and consistent.
+     * [full] = false uses the same authenticated content proof (size/mtime are only hints).
+     */
+    fun verifyAll(full: Boolean = true): Boolean {
+        if (verifiedOnce) return true
+        val source = inheritedSource
+        if (source != null && source.verifiedOnce) {
+            val ok = verifyOverlayOnly()
+            if (ok) verifiedOnce = true
+            return ok
+        }
+        val ok = if (source != null && !source.verifyAll(full)) false else verifyAllFull()
+        if (ok) verifiedOnce = true
+        return ok
     }
+
     /**
      * One shard: its DECLARED entry count and sha256 come from the verified manifest; the
      * entries and payload materialize on FIRST ACCESS ONLY (r60-B, G13).
-     *
-     * A lazy page's materializer re-reads the page and re-verifies EVERY per-page invariant
-     * (sha256 against the manifest, declared count, id range, page ownership, ascending
-     * uniqueness, digest grammar) before yielding a single entry — a corrupt page refuses the
-     * operation instead of being silently indexed. Hot paths therefore touch at most the pages
-     * they actually name, while the manifest/witness/page-set equality is still checked whole
-     * on every load and the full scan remains available through [verifyAll].
      */
     class Page internal constructor(
         val declaredCount: Int,
@@ -4377,13 +4517,14 @@ internal class FinIndex private constructor(
         }
 
     val isEmpty: Boolean get() = size == 0
+
     fun with(id: Long, digest: String): FinIndex {
         if (get(id) == digest) return this
         val shard = PassJournal.finShardOf(id)
         if (tree != null) {
-            val descs = tree.allDescriptors()
-            val idx = descs.indexOfFirst { it.first == shard }
-            val prevEntries = if (idx >= 0) pageFor(shard)?.entries ?: emptyList() else emptyList()
+            val existingPage = pageFor(shard)
+            val prevEntries = existingPage?.entries ?: emptyList()
+            val replaced = prevEntries.any { it.first == id }
             val next = ArrayList<Pair<Long, String>>(prevEntries.size + 1)
             var placed = false
             for (e in prevEntries) {
@@ -4395,23 +4536,22 @@ internal class FinIndex private constructor(
             }
             if (!placed) next.add(id to digest)
             val page = Page.eager(next)
-            val nextDescs = descs.toMutableList()
-            val newDesc = Triple(shard, next.size, page.sha)
-            if (idx >= 0) nextDescs[idx] = newDesc
-            else { nextDescs.add(newDesc); nextDescs.sortBy { it.first } }
-            val newTree = FinTree.fromDescriptors(nextDescs)
-            return FinIndex(mapOf(shard to page), if (idx >= 0) size else size + 1,
-                newTree, treeLoader, trust, dirty + shard)
+            val newTree = tree.withDescriptor(shard, next.size, page.sha)
+            val nextPages = HashMap<Int, Page>(pages.size + 1)
+            nextPages.putAll(pages)
+            nextPages[shard] = page
+            return FinIndex(nextPages, if (replaced) size else size + 1,
+                newTree, treeLoader, trust, dirty + shard, inheritedSource = this)
         }
         val prev = pages[shard]
-        val replaced = prev != null && prev.entries.any { it.first == id }
-        // r60-B (G13): a NEW page is materialized (and hashed) ONCE, not twice.
+        val prevEntries = prev?.entries
+        val replaced = prevEntries != null && prevEntries.any { it.first == id }
         val page = prev?.with(id, digest) ?: Page.eager(listOf(id to digest))
         val next = HashMap<Int, Page>(pages.size + 1)
         next.putAll(pages)
         next[shard] = page
-        return FinIndex(next, if (replaced) size else size + 1, trust = trust,
-            dirty = dirty + shard)
+        return chooseRepresentation(next, if (replaced) size else size + 1, trust,
+            dirty + shard, inheritedSource = this)
     }
 
     fun pageNumbers(): Set<Int> =
@@ -4445,56 +4585,6 @@ internal class FinIndex private constructor(
         return pages.mapValues { it.value.sha }
     }
 
-    /**
-     * r60-B (G13): the FULL integrity scan, separated from the bounded hot-path lookups.
-     * Materializing every page re-verifies its sha, count, ownership, uniqueness and digests;
-     * anything less refuses the caller. Hot paths never pay for this.
-     *
-     * r61-D (H13): [full] = false is the bounded trust check — declarations and page-stat
-     * identity against the authenticated `finstat` sidecar; any disagreement materializes and
-     * hash-verifies that page. A hand-authored generation without the sidecar falls back to
-     * the full scan, so corruption detection is retained.
-     */
-    fun verifyAll(full: Boolean = true): Boolean {
-        if (full) return verifyAllFull()
-        val t = trust ?: return verifyAllFull()
-        return try {
-            val map = t.load() ?: return verifyAllFull()
-            if (tree != null) {
-                for (d in tree.allDescriptors()) {
-                    if (d.second > PassJournal.FIN_PAGE_MAX) return false
-                    if (!t.matches(d.first, d.second, d.third)) {
-                        val page = pageFor(d.first) ?: return false
-                        if (page.entries.size != d.second) return false
-                        if (page.entries.any { PassJournal.finShardOf(it.first) != d.first }) return false
-                    }
-                }
-                for ((shard, page) in pages) {
-                    if (page.entries.size > PassJournal.FIN_PAGE_MAX) return false
-                    if (page.entries.any { PassJournal.finShardOf(it.first) != shard }) return false
-                }
-                true
-            } else {
-                for ((shard, page) in pages) {
-                    if (page.declaredCount > PassJournal.FIN_PAGE_MAX) return false
-                    if (page.eager) {
-                        if (page.entries.size != page.declaredCount) return false
-                        if (page.entries.any { PassJournal.finShardOf(it.first) != shard }) return false
-                        continue
-                    }
-                    if (!t.matches(shard, page.declaredCount, page.sha)) {
-                        val entries = page.entries
-                        if (entries.size != page.declaredCount) return false
-                        if (entries.any { PassJournal.finShardOf(it.first) != shard }) return false
-                    }
-                }
-                true
-            }
-        } catch (e: Throwable) {
-            false
-        }
-    }
-
     fun entries(): Sequence<Pair<Long, String>> =
         if (tree != null) tree.allDescriptors().asSequence().flatMap { d ->
             pageFor(d.first)?.entries?.asSequence() ?: emptySequence()
@@ -4510,7 +4600,9 @@ internal class FinIndex private constructor(
      * The integrity manifest carried INSIDE the image (E6): `page:entries:sha256` per populated
      * page, ascending. Declared counts and shas are manifest data — O(pages), ZERO page reads.
      *
-     * r61-D (H13): a large page set serializes as the bounded `@root:count` marker.
+     * r61-D (H13): a large page set serializes as the bounded `@root:count` marker. r62-B:
+     * representation choice is centralized here so inline indexes above the page/byte budget
+     * promote and existing inline generations stay readable and promote on their next commit.
      */
     fun manifest(): String =
         if (tree != null) FinTree.marker(tree.root, tree.count)
@@ -4528,6 +4620,47 @@ internal class FinIndex private constructor(
          */
         internal val pageHashes = java.util.concurrent.atomic.AtomicLong()
 
+        private fun manifestBytes(pages: Map<Int, Page>): Long {
+            var total = 0L
+            var first = true
+            for (k in pages.keys.sorted()) {
+                val p = pages.getValue(k)
+                if (!first) total += 1L
+                first = false
+                total += k.toString().length.toLong() + 1L +
+                    p.declaredCount.toString().length.toLong() + 1L + 64L
+            }
+            return total
+        }
+
+        private fun shouldPack(pages: Map<Int, Page>): Boolean =
+            pages.size > FinTree.INLINE_PAGES_MAX ||
+                manifestBytes(pages) > FinTree.INLINE_MANIFEST_MAX_BYTES.toLong()
+
+        private fun chooseRepresentation(
+            pages: Map<Int, Page>,
+            size: Int,
+            trust: PageTrust?,
+            dirty: Set<Int> = emptySet(),
+            inheritedSource: FinIndex? = null
+        ): FinIndex {
+            if (pages.isEmpty()) {
+                return FinIndex(pages, size, trust = trust, dirty = dirty,
+                    inheritedSource = inheritedSource)
+            }
+            if (!shouldPack(pages)) {
+                return FinIndex(pages, size, trust = trust, dirty = dirty,
+                    inheritedSource = inheritedSource)
+            }
+            val descs = pages.keys.sorted().map { k ->
+                val p = pages.getValue(k)
+                Triple(k, p.declaredCount, p.sha)
+            }
+            val tree = FinTree.fromDescriptors(descs)
+            return FinIndex(pages, size, tree, treeLoader = null, trust = trust, dirty = dirty,
+                inheritedSource = inheritedSource)
+        }
+
         fun of(entries: Iterable<Pair<Long, String>>, trust: PageTrust? = null): FinIndex {
             val byShard = TreeMap<Int, MutableList<Pair<Long, String>>>()
             for ((id, digest) in entries) {
@@ -4541,7 +4674,7 @@ internal class FinIndex private constructor(
                 pages[shard] = Page.eager(list)
                 n += list.size
             }
-            return FinIndex(pages, n, trust = trust)
+            return chooseRepresentation(pages, n, trust)
         }
 
         /** Build straight from verified page payloads (legacy callers). */
@@ -4578,13 +4711,15 @@ internal class FinIndex private constructor(
                 pages[shard] = Page(list.size, sha, eager = true) { list to payload }
                 n += list.size
             }
-            return FinIndex(pages, n, trust = trust)
+            return chooseRepresentation(pages, n, trust)
         }
 
         /**
          * r60-B (G13): an index over VERIFIED manifest declarations. No page byte is read here;
          * [loader] supplies one page's entries+payload on demand and must itself re-verify the
          * page (sha, declared count, ownership, uniqueness, digest grammar) before returning.
+         * r62-B: an oversized inline manifest is readable and promotes to the packed tree
+         * representation in memory, so the next commit publishes the bounded marker/finmeta.
          */
         fun fromManifest(
             manifest: Map<Int, Pair<Int, String>>,
@@ -4597,7 +4732,7 @@ internal class FinIndex private constructor(
                 pages[shard] = Page(declared.first, declared.second, eager = false) { loader(shard) }
                 n += declared.first
             }
-            return FinIndex(pages, n, trust = trust)
+            return chooseRepresentation(pages, n, trust)
         }
 
         /** r61-D (H13): an index backed by the authenticated packed tree, loaded lazily. */
@@ -4606,6 +4741,6 @@ internal class FinIndex private constructor(
             loader: (Int, Int, String) -> Pair<List<Pair<Long, String>>, String>,
             trust: PageTrust? = null,
             dirty: Set<Int> = emptySet()
-        ): FinIndex = FinIndex(emptyMap(), tree.count, tree, loader, trust, dirty)
+        ): FinIndex = FinIndex(emptyMap(), -1, tree, loader, trust, dirty)
     }
 }
