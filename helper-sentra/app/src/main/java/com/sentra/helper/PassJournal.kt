@@ -609,6 +609,12 @@ object PassJournal {
             if (lock == null) true
             else {
                 try { lock.release() } catch (_: Throwable) {}
+                // The probe acquired the lock, proving the owner dead. Close and forget this
+                // channel now; retaining one per dead reservation leaks descriptors forever.
+                synchronized(probes) {
+                    if (probes[key] === raf) probes.remove(key)
+                    try { raf.close() } catch (_: Throwable) {}
+                }
                 false
             }
         } catch (_: Throwable) {

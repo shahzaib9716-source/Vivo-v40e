@@ -30,6 +30,18 @@ class R60BOwnershipTest : R60AHarness() {
     private fun ownerFile(c: Context, token: String): File =
         File(File(JournalFiles.dir(c), "owners"), token)
 
+    private fun openOwnerFds(c: Context): Int {
+        val owners = File(JournalFiles.dir(c), "owners").canonicalPath
+        val fds = File("/proc/self/fd").listFiles() ?: return 0
+        return fds.count { fd ->
+            try {
+                java.nio.file.Files.readSymbolicLink(fd.toPath()).toString().startsWith(owners)
+            } catch (_: Throwable) {
+                false
+            }
+        }
+    }
+
     /** Replace the live owner record's token/lease with a hand-authored one. */
     private fun setOwner(c: Context, id: Long, token: String, leaseUntil: Long = Long.MAX_VALUE) {
         edit(c, "owners", "$id:$token:$leaseUntil")
@@ -66,6 +78,7 @@ class R60BOwnershipTest : R60AHarness() {
     fun `g9 - a separate JVM owner is fenced, survives elapsed time, and is released by real death`() {
         val c = ctx()
         val id = PassJournal.nextId(c)
+        val baselineOwnerFds = openOwnerFds(c)
         val observer = other(c)
         val token = "424242-separate-jvm-owner"
         val lockFile = ownerFile(c, token)
@@ -92,6 +105,8 @@ class R60BOwnershipTest : R60AHarness() {
             PassJournal.dashboard(observer).interrupted
         }
         assertTrue("the dead owner's reservation is reconciled", PassJournal.reconcile(observer, 60_000L))
+        assertEquals("only the pre-existing local handle remains; the probe channel closed",
+            baselineOwnerFds, openOwnerFds(c))
     }
 
     @Test
