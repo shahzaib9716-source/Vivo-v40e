@@ -139,6 +139,32 @@ class R61CGrammarIntegrityTest : R60AHarness() {
     }
 
     @Test
+    fun `h10 - an uncredited completion may not retain its own credit id`() {
+        val c = ctx()
+        committed(c)
+        edit(c, "doneCredit", "0")
+        assertTrue(refusedCold(c))
+    }
+
+    @Test
+    fun `h10 - empty fin manifest entries are not canonical`() {
+        val c = ctx()
+        committed(c)
+        val manifest = JournalFiles.image(c)!!.lineSequence()
+            .single { it.startsWith("finPages=") }.removePrefix("finPages=")
+        edit(c, "finPages", ";;$manifest")
+        assertTrue(refusedCold(c))
+    }
+
+    @Test
+    fun `h10 - a malformed standalone completion id is refused`() {
+        val c = ctx()
+        committed(c)
+        edit(c, "doneId", "BAD")
+        assertTrue(refusedCold(c))
+    }
+
+    @Test
     fun `h10 - a malformed owner token is refused`() {
         val c = ctx()
         val id = PassJournal.nextId(c)

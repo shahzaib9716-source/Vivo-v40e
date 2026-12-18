@@ -2736,6 +2736,9 @@ object PassJournal {
                 if (completed.credited && st.creditId != completed.id) {
                     return "credited completion has another credit id"
                 }
+                if (!completed.credited && st.creditId == completed.id) {
+                    return "uncredited completion retains its own credit id"
+                }
             }
         }
         val floor = maxOf(
@@ -3777,6 +3780,9 @@ object PassJournal {
 
         // ---- completion group (consistent: the record stands or falls as a whole)
         val doneId = f["doneId"]?.let { canonicalNumber(it, strict) }
+        if (strict && f["doneId"] != null && (doneId == null || doneId <= 0L)) {
+            return bad("done identity")
+        }
         var doneMalformed = when (f["doneMalformed"]) {
             null -> false
             "1" -> true
@@ -3941,6 +3947,10 @@ object PassJournal {
             "1" -> true
             "0" -> false
             else -> return bad("streakBreak")
+        }
+        val rawFinPages = f["finPages"] ?: ""
+        if (strict && rawFinPages.isNotEmpty() && rawFinPages.split(';').any { it.isEmpty() }) {
+            return bad("finPages empty entry")
         }
         val state = Snap(
             boot = boot,
