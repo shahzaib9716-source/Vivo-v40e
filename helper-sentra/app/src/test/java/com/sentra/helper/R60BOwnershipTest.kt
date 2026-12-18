@@ -135,8 +135,8 @@ class R60BOwnershipTest : R60AHarness() {
             finished is PassJournal.FinishResult.Saved)
         assertTrue("normal completion removes the owner token", lockFile.delete())
         PassJournal.dashboard(observer)                 // no pending marker remains to probe
-        assertEquals("a later observation prunes the completed owner's probe",
-            baselineOwnerFds, openOwnerFds(c))
+        assertEquals("completed foreign ownership releases local and probe descriptors",
+            0, openOwnerFds(c))
     }
 
     @Test
