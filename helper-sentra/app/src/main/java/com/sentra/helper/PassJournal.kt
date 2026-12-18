@@ -646,24 +646,30 @@ object PassJournal {
     fun releaseOwnership(context: Context, id: Long): Boolean {
         if (inFlightId == id) inFlightId = 0L
         flightContexts.remove(id)
-        return when (val outer = FileJournal.withSession(context) { session ->
-            val key = handleKey(session.dir, id)
-            val (handleToken, pendingToken) = synchronized(ownerLock) {
-                val handle = contextReservations[context]?.get(key)
-                    ?.takeIf { it.epoch == processEpoch && it.dirKey == dirKey(session.dir) }
+        val dir = FileJournal.dir(context)
+        var handleToken: String? = null
+        var pendingToken: String? = null
+        if (dir != null) {
+            val key = handleKey(dir, id)
+            synchronized(ownerLock) {
+                handleToken = contextReservations[context]?.get(key)
+                    ?.takeIf { it.epoch == processEpoch && it.dirKey == dirKey(dir) }
                     ?.token
-                handle to pendingReleaseTokens[context]?.get(key)
+                pendingToken = pendingReleaseTokens[context]?.get(key)
             }
-            val token = handleToken ?: pendingToken
-            // Abandon execution immediately: the handle is closed even when the durable lease
-            // removal commit fails, and a retry uses the remembered token.
-            closeOwnerHandle(context, session.dir, id)
-            if (token == null) return@withSession true
+            // Abandon execution BEFORE acquiring the journal session: a lock failure must not
+            // leave a live owner behind. A retry uses the remembered token for durable cleanup.
+            closeOwnerHandle(context, dir, id)
             if (handleToken != null) {
                 synchronized(ownerLock) {
-                    pendingReleaseTokens.getOrPut(context) { HashMap() }[key] = handleToken
+                    pendingReleaseTokens.getOrPut(context) { HashMap() }[key] = handleToken!!
                 }
             }
+        }
+        val token = handleToken ?: pendingToken
+        return when (val outer = FileJournal.withSession(context) { session ->
+            val key = handleKey(session.dir, id)
+            if (token == null) return@withSession true
             when (val load = loadState(context, session)) {
                 is Load.Ok -> {
                     val lease = load.state.ownership[id] ?: run {

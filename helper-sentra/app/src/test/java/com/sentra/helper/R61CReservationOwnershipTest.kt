@@ -107,6 +107,24 @@ class R61CReservationOwnershipTest : R60AHarness() {
     }
 
     @Test
+    fun `h8 - a session lock failure still closes the owner before reconciliation`() {
+        val c = ctx()
+        val id = PassJournal.nextId(c)
+        FileJournal.faults.failLockOnce = true
+
+        PassJournal.clearInFlight(c, id)
+
+        assertFalse("inFlight is cleared even when the session lock fails",
+            PassJournal.dashboard(c).inFlight)
+        assertEquals("the owner handle closes before the session is acquired",
+            0, ownerFiles(c).size)
+        assertTrue(PassJournal.reconcile(c, Long.MAX_VALUE))
+        val next = PassJournal.startPass(c, 2_000L)
+        assertTrue(next is PassJournal.StartResult.Started)
+        assertEquals("res=${(next as PassJournal.StartResult.Started).id}", resLine(c))
+    }
+
+    @Test
     fun `h8 - same owner begin is an idempotent no-op`() {
         val c = ctx()
         val started = PassJournal.startPass(c, 1_000L) as PassJournal.StartResult.Started
