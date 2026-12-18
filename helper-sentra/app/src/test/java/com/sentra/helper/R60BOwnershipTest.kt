@@ -110,6 +110,34 @@ class R60BOwnershipTest : R60AHarness() {
     }
 
     @Test
+    fun `g9 - normal foreign completion deletes the token and closes its probe`() {
+        val c = ctx()
+        val id = PassJournal.nextId(c)
+        val baselineOwnerFds = openOwnerFds(c)
+        val observer = other(c)
+        val token = "424242-normal-foreign-completion"
+        val lockFile = ownerFile(c, token)
+        lockFile.parentFile?.mkdirs()
+        val proc = startLockHolder(lockFile)
+        try {
+            setOwner(c, id, token)
+            assertFalse("the foreign owner initially holds its reservation",
+                PassJournal.dashboard(observer).interrupted)
+            assertEquals("the observer opened one foreign-owner probe",
+                baselineOwnerFds + 1, openOwnerFds(c))
+        } finally {
+            proc.destroy()
+            assertTrue(proc.waitFor(10, TimeUnit.SECONDS))
+        }
+
+        assertTrue("normal completion removes the owner token", lockFile.delete())
+        assertTrue("the deleted token proves the owner is gone",
+            PassJournal.dashboard(observer).interrupted)
+        assertEquals("the absent-token probe closes immediately",
+            baselineOwnerFds, openOwnerFds(c))
+    }
+
+    @Test
     fun `g9 - elapsed time alone never retires a live local owner`() {
         val c = ctx()
         val id = PassJournal.nextId(c)

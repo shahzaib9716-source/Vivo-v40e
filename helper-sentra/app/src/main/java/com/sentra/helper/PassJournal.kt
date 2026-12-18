@@ -569,12 +569,22 @@ object PassJournal {
         synchronized(sharedMap(JVM_OWNER_REGISTRY)) {
             if (sharedMap(JVM_OWNER_REGISTRY).containsKey(key)) return true
         }
-        // Retained probe channel: never close it (closing a second channel for the same file
-        // can release another instance's process-scoped lock in this JVM).
+        // Retain a probe only while its owner file exists and another process holds its lock.
+        // Normal completion deletes that file, so every absent-file path must also close it.
+        val probes = sharedMap(JVM_PROBE_CHANNELS)
+        fun discardProbe() {
+            synchronized(probes) {
+                val raf = probes.remove(key) as? RandomAccessFile
+                try { raf?.close() } catch (_: Throwable) {}
+            }
+        }
         val owners = File(dir, OWNER_DIR)
         when (dirMetadata(owners)) {
             1 -> Unit
-            0 -> return false                           // confirmed absent lock directory: no holder
+            0 -> {
+                discardProbe()
+                return false                           // confirmed absent lock directory: no holder
+            }
             else -> return true                         // unavailable/contradictory metadata: unknown
         }
         val file = File(owners, token)
@@ -583,12 +593,12 @@ object PassJournal {
                 file.toPath(), java.nio.file.attribute.BasicFileAttributes::class.java
             )
         } catch (_: java.nio.file.NoSuchFileException) {
+            discardProbe()
             return false
         } catch (_: Throwable) {
             return true                         // unavailable metadata is unknown, not death
         }
         if (!attrs.isRegularFile) return true   // contradictory metadata: fail closed as alive
-        val probes = sharedMap(JVM_PROBE_CHANNELS)
         val raf = synchronized(probes) {
             val existing = probes[key]
             if (existing is RandomAccessFile) existing
@@ -611,10 +621,7 @@ object PassJournal {
                 try { lock.release() } catch (_: Throwable) {}
                 // The probe acquired the lock, proving the owner dead. Close and forget this
                 // channel now; retaining one per dead reservation leaks descriptors forever.
-                synchronized(probes) {
-                    if (probes[key] === raf) probes.remove(key)
-                    try { raf.close() } catch (_: Throwable) {}
-                }
+                discardProbe()
                 false
             }
         } catch (_: Throwable) {
