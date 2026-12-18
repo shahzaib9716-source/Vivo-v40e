@@ -96,6 +96,7 @@ internal object FileJournal {
     private val PAGE_PATTERN = Regex("^fin_(\\d+)$")
     private val GEN_PATTERN = Regex("^gen_(\\d+)$")
     private val STAGING_PATTERN = Regex("^gen_(\\d+)\\.staging$")
+    private val SHA256_NAME = Regex("^[0-9a-f]{64}$")
 
     /* ------------------------------------------------------------ IO results */
 
@@ -988,14 +989,23 @@ internal object FileJournal {
                 present.add(page)
             }
             if (present != pageShas.keys) throw IOException("staged page set does not match the manifest")
+            var failure: String? = null
             for ((page, sha) in pageShas) {
                 val file = File(where, pageName(page))
                 val stat = statOf(file)
-                    ?: throw IOException("staged page $page metadata unavailable")
+                if (stat == null) {
+                    // Keep checking/restoring the remaining pages: one missing entry must not
+                    // abort the rollback of other damaged (hard-linked) pages.
+                    if (failure == null) failure = "staged page $page metadata unavailable"
+                    continue
+                }
                 val expected = expectedStats[page]
                 if (expected != null && stat == expected) continue
                 // Changed metadata: verify the bytes against the authenticated digest. A clean
                 // backup restores an in-place staging corruption before refusing the commit.
+                // Carried pages are hard links, so writing through the staging path also
+                // repairs every aliased published generation sharing the inode. Restore ALL
+                // damaged pages before failing, never just the first one examined.
                 val r = readUtf8(file)
                 if (r !is Read.Ok || sha256Hex(r.bytes) != sha) {
                     if (backupDir != null) {
@@ -1009,9 +1019,10 @@ internal object FileJournal {
                             } catch (_: Throwable) {}
                         }
                     }
-                    throw IOException("staged page $page does not match the manifest")
+                    if (failure == null) failure = "staged page $page does not match the manifest"
                 }
             }
+            failure?.let { throw IOException(it) }
         }
 
         /**
@@ -1021,14 +1032,14 @@ internal object FileJournal {
          * staging sweep is retried by the next successful commit.
          */
         private fun collect(current: File, generation: Long, publishedBefore: List<Long>) {
+            val keep = HashSet<String>()
+            keep.add(generationName(generation))
+            for (previous in publishedBefore.take(GEN_KEEP - 1)) keep.add(generationName(previous))
             try {
                 if (FileJournal.faults.failObsoleteDelete) {
                     FileJournal.faults.failObsoleteDelete = false
                     throw IOException("injected collection failure")
                 }
-                val keep = HashSet<String>()
-                keep.add(generationName(generation))
-                for (previous in publishedBefore.take(GEN_KEEP - 1)) keep.add(generationName(previous))
                 dir.listFiles()?.forEach { entry ->
                     val obsolete = (entry.isDirectory && GEN_PATTERN.matches(entry.name) &&
                         entry.name !in keep) ||
@@ -1055,6 +1066,138 @@ internal object FileJournal {
             } catch (t: Throwable) {
                 Log.w(TAG, "abandoned journal staging directories not collected", t)
             }
+            try {
+                collectObsoleteBackups(keep)
+            } catch (t: Throwable) {
+                Log.w(TAG, "obsolete page backups not collected", t)
+            }
+        }
+
+        /**
+         * Delete clean-page backup objects that no retained generation references. Backups are
+         * keyed by page sha, so every version ever written would otherwise remain forever. The
+         * needed set is derived from the retained generations' authenticated metadata (and, when
+         * a hand-authored generation has no metadata sidecar, the page bytes themselves). If the
+         * needed set cannot be resolved completely, collection keeps every backup rather than
+         * risking removal of a recovery source for live evidence.
+         */
+        private fun collectObsoleteBackups(keep: Set<String>) {
+            val backupDir = File(dir, BACKUP_DIR)
+            if (!backupDir.isDirectory) return
+            val entries = try {
+                backupDir.listFiles()
+            } catch (t: Throwable) {
+                null
+            } ?: throw IOException("page backup directory could not be listed")
+            val needed = HashSet<String>()
+            for (name in keep) {
+                val generationDir = File(dir, name)
+                if (!generationDir.isDirectory) return
+                val shas = referencedPageShas(generationDir) ?: return
+                needed.addAll(shas)
+            }
+            for (entry in entries) {
+                if (!entry.isFile) continue
+                // Only canonical sha-named backup objects are managed; anything else is kept.
+                if (!SHA256_NAME.matches(entry.name)) continue
+                if (entry.name in needed) continue
+                if (!entry.delete()) throw IOException("delete page backup ${entry.name}")
+            }
+        }
+
+        /** Every page sha referenced by one retained generation; null when unresolved. */
+        private fun referencedPageShas(generationDir: File): Set<String>? {
+            val byPage = HashMap<Int, String>()
+            val declared = HashSet<String>()
+
+            val statFile = File(generationDir, PageTrust.STAT_NAME)
+            if (statFile.isFile) {
+                val text = try {
+                    statFile.readText(StandardCharsets.US_ASCII)
+                } catch (t: Throwable) {
+                    return null
+                }
+                for (line in text.split('\n')) {
+                    if (line.isEmpty()) continue
+                    val parts = line.split(':')
+                    if (parts.size != 5) continue
+                    val page = parts[0].toIntOrNull() ?: continue
+                    val sha = parts[4]
+                    if (!SHA256_NAME.matches(sha)) continue
+                    byPage[page] = sha
+                    declared.add(sha)
+                }
+            }
+
+            val witnessFile = File(generationDir, WITNESS_NAME)
+            if (witnessFile.isFile) {
+                val text = try {
+                    witnessFile.readText(Charsets.UTF_8)
+                } catch (t: Throwable) {
+                    return null
+                }
+                for (line in text.split('\n')) {
+                    if (!line.startsWith("page=")) continue
+                    val value = line.removePrefix("page=")
+                    val sep = value.indexOf(':')
+                    if (sep <= 0) continue
+                    val page = value.substring(0, sep).toIntOrNull() ?: continue
+                    val sha = value.substring(sep + 1)
+                    if (!SHA256_NAME.matches(sha)) continue
+                    byPage[page] = sha
+                    declared.add(sha)
+                }
+            }
+
+            val imageFile = File(generationDir, IMAGE_NAME)
+            if (imageFile.isFile) {
+                val text = try {
+                    imageFile.readText(Charsets.UTF_8)
+                } catch (t: Throwable) {
+                    return null
+                }
+                for (line in text.split('\n')) {
+                    if (!line.startsWith("finPages=")) continue
+                    val value = line.removePrefix("finPages=")
+                    if (value.startsWith("@") || value.isEmpty()) continue
+                    for (entry in value.split(';')) {
+                        val parts = entry.split(':')
+                        if (parts.size != 3) continue
+                        val page = parts[0].toIntOrNull() ?: continue
+                        val sha = parts[2]
+                        if (!SHA256_NAME.matches(sha)) continue
+                        byPage[page] = sha
+                        declared.add(sha)
+                    }
+                }
+            }
+
+            val entries = try {
+                generationDir.listFiles()
+            } catch (t: Throwable) {
+                null
+            } ?: return null
+            for (entry in entries) {
+                val name = entry.name
+                if (!name.startsWith("fin_")) continue
+                if (!PAGE_PATTERN.matches(name)) return null
+                val page = name.substringAfter("fin_").toIntOrNull() ?: return null
+                if (name != pageName(page) || !entry.isFile) return null
+                val known = byPage[page]
+                if (known == null) {
+                    val bytes = try {
+                        Files.readAllBytes(entry.toPath())
+                    } catch (t: Throwable) {
+                        return null
+                    }
+                    val sha = sha256Hex(bytes)
+                    byPage[page] = sha
+                    declared.add(sha)
+                } else {
+                    declared.add(known)
+                }
+            }
+            return declared
         }
     }
 
