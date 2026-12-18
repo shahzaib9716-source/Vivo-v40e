@@ -160,4 +160,25 @@ class SafeStoreReadTest {
         assertEquals(SafeStore.ReadResult.Unreadable,
             SafeStore.readLongValue(c, "enforcement_last_run_ms"))
     }
+
+    @Test
+    fun `present null snapshot member is unreadable, not absent`() {
+        val c = ctx()
+        val key = "present_null"
+        @Suppress("UNCHECKED_CAST")
+        (c.prefs.data as MutableMap<String, Any?>)[key] = null
+
+        val snap = SafeStore.readPrefSnapshot(c, SafeStore.FILE)
+        assertTrue("the snapshot must be readable: $snap", snap is SafeStore.ReadResult.Present)
+        val value = (snap as SafeStore.ReadResult.Present).value
+        assertTrue("a present-null key is contained", value.contains(key))
+        assertEquals(SafeStore.ReadResult.Unreadable, value.string(key))
+        assertEquals(SafeStore.ReadResult.Unreadable, value.long(key))
+        assertEquals(SafeStore.ReadResult.Unreadable, value.int(key))
+        assertEquals(SafeStore.ReadResult.Unreadable, value.boolean(key))
+        assertEquals(SafeStore.ReadResult.Unreadable, SafeStore.readStringValue(c, key))
+        assertEquals(SafeStore.ReadResult.Unreadable, SafeStore.readLongValue(c, key))
+        assertEquals(SafeStore.ReadResult.Unreadable, SafeStore.readIntValue(c, key))
+        assertEquals(SafeStore.ReadResult.Unreadable, SafeStore.readBooleanValue(c, key))
+    }
 }

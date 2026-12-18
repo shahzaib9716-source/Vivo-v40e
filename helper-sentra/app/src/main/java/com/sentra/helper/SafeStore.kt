@@ -60,8 +60,12 @@ object SafeStore {
         object Unreadable : ReadResult<Nothing>()
     }
 
-    /** r61-C (H9): one immutable snapshot of raw preference values, decoded by stored type. */
-    internal class PrefSnapshot(private val values: Map<String, Any>) {
+    /**
+     * r61-C (H9): one immutable snapshot of raw preference values, decoded by stored type.
+     * A present key may have a null raw value; it stays in the snapshot so decoding reports
+     * Unreadable instead of collapsing to Absent.
+     */
+    internal class PrefSnapshot(private val values: Map<String, Any?>) {
         fun contains(key: String): Boolean = values.containsKey(key)
         fun string(key: String): ReadResult<String> = decode(key) { v ->
             when (v) {
@@ -131,8 +135,8 @@ object SafeStore {
     internal fun readPrefSnapshot(context: Context, file: String): ReadResult<PrefSnapshot> = try {
         val p = prefs(context, file) ?: return ReadResult.Unreadable
         val raw = p.all
-        val values = HashMap<String, Any>(raw.size)
-        for ((k, v) in raw) if (v != null) values[k] = v
+        val values = HashMap<String, Any?>(raw.size)
+        for ((k, v) in raw) values[k] = v
         ReadResult.Present(PrefSnapshot(values))
     } catch (t: Throwable) {
         Log.w(TAG, "snapshot failed", t)

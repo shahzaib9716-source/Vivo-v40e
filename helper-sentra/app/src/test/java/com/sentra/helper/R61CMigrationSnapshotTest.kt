@@ -140,4 +140,43 @@ class R61CMigrationSnapshotTest : R60AHarness() {
         assertEquals(PassJournal.DeliveryState.FAILED, PassJournal.delivery(c).state)
         assertFalse("the adopted provenance is not marked invalid", PassJournal.state(c).legacyInvalid)
     }
+
+    @Test
+    fun `h9 - present null flat members refuse migration instead of defaulting absent`() {
+        val start = ctx()
+        @Suppress("UNCHECKED_CAST")
+        (start.prefs.data as MutableMap<String, Any?>)[PassJournal.KEY_START_ID] = null
+        start.prefs.disk.putAll(start.prefs.data)
+        PassJournal.resetProcessForTests()
+        val startBefore = JournalFiles.snapshot(start)
+        assertTrue("present-null START marker refuses migration",
+            PassJournal.startPass(start, 1_000L) is PassJournal.StartResult.Refused)
+        assertEquals(startBefore, JournalFiles.snapshot(start))
+
+        val boot = ctx()
+        @Suppress("UNCHECKED_CAST")
+        (boot.prefs.data as MutableMap<String, Any?>)[PassJournal.KEY_BOOT] = null
+        boot.prefs.disk.putAll(boot.prefs.data)
+        PassJournal.resetProcessForTests()
+        val bootBefore = JournalFiles.snapshot(boot)
+        assertTrue("present-null boot seed refuses migration",
+            PassJournal.startPass(boot, 1_000L) is PassJournal.StartResult.Refused)
+        assertEquals(bootBefore, JournalFiles.snapshot(boot))
+    }
+
+    @Test
+    fun `h9 - present null journal blob refuses migration instead of falling back to flat keys`() {
+        val c = ctx()
+        c.prefs.data[EventLog.KEY_FIX_COUNT] = "1"
+        c.prefs.disk.putAll(c.prefs.data)
+        @Suppress("UNCHECKED_CAST")
+        (c.journal.data as MutableMap<String, Any?>)[PassJournal.KEY_BLOB] = null
+        c.journal.disk.putAll(c.journal.data)
+        PassJournal.resetProcessForTests()
+        val before = JournalFiles.snapshot(c)
+
+        assertTrue("present-null journal blob refuses migration",
+            PassJournal.startPass(c, 1_000L) is PassJournal.StartResult.Refused)
+        assertEquals(before, JournalFiles.snapshot(c))
+    }
 }
